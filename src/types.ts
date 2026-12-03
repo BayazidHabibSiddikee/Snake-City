@@ -285,6 +285,7 @@ export interface MinimapPersistentMarker {
   z: number;
   distance: number;
   distanceMeters: number;
+  bearing: number;
   proximityFrac: number;
   arrivalRadius: number;
   destinationLabel: string;
@@ -302,7 +303,16 @@ export interface MinimapSnapshot {
   beasts: Array<{ x: number; z: number; kind: BeastKind; faction: EnemyFaction; aggro: boolean }>;
   fissures: Array<{ x: number; z: number; isBoss: boolean }>;
   projectiles: Array<{ x: number; z: number; fromPlayer: boolean }>;
-  portals: Array<{ x: number; z: number; variant: 'A' | 'B' }>;
+  portals: Array<{
+    x: number;
+    z: number;
+    variant: 'A' | 'B';
+    id?: string;
+    phase?: 'sealed' | 'awakening' | 'igniting' | 'open';
+    unlocked?: boolean;
+    soulGuarded?: boolean;
+    soulLocked?: boolean;
+  }>;
   portalMemoryBlips?: Array<{
     x: number;
     z: number;

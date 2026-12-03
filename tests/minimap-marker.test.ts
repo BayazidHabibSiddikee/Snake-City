@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   MINIMAP_MAP_ZOOM,
   PERSISTENT_MARKER_ARRIVAL_RADIUS,
+  PERSISTENT_MARKER_MAX_LABEL_LENGTH,
   PERSISTENT_MARKER_STORAGE_KEY,
   buildMinimapPersistentMarker,
   clampMarkerToPlayableWorld,
   clearSavedPersistentMarker,
   computePersistentMarkerProximity,
+  computeRelativeBearing,
   formatMarkerDistanceReadout,
   formatPersistentMarkerCaption,
   formatPinBadgeText,
@@ -16,6 +18,7 @@ import {
   loadPersistentMarker,
   minimapPixelToWorld,
   resolveMarkerDestinationLabel,
+  sanitizeMarkerLabel,
   savePersistentMarker,
   worldToMinimapPixel,
   type StorageLike,
@@ -194,5 +197,43 @@ describe('Minimap Persistent Marker (src/minimapMarker.ts)', () => {
     assert.equal(resolveMarkerDestinationLabel(landmark.x + 4, landmark.z - 3), landmark.name);
     assert.equal(resolveMarkerDestinationLabel(0, 0), 'Central Valley');
     assert.equal(resolveMarkerDestinationLabel(-220, -220), 'North-West Peaks');
+  });
+
+  it('sanitizes short marker labels, persists them, and computes compass target bearings', () => {
+    assert.equal(sanitizeMarkerLabel('   '), undefined);
+    assert.equal(sanitizeMarkerLabel('  Jade   Cache\n '), 'Jade Cache');
+    const longLabel = 'Ancient Golden Sovereign Citadel';
+    const sanitizedLong = sanitizeMarkerLabel(longLabel);
+    assert.ok(sanitizedLong && sanitizedLong.length <= PERSISTENT_MARKER_MAX_LABEL_LENGTH);
+
+    const storage = createMemoryStorage();
+    savePersistentMarker(
+      {
+        x: 0,
+        z: 50,
+        createdAt: 1700000000000,
+        initialDistance: 50,
+        label: '  Jade   Cache  ',
+      },
+      storage,
+    );
+    const loaded = loadPersistentMarker(storage);
+    assert.ok(loaded);
+    assert.equal(loaded.label, 'Jade Cache');
+
+    // Player at origin facing +Z (heading = 0) with marker due ahead (+Z) -> bearing 0
+    const aheadSnap = buildMinimapPersistentMarker(loaded, 0, 0, 0)!;
+    assert.equal(aheadSnap.destinationLabel, 'Jade Cache');
+    assert.ok(Math.abs(aheadSnap.bearing) < 1e-6);
+    assert.equal(formatPersistentMarkerCaption(aheadSnap), '📍 Jade Cache · 50m ×');
+    assert.equal(formatPinBadgeText(aheadSnap.distanceMeters, aheadSnap.arrivalRadius, aheadSnap.label), 'Jade Cache · 50m');
+
+    // Player rotated +90deg (heading = PI/2) while marker is still at (0, 50) -> relative bearing +PI/2
+    const turnedBearing = computeRelativeBearing(0, 0, Math.PI / 2, 0, 50);
+    assert.ok(Math.abs(turnedBearing - Math.PI / 2) < 1e-6);
+
+    // Player facing opposite direction (heading = PI) -> |bearing| == PI
+    const behindBearing = computeRelativeBearing(0, 0, Math.PI, 0, 50);
+    assert.ok(Math.abs(Math.abs(behindBearing) - Math.PI) < 1e-6);
   });
 });

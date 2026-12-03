@@ -10,6 +10,8 @@ export const MINIMAP_MAP_ZOOM = 0.54;
 export const PERSISTENT_MARKER_ARRIVAL_RADIUS = 11;
 export const PERSISTENT_MARKER_REMOVE_HIT_RADIUS_PX = 14;
 export const PERSISTENT_MARKER_DEFAULT_REF_RANGE = 180;
+export const PERSISTENT_MARKER_DEFAULT_LABEL = 'Marker';
+export const PERSISTENT_MARKER_MAX_LABEL_LENGTH = 20;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -250,15 +252,58 @@ export function formatMarkerDistanceReadout(
 }
 
 /**
+ * Sanitizes and truncates a user-provided short marker label.
+ * Returns `undefined` when empty/blank so callers can apply a fallback.
+ */
+export function sanitizeMarkerLabel(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.slice(0, PERSISTENT_MARKER_MAX_LABEL_LENGTH).trim() || undefined;
+}
+
+/**
+ * Computes relative bearing in radians (-PI..PI) from the player's current heading
+ * toward a world target coordinate, matching the HUD compass arrow convention.
+ */
+export function computeRelativeBearing(
+  fromX: number,
+  fromZ: number,
+  heading: number,
+  targetX: number,
+  targetZ: number,
+): number {
+  const dx = targetX - fromX;
+  const dz = targetZ - fromZ;
+  if (
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dz) ||
+    !Number.isFinite(heading) ||
+    (dx === 0 && dz === 0)
+  ) {
+    return 0;
+  }
+  const worldAngle = Math.atan2(dx, dz);
+  return ((heading - worldAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+}
+
+/**
  * Formats the compact live distance badge rendered directly on the minimap marker pin.
  */
 export function formatPinBadgeText(
   distanceMeters: number,
   arrivalRadius = PERSISTENT_MARKER_ARRIVAL_RADIUS,
+  label?: string,
 ): string {
   const safeMeters = Number.isFinite(distanceMeters) ? Math.max(0, Math.round(distanceMeters)) : 0;
-  if (safeMeters <= arrivalRadius + 3) return 'NEAR';
-  return `${safeMeters}m`;
+  const distPart = safeMeters <= arrivalRadius + 3 ? 'NEAR' : `${safeMeters}m`;
+  const cleanLabel = sanitizeMarkerLabel(label);
+  if (!cleanLabel) return distPart;
+  const compact = cleanLabel.length > 10 ? `${cleanLabel.slice(0, 9)}…` : cleanLabel;
+  return `${compact} · ${distPart}`;
 }
 
 /**
@@ -298,26 +343,30 @@ export function buildMinimapPersistentMarker(
   marker: PersistentMarkerPin | null,
   playerX: number,
   playerZ: number,
+  playerHeading = 0,
   arrivalRadius = PERSISTENT_MARKER_ARRIVAL_RADIUS,
 ): MinimapPersistentMarker | null {
   if (!marker) return null;
   const distance = Math.hypot(marker.x - playerX, marker.z - playerZ);
   const distanceMeters = Math.max(0, Math.round(distance));
+  const bearing = computeRelativeBearing(playerX, playerZ, playerHeading, marker.x, marker.z);
   const proximityFrac = computePersistentMarkerProximity(
     distance,
     marker.initialDistance,
     arrivalRadius,
   );
-  const destinationLabel = marker.label?.trim() || resolveMarkerDestinationLabel(marker.x, marker.z);
+  const cleanLabel = sanitizeMarkerLabel(marker.label);
+  const destinationLabel = cleanLabel || resolveMarkerDestinationLabel(marker.x, marker.z);
   return {
     x: marker.x,
     z: marker.z,
     distance,
     distanceMeters,
+    bearing,
     proximityFrac,
     arrivalRadius,
     destinationLabel,
-    label: marker.label,
+    label: cleanLabel,
   };
 }
 
@@ -326,7 +375,12 @@ export function buildMinimapPersistentMarker(
  */
 export function formatPersistentMarkerCaption(marker: MinimapPersistentMarker): string {
   const readout = formatMarkerDistanceReadout(marker.distanceMeters, marker.arrivalRadius);
-  return `📍 PIN · ${readout} ×`;
+  const cleanLabel = sanitizeMarkerLabel(marker.label);
+  if (!cleanLabel) {
+    return `📍 PIN · ${readout} ×`;
+  }
+  const compact = cleanLabel.length > 14 ? `${cleanLabel.slice(0, 13)}…` : cleanLabel;
+  return `📍 ${compact} · ${readout} ×`;
 }
 
 export function loadPersistentMarker(storage: StorageLike | null = getDefaultStorage()): PersistentMarkerPin | null {
@@ -345,6 +399,7 @@ export function loadPersistentMarker(storage: StorageLike | null = getDefaultSto
       return null;
     }
     const clamped = clampMarkerToPlayableWorld(parsed.x, parsed.z);
+    const cleanLabel = sanitizeMarkerLabel(parsed.label);
     return {
       x: clamped.x,
       z: clamped.z,
@@ -358,7 +413,7 @@ export function loadPersistentMarker(storage: StorageLike | null = getDefaultSto
         parsed.initialDistance > 0
           ? parsed.initialDistance
           : undefined,
-      label: typeof parsed.label === 'string' && parsed.label.trim() ? parsed.label.trim() : undefined,
+      ...(cleanLabel ? { label: cleanLabel } : {}),
     };
   } catch {
     return null;
@@ -372,6 +427,7 @@ export function savePersistentMarker(
   if (!storage) return false;
   try {
     const clamped = clampMarkerToPlayableWorld(marker.x, marker.z);
+    const cleanLabel = sanitizeMarkerLabel(marker.label);
     const payload: PersistentMarkerPin = {
       x: Number(clamped.x.toFixed(2)),
       z: Number(clamped.z.toFixed(2)),
@@ -381,7 +437,7 @@ export function savePersistentMarker(
       marker.initialDistance > 0
         ? { initialDistance: Number(marker.initialDistance.toFixed(1)) }
         : {}),
-      ...(marker.label ? { label: marker.label } : {}),
+      ...(cleanLabel ? { label: cleanLabel } : {}),
     };
     storage.setItem(PERSISTENT_MARKER_STORAGE_KEY, JSON.stringify(payload));
     return true;

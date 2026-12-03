@@ -124,12 +124,23 @@ import {
 } from './strongholds';
 import {
   MINIMAP_MAP_ZOOM,
+  PERSISTENT_MARKER_DEFAULT_LABEL,
+  PERSISTENT_MARKER_MAX_LABEL_LENGTH,
   formatMarkerDistanceReadout,
   formatPersistentMarkerCaption,
   formatPinBadgeText,
   isClickNearMinimapMarker,
   minimapPixelToWorld,
+  resolveMarkerDestinationLabel,
+  sanitizeMarkerLabel,
 } from './minimapMarker';
+import {
+  hasNearbyPeakGuardian,
+  resolvePortalIconStyle,
+  resolveSoulRiftStyle,
+  resolveTempleIconStyle,
+  type TempleIconStyle,
+} from './minimapLandmarks';
 import { WORLD_LANDMARKS, terrainHeightAt } from './terrain';
 import {
   BestiaryEntryId,
@@ -410,6 +421,20 @@ export class GameUI {
   private compassArrowEl!: HTMLElement;
   private compassNameEl!: HTMLElement;
   private compassDistEl!: HTMLElement;
+  private compassMarkerRowEl!: HTMLElement;
+  private compassMarkerArrowEl!: HTMLElement;
+  private compassMarkerNameEl!: HTMLElement;
+  private compassMarkerDistEl!: HTMLElement;
+  private compassMarkerClearBtn!: HTMLButtonElement;
+  private minimapMarkerPopoverEl!: HTMLElement;
+  private minimapMarkerPopoverTitleEl!: HTMLElement;
+  private minimapMarkerPopoverZoneEl!: HTMLElement;
+  private minimapMarkerFormEl!: HTMLFormElement;
+  private minimapMarkerInputEl!: HTMLInputElement;
+  private minimapMarkerDeleteBtn!: HTMLButtonElement;
+  private minimapMarkerCancelBtn!: HTMLButtonElement;
+  private pendingMarkerCoords: { x: number; z: number } | null = null;
+  private onDocMarkerPointerDown?: (e: PointerEvent) => void;
   private camBtnEl!: HTMLButtonElement;
   private muteBtnEl!: HTMLButtonElement;
   private dockBodyEl!: HTMLElement;
@@ -1000,6 +1025,26 @@ export class GameUI {
               <span class="compass-dist" id="compassDist">52m away</span>
             </div>
           </div>
+          <div
+            class="compass-row compass-marker-row hidden"
+            id="compassMarkerRow"
+            title="Active Minimap Marker target — click × to remove"
+          >
+            <div class="compass-dial compass-dial-marker" aria-hidden="true">
+              <span class="compass-arrow compass-arrow-marker" id="compassMarkerArrow">▲</span>
+            </div>
+            <div class="compass-info">
+              <span class="compass-name compass-marker-name" id="compassMarkerName">Marker</span>
+              <span class="compass-dist compass-marker-dist" id="compassMarkerDist">84m away</span>
+            </div>
+            <button
+              type="button"
+              class="compass-marker-clear"
+              id="compassMarkerClear"
+              aria-label="Remove marker target"
+              title="Remove marker"
+            >×</button>
+          </div>
         </div>
 
         <!-- 4-SKILL DOU QI FIGHTING ACTION BAR (BOTTOM-CENTER) -->
@@ -1041,7 +1086,35 @@ export class GameUI {
           </button>
         </div>
 
-        <div class="minimap-shell" title="Continental Radar — Right-click to drop a Persistent Marker pin (right-click pin or click caption to remove). Gold star is Ranking Portal, gold diamond is next Peak, horned citadels mark Soul Strongholds.">
+        <div class="minimap-shell" title="Continental Radar — Click to drop a labeled Marker (right-click pin to remove). Pagoda shrines mark Peak Guardian Temples, runic arches/rifts mark Portals & Soul Clan Rifts, horned citadels mark Soul Strongholds, gold star is Ranking Portal.">
+          <div
+            class="minimap-marker-popover hidden"
+            id="minimapMarkerPopover"
+            role="dialog"
+            aria-label="Drop Map Marker"
+          >
+            <div class="minimap-marker-popover-head">
+              <span class="minimap-marker-popover-title" id="minimapMarkerPopoverTitle">Drop Marker</span>
+              <span class="minimap-marker-popover-zone" id="minimapMarkerPopoverZone">Central Valley · 48m</span>
+            </div>
+            <form class="minimap-marker-popover-form" id="minimapMarkerForm">
+              <input
+                type="text"
+                class="minimap-marker-input"
+                id="minimapMarkerInput"
+                maxlength="${PERSISTENT_MARKER_MAX_LABEL_LENGTH}"
+                placeholder="Short label (e.g. Camp)"
+                aria-label="Short marker label"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <div class="minimap-marker-popover-actions">
+                <button type="submit" class="minimap-marker-btn primary" id="minimapMarkerSaveBtn">Drop</button>
+                <button type="button" class="minimap-marker-btn danger hidden" id="minimapMarkerDeleteBtn">Clear</button>
+                <button type="button" class="minimap-marker-btn" id="minimapMarkerCancelBtn">Cancel</button>
+              </div>
+            </form>
+          </div>
           <canvas id="minimapCanvas" width="148" height="148"></canvas>
           <div class="minimap-caption" id="minimapCaption">CONTINENT RADAR</div>
         </div>
@@ -2072,6 +2145,18 @@ export class GameUI {
     this.compassArrowEl = uiLayer.querySelector('#compassArrow')!;
     this.compassNameEl = uiLayer.querySelector('#compassName')!;
     this.compassDistEl = uiLayer.querySelector('#compassDist')!;
+    this.compassMarkerRowEl = uiLayer.querySelector('#compassMarkerRow')!;
+    this.compassMarkerArrowEl = uiLayer.querySelector('#compassMarkerArrow')!;
+    this.compassMarkerNameEl = uiLayer.querySelector('#compassMarkerName')!;
+    this.compassMarkerDistEl = uiLayer.querySelector('#compassMarkerDist')!;
+    this.compassMarkerClearBtn = uiLayer.querySelector('#compassMarkerClear')!;
+    this.minimapMarkerPopoverEl = uiLayer.querySelector('#minimapMarkerPopover')!;
+    this.minimapMarkerPopoverTitleEl = uiLayer.querySelector('#minimapMarkerPopoverTitle')!;
+    this.minimapMarkerPopoverZoneEl = uiLayer.querySelector('#minimapMarkerPopoverZone')!;
+    this.minimapMarkerFormEl = uiLayer.querySelector('#minimapMarkerForm')!;
+    this.minimapMarkerInputEl = uiLayer.querySelector('#minimapMarkerInput')!;
+    this.minimapMarkerDeleteBtn = uiLayer.querySelector('#minimapMarkerDeleteBtn')!;
+    this.minimapMarkerCancelBtn = uiLayer.querySelector('#minimapMarkerCancelBtn')!;
     this.camBtnEl = uiLayer.querySelector('#hudCamBtn')!;
     this.muteBtnEl = uiLayer.querySelector('#hudMuteBtn')!;
     this.dockBodyEl = uiLayer.querySelector('#builderDockBody')!;
@@ -2875,15 +2960,146 @@ export class GameUI {
       this.syncModalFreeze();
     });
 
-    // --- Continental Minimap Persistent Marker (Right-click to drop or toggle off) ---
+    // --- Continental Minimap Persistent Marker (Click to drop with label; right-click for quick pin/remove) ---
+    const openMarkerPopover = (
+      x: number,
+      z: number,
+      initialLabel: string,
+      isEditingExisting: boolean,
+      hasAnyExisting: boolean,
+    ) => {
+      const snap = this.lastMinimapSnap;
+      const distM = snap ? Math.max(0, Math.round(Math.hypot(x - snap.headX, z - snap.headZ))) : 0;
+      const zoneLabel = resolveMarkerDestinationLabel(x, z);
+      this.pendingMarkerCoords = { x, z };
+      this.minimapMarkerPopoverTitleEl.textContent = isEditingExisting ? 'Edit Marker' : 'Drop Marker';
+      this.minimapMarkerPopoverZoneEl.textContent = `${zoneLabel} · ${distM}m`;
+      this.minimapMarkerInputEl.value = initialLabel;
+      this.minimapMarkerDeleteBtn.classList.toggle('hidden', !hasAnyExisting);
+      this.minimapMarkerPopoverEl.classList.remove('hidden');
+      this.game.clearHeldInputs();
+      this.syncModalFreeze();
+      window.requestAnimationFrame(() => {
+        if (!this.minimapMarkerPopoverEl.classList.contains('hidden')) {
+          this.minimapMarkerInputEl.focus();
+          this.minimapMarkerInputEl.select();
+        }
+      });
+    };
+
     this.minimapCanvas.addEventListener('pointerdown', (e) => {
-      if (e.button === 2) {
+      e.stopPropagation();
+    });
+
+    this.minimapCanvas.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const snap = this.lastMinimapSnap;
+      if (!snap || this.game.getMode() !== 'playing') return;
+
+      const rect = this.minimapCanvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const pixelX = ((e.clientX - rect.left) / rect.width) * this.minimapCanvas.width;
+      const pixelY = ((e.clientY - rect.top) / rect.height) * this.minimapCanvas.height;
+
+      const existing = this.game.getPersistentMarker();
+      if (
+        existing &&
+        isClickNearMinimapMarker({
+          canvasWidth: this.minimapCanvas.width,
+          canvasHeight: this.minimapCanvas.height,
+          headX: snap.headX,
+          headZ: snap.headZ,
+          heading: snap.heading,
+          mapZoom: MINIMAP_MAP_ZOOM,
+          pixelX,
+          pixelY,
+          marker: existing,
+        })
+      ) {
+        openMarkerPopover(
+          existing.x,
+          existing.z,
+          existing.label ?? PERSISTENT_MARKER_DEFAULT_LABEL,
+          true,
+          true,
+        );
+        return;
+      }
+
+      const worldPos = minimapPixelToWorld({
+        canvasWidth: this.minimapCanvas.width,
+        canvasHeight: this.minimapCanvas.height,
+        headX: snap.headX,
+        headZ: snap.headZ,
+        heading: snap.heading,
+        mapZoom: MINIMAP_MAP_ZOOM,
+        pixelX,
+        pixelY,
+      });
+      if (!worldPos) return;
+
+      openMarkerPopover(
+        worldPos.x,
+        worldPos.z,
+        PERSISTENT_MARKER_DEFAULT_LABEL,
+        false,
+        Boolean(existing),
+      );
+    });
+
+    this.minimapMarkerPopoverEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+
+    this.minimapMarkerFormEl.addEventListener('submit', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const coords = this.pendingMarkerCoords;
+      if (!coords) {
+        this.closeMinimapMarkerPopover();
+        return;
+      }
+      const label = sanitizeMarkerLabel(this.minimapMarkerInputEl.value) ?? PERSISTENT_MARKER_DEFAULT_LABEL;
+      this.closeMinimapMarkerPopover();
+      this.game.setPersistentMarker(coords.x, coords.z, label);
+    });
+
+    this.minimapMarkerInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
+        this.closeMinimapMarkerPopover();
       }
     });
+
+    this.minimapMarkerDeleteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeMinimapMarkerPopover();
+      this.game.clearPersistentMarker('manual');
+    });
+
+    this.minimapMarkerCancelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeMinimapMarkerPopover();
+    });
+
+    this.onDocMarkerPointerDown = (e: PointerEvent) => {
+      if (this.minimapMarkerPopoverEl.classList.contains('hidden')) return;
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (this.minimapMarkerPopoverEl.contains(target) || this.minimapCanvas.contains(target))
+      ) {
+        return;
+      }
+      this.closeMinimapMarkerPopover();
+    };
+    window.addEventListener('pointerdown', this.onDocMarkerPointerDown);
+
     this.minimapCanvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      this.closeMinimapMarkerPopover();
       const snap = this.lastMinimapSnap;
       if (!snap) return;
 
@@ -2928,12 +3144,14 @@ export class GameUI {
     this.minimapCaptionEl.addEventListener('click', (e) => {
       if (!this.game.getPersistentMarker()) return;
       e.stopPropagation();
+      this.closeMinimapMarkerPopover();
       this.game.clearPersistentMarker('manual');
     });
     this.minimapCaptionEl.addEventListener('contextmenu', (e) => {
       if (!this.game.getPersistentMarker()) return;
       e.preventDefault();
       e.stopPropagation();
+      this.closeMinimapMarkerPopover();
       this.game.clearPersistentMarker('manual');
     });
     this.markerDistClearBtn.addEventListener('click', (e) => {
@@ -2943,6 +3161,10 @@ export class GameUI {
     this.markerDistEl.addEventListener('contextmenu', (e) => {
       if (!this.game.getPersistentMarker()) return;
       e.preventDefault();
+      e.stopPropagation();
+      this.game.clearPersistentMarker('manual');
+    });
+    this.compassMarkerClearBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.game.clearPersistentMarker('manual');
     });
@@ -4052,11 +4274,25 @@ export class GameUI {
     this.syncModalFreeze();
   }
 
+  private closeMinimapMarkerPopover(): void {
+    if (this.minimapMarkerPopoverEl.classList.contains('hidden')) {
+      this.pendingMarkerCoords = null;
+      return;
+    }
+    this.pendingMarkerCoords = null;
+    this.minimapMarkerPopoverEl.classList.add('hidden');
+    if (document.activeElement === this.minimapMarkerInputEl) {
+      this.minimapMarkerInputEl.blur();
+    }
+    this.syncModalFreeze();
+  }
+
   private syncModalFreeze(): void {
     const portalBlocking =
       !this.portalBrowserModal.classList.contains('hidden') && !this.portalBrowserPip;
     const anyBlockingModal =
       portalBlocking ||
+      !this.minimapMarkerPopoverEl.classList.contains('hidden') ||
       !this.tutorialOverlay.classList.contains('hidden') ||
       !this.globalRankingModal.classList.contains('hidden') ||
       !this.bestiaryModal.classList.contains('hidden') ||
@@ -4094,6 +4330,10 @@ export class GameUI {
   public destroy(): void {
     this.mobileController?.destroy();
     this.mobileController = null;
+    if (this.onDocMarkerPointerDown) {
+      window.removeEventListener('pointerdown', this.onDocMarkerPointerDown);
+      this.onDocMarkerPointerDown = undefined;
+    }
     if (this.toastTimer) {
       window.clearTimeout(this.toastTimer);
       this.toastTimer = 0;
@@ -4107,6 +4347,7 @@ export class GameUI {
   public isModalOpen(): boolean {
     return (
       (!this.portalBrowserModal.classList.contains('hidden') && !this.portalBrowserPip) ||
+      !this.minimapMarkerPopoverEl.classList.contains('hidden') ||
       !this.tutorialOverlay.classList.contains('hidden') ||
       !this.globalRankingModal.classList.contains('hidden') ||
       !this.shareModal.classList.contains('hidden') ||
@@ -4137,6 +4378,7 @@ export class GameUI {
     if (!this.evolutionSummaryModal.classList.contains('hidden')) {
       this.handleEvolutionSummaryPrimary();
     }
+    this.closeMinimapMarkerPopover();
     this.closeGlobalRankingModal();
     this.portalBrowserModal.classList.add('hidden');
     this.portalBrowserModal.classList.remove('is-standalone');
@@ -4934,6 +5176,7 @@ export class GameUI {
     this.pauseModal.classList.toggle('hidden', snap.mode !== 'paused');
     this.gameOverModal.classList.toggle('hidden', snap.mode !== 'gameover');
     if (snap.mode !== 'playing') {
+      this.closeMinimapMarkerPopover();
       this.clearCombatTaunt();
       if (this.activeProximityPrompt) {
         this.renderPortalProximityPrompt(null);
@@ -5293,6 +5536,21 @@ export class GameUI {
     this.compassDistEl.textContent =
       snap.visitedCount >= snap.totalLandmarks ? 'Continent Mastered' : `${snap.nextShrineDist}m away`;
 
+    if (marker) {
+      const markerDeg = (marker.bearing * 180) / Math.PI;
+      const isMarkerArriving = marker.distanceMeters <= marker.arrivalRadius + 3;
+      this.compassMarkerRowEl.classList.remove('hidden');
+      this.compassMarkerRowEl.classList.toggle('is-arriving', isMarkerArriving);
+      this.compassMarkerArrowEl.style.transform = `rotate(${markerDeg.toFixed(1)}deg)`;
+      this.compassMarkerNameEl.textContent = marker.destinationLabel;
+      this.compassMarkerDistEl.textContent = isMarkerArriving
+        ? 'Arriving now'
+        : `${marker.distanceMeters}m away`;
+    } else {
+      this.compassMarkerRowEl.classList.add('hidden');
+      this.compassMarkerRowEl.classList.remove('is-arriving');
+    }
+
     if (snap.combo > 1 && snap.mode === 'playing') {
       this.comboBadgeEl.classList.remove('hidden');
       this.root.querySelector('#hudComboText')!.textContent = `x${snap.combo}`;
@@ -5465,6 +5723,304 @@ export class GameUI {
     this.terrainMapCache = c;
     this.cachedMapBiome = biome;
     return c;
+  }
+
+  /**
+   * Draws a distinct upright Peak Guardian Temple / Summit Shrine silhouette
+   * (tiered pagoda eaves, twin sanctum pillars, glowing summit crystal, and
+   * guardian crown/shield cues when a Peak Guardian or Tier 12 Crown is present).
+   */
+  private drawPeakGuardianTempleIcon(
+    ctx: CanvasRenderingContext2D,
+    rawLx: number,
+    rawLz: number,
+    rot: number,
+    style: TempleIconStyle,
+    isNext: boolean,
+    radius: number,
+    nowSec: number,
+  ): void {
+    const dist = Math.hypot(rawLx, rawLz);
+    const maxR = radius - (isNext ? 8.5 : 9.5);
+    const isClamped = dist > maxR;
+    if (isClamped && !isNext && dist > radius * 2.4) return;
+
+    const lx = isClamped && dist > 0 ? (rawLx / dist) * maxR : rawLx;
+    const lz = isClamped && dist > 0 ? (rawLz / dist) * maxR : rawLz;
+    const s = (isClamped && !isNext ? 0.84 : 1.0) * style.scale;
+
+    ctx.save();
+    ctx.translate(lx, lz);
+
+    // Directional outward rim pointer when the Peak Guardian Temple sits beyond radar range
+    if (isClamped) {
+      ctx.save();
+      ctx.rotate(Math.atan2(rawLz, rawLx));
+      ctx.fillStyle = style.roofFill;
+      ctx.beginPath();
+      ctx.moveTo(7.4 * s, 0);
+      ctx.lineTo(4.2 * s, -2.5 * s);
+      ctx.lineTo(4.2 * s, 2.5 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Counter-rotate so temple architecture stays cleanly upright
+    ctx.rotate(-rot);
+
+    // Pulsing sanctuary halo for next Trial Peak or actively guarded Peak Guardian Temple
+    if (style.haloColor) {
+      const pulse = 0.5 + 0.5 * Math.sin(nowSec * (isNext ? 4.2 : 2.8));
+      ctx.strokeStyle = style.haloColor;
+      ctx.lineWidth = isNext ? 1.45 : 1.1;
+      ctx.beginPath();
+      ctx.arc(0, 0, (6.2 + pulse * (isNext ? 2.8 : 1.6)) * s, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Stepped stone foundation plinth
+    ctx.fillStyle = style.pillarFill;
+    ctx.strokeStyle = style.strokeColor;
+    ctx.lineWidth = 1.05;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.rect(-5.0 * s, 3.0 * s, 10.0 * s, 1.9 * s);
+    ctx.fill();
+    ctx.stroke();
+
+    // Twin sanctum pillars & dark inner shrine archway
+    ctx.fillStyle = style.pillarFill;
+    ctx.fillRect(-3.6 * s, -0.6 * s, 7.2 * s, 3.6 * s);
+    ctx.strokeRect(-3.6 * s, -0.6 * s, 7.2 * s, 3.6 * s);
+
+    ctx.fillStyle = style.roofFill;
+    ctx.fillRect(-3.1 * s, -0.4 * s, 1.35 * s, 3.3 * s);
+    ctx.fillRect(1.75 * s, -0.4 * s, 1.35 * s, 3.3 * s);
+
+    // Sweeping upturned pagoda eaves roof
+    ctx.fillStyle = style.roofFill;
+    ctx.strokeStyle = style.strokeColor;
+    ctx.lineWidth = isNext ? 1.25 : 1.0;
+    ctx.beginPath();
+    ctx.moveTo(0, -4.4 * s);
+    ctx.lineTo(3.4 * s, -2.0 * s);
+    ctx.lineTo(6.2 * s, -1.7 * s);
+    ctx.lineTo(4.7 * s, -0.1 * s);
+    ctx.lineTo(-4.7 * s, -0.1 * s);
+    ctx.lineTo(-6.2 * s, -1.7 * s);
+    ctx.lineTo(-3.4 * s, -2.0 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Guardian twin-horn crest or Tier 12 Imperial Crown atop the roof
+    if (style.isCrownSummit) {
+      ctx.fillStyle = '#ffe066';
+      ctx.strokeStyle = '#1b1104';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-2.6 * s, -4.4 * s);
+      ctx.lineTo(-3.2 * s, -6.9 * s);
+      ctx.lineTo(-1.1 * s, -5.2 * s);
+      ctx.lineTo(0, -7.6 * s);
+      ctx.lineTo(1.1 * s, -5.2 * s);
+      ctx.lineTo(3.2 * s, -6.9 * s);
+      ctx.lineTo(2.6 * s, -4.4 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (style.hasActiveGuardian) {
+      ctx.strokeStyle = '#ffb84d';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(-2.1 * s, -4.2 * s);
+      ctx.lineTo(-4.0 * s, -6.6 * s);
+      ctx.moveTo(2.1 * s, -4.2 * s);
+      ctx.lineTo(4.0 * s, -6.6 * s);
+      ctx.stroke();
+    }
+
+    // Glowing summit crystal jewel
+    ctx.fillStyle = style.crystalFill;
+    ctx.strokeStyle = style.strokeColor;
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(0, -6.5 * s);
+    ctx.lineTo(1.65 * s, -4.4 * s);
+    ctx.lineTo(0, -2.5 * s);
+    ctx.lineTo(-1.65 * s, -4.4 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws an upright Dimensional Gateway Archway for mountain portals,
+   * highlighting Soul-Clan-guarded portals and Soul-Locked portal wards.
+   */
+  private drawDimensionalPortalIcon(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    pz: number,
+    rot: number,
+    portal: MinimapSnapshot['portals'][number],
+    radius: number,
+    nowSec: number,
+  ): void {
+    if (px * px + pz * pz > (radius + 6) * (radius + 6)) return;
+    const style = resolvePortalIconStyle(portal);
+    const s = style.scale;
+
+    ctx.save();
+    ctx.translate(px, pz);
+    ctx.rotate(-rot);
+
+    // Subtle glowing portal aura
+    if (style.isOpen || style.isSoulLocked) {
+      const pulse = 0.5 + 0.5 * Math.sin(nowSec * (style.isSoulLocked ? 5.6 : 3.4));
+      ctx.fillStyle = style.vortexGlow;
+      ctx.globalAlpha = 0.45 + pulse * 0.35;
+      ctx.beginPath();
+      ctx.arc(0, 0, (5.4 + pulse * 1.4) * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // Upright stone/runic gateway arch silhouette
+    ctx.fillStyle = style.archFill;
+    ctx.strokeStyle = style.archStroke;
+    ctx.lineWidth = style.isSoulGuarded ? 1.45 : 1.25;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-4.1 * s, 4.3 * s);
+    ctx.lineTo(-4.1 * s, -0.5 * s);
+    ctx.arc(0, -0.5 * s, 4.1 * s, Math.PI, 0, false);
+    ctx.lineTo(4.1 * s, 4.3 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Swirling inner vortex aperture
+    ctx.fillStyle = style.vortexCore;
+    ctx.beginPath();
+    ctx.ellipse(0, 0.7 * s, 2.15 * s, 2.9 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Animated inner energy ring when unlocked
+    if (style.isUnlocked) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.globalAlpha = style.isOpen ? 0.78 : 0.42;
+      ctx.lineWidth = 0.85;
+      ctx.setLineDash([2.2, 2.0]);
+      ctx.lineDashOffset = -nowSec * 9.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 0.7 * s, 1.55 * s, 2.2 * s, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    } else {
+      // Rank-sealed bar across threshold
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(-2.6 * s, 0.8 * s);
+      ctx.lineTo(2.6 * s, 0.8 * s);
+      ctx.stroke();
+    }
+
+    // Soul-Clan ward diamond crest above arch or crossed lock chains when alerted
+    if (style.crestColor) {
+      ctx.fillStyle = style.crestColor;
+      ctx.strokeStyle = '#09040d';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(0, -6.5 * s);
+      ctx.lineTo(1.7 * s, -4.8 * s);
+      ctx.lineTo(0, -3.1 * s);
+      ctx.lineTo(-1.7 * s, -4.8 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (style.isSoulLocked) {
+      ctx.strokeStyle = '#fda4af';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(-2.8 * s, -1.6 * s);
+      ctx.lineTo(2.8 * s, 3.0 * s);
+      ctx.moveTo(2.8 * s, -1.6 * s);
+      ctx.lineTo(-2.8 * s, 3.0 * s);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws an active rotating Soul Clan Abyssal Portal / Rift sigil for earth fissures.
+   */
+  private drawSoulPortalRiftIcon(
+    ctx: CanvasRenderingContext2D,
+    fx: number,
+    fz: number,
+    isBoss: boolean,
+    radius: number,
+    nowSec: number,
+  ): void {
+    if (fx * fx + fz * fz > (radius + 6) * (radius + 6)) return;
+    const style = resolveSoulRiftStyle(isBoss);
+    const pulse = (nowSec * (isBoss ? 1.8 : 1.25)) % 1;
+    const spin = nowSec * (isBoss ? 2.2 : 1.4);
+
+    ctx.save();
+    ctx.translate(fx, fz);
+
+    // Expanding Soul Clan rift ring
+    ctx.strokeStyle = style.rimStroke;
+    ctx.lineWidth = isBoss ? 1.45 : 1.15;
+    ctx.globalAlpha = (1 - pulse) * 0.78;
+    ctx.beginPath();
+    ctx.arc(0, 0, style.baseRadius * (0.85 + pulse * 0.95), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Rotating 4-point (or 6-point Boss) Soul Clan rift star
+    ctx.rotate(spin);
+    ctx.fillStyle = style.bladeFill;
+    ctx.strokeStyle = style.rimStroke;
+    ctx.lineWidth = 1.05;
+    ctx.beginPath();
+    const outerR = style.baseRadius;
+    const innerR = style.baseRadius * 0.38;
+    const totalPts = style.points * 2;
+    for (let i = 0; i < totalPts; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i * Math.PI) / style.points;
+      const rx = Math.cos(a) * r;
+      const ry = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Abyssal Soul Clan void core & glowing pupil
+    ctx.fillStyle = style.coreVoid;
+    ctx.beginPath();
+    ctx.arc(0, 0, innerR * 0.92, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = style.corePupil;
+    ctx.beginPath();
+    ctx.arc(0, 0, innerR * 0.44, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
   }
 
   /**
@@ -5767,7 +6323,11 @@ export class GameUI {
     ctx.restore();
 
     // Live upright distance readout pill anchored to the pin (or tucked inward beside rim chevron)
-    const badgeText = formatPinBadgeText(marker.distanceMeters, marker.arrivalRadius);
+    const badgeText = formatPinBadgeText(
+      marker.distanceMeters,
+      marker.arrivalRadius,
+      marker.label,
+    );
     const isArriving = marker.distanceMeters <= marker.arrivalRadius + 3;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);
@@ -5894,13 +6454,15 @@ export class GameUI {
     }
 
     for (const p of snap.portals) {
-      const px = (p.x - snap.headX) * mapZoom;
-      const pz = (p.z - snap.headZ) * mapZoom;
-      ctx.strokeStyle = p.variant === 'A' ? '#2de3ff' : '#ff6be0';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(px, pz, 3.6, 0, Math.PI * 2);
-      ctx.stroke();
+      this.drawDimensionalPortalIcon(
+        ctx,
+        (p.x - snap.headX) * mapZoom,
+        (p.z - snap.headZ) * mapZoom,
+        rot,
+        p,
+        radius,
+        nowSec,
+      );
     }
 
     // Portal Memory World gateways & clusters (color-coded by state)
@@ -5945,16 +6507,16 @@ export class GameUI {
       ctx.fill();
     }
 
-    // Active Ground Fissures (Soul Clan earth eruptions)
+    // Active Soul Clan Abyssal Portals / Ground Fissures
     for (const f of snap.fissures) {
-      const fx = (f.x - snap.headX) * mapZoom;
-      const fz = (f.z - snap.headZ) * mapZoom;
-      if (fx * fx + fz * fz > radius * radius) continue;
-      ctx.strokeStyle = f.isBoss ? '#e879f9' : '#38f2a8';
-      ctx.lineWidth = f.isBoss ? 2.0 : 1.4;
-      ctx.beginPath();
-      ctx.arc(fx, fz, f.isBoss ? 5.6 : 4.2, 0, Math.PI * 2);
-      ctx.stroke();
+      this.drawSoulPortalRiftIcon(
+        ctx,
+        (f.x - snap.headX) * mapZoom,
+        (f.z - snap.headZ) * mapZoom,
+        f.isBoss,
+        radius,
+        nowSec,
+      );
     }
 
     // Wild Mountain Beasts, Peak Guardians & Soul Clan Ghosts
@@ -6078,31 +6640,24 @@ export class GameUI {
 
     const visitedSet = new Set(snap.visitedLandmarkIds);
     for (const lm of WORLD_LANDMARKS) {
-      let lx = (lm.x - snap.headX) * mapZoom;
-      let lz = (lm.z - snap.headZ) * mapZoom;
-      const d = Math.hypot(lx, lz);
       const isNext = lm.id === snap.nextLandmarkId;
       const visited = visitedSet.has(lm.id);
-
-      const maxR = radius - (isNext ? 7 : 9);
-      if (d > maxR) {
-        if (!isNext && d > radius * 2.4) continue;
-        lx = (lx / d) * maxR;
-        lz = (lz / d) * maxR;
-      }
-
-      const sz = isNext ? 5.6 : 3.4;
-      ctx.fillStyle = isNext ? '#ffe46b' : visited ? 'rgba(94, 242, 168, 0.72)' : 'rgba(242, 193, 78, 0.65)';
-      ctx.strokeStyle = isNext ? '#ffffff' : '#091015';
-      ctx.lineWidth = isNext ? 1.5 : 1.0;
-      ctx.beginPath();
-      ctx.moveTo(lx, lz - sz);
-      ctx.lineTo(lx + sz, lz);
-      ctx.lineTo(lx, lz + sz);
-      ctx.lineTo(lx - sz, lz);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+      const hasActiveGuardian = hasNearbyPeakGuardian(lm, snap.beasts);
+      const templeStyle = resolveTempleIconStyle(lm, {
+        isNext,
+        visited,
+        hasActiveGuardian,
+      });
+      this.drawPeakGuardianTempleIcon(
+        ctx,
+        (lm.x - snap.headX) * mapZoom,
+        (lm.z - snap.headZ) * mapZoom,
+        rot,
+        templeStyle,
+        isNext,
+        radius,
+        nowSec,
+      );
     }
 
     // Soul Clan Stronghold custom horned bastion icons (only present when player is within revealRange)
@@ -6209,7 +6764,7 @@ export class GameUI {
       } else {
         this.minimapCaptionEl.textContent = strongholdCaption.text;
         this.minimapCaptionEl.classList.remove('is-ranking-active', 'is-stronghold-nearby', 'is-stronghold-danger', 'is-marker-active');
-        this.minimapCaptionEl.title = 'Right-click radar to drop a Persistent Marker pin';
+        this.minimapCaptionEl.title = 'Click radar to drop a labeled Marker pin';
       }
     }
 

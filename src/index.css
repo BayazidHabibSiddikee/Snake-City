@@ -702,6 +702,7 @@ button:active {
 }
 
 .minimap-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -726,6 +727,116 @@ button:active {
   letter-spacing: 0.12em;
   color: #e4cfa0;
   user-select: none;
+}
+
+.minimap-marker-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  width: 220px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: rgba(8, 17, 23, 0.96);
+  border: 1px solid rgba(45, 227, 255, 0.52);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 18px rgba(45, 227, 255, 0.16);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 30;
+  pointer-events: auto;
+  animation: portalDistFadeIn 0.14s ease-out;
+}
+
+.minimap-marker-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.minimap-marker-popover-title {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #5eeeff;
+}
+
+.minimap-marker-popover-zone {
+  font-size: 0.62rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+.minimap-marker-popover-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.minimap-marker-input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(45, 227, 255, 0.36);
+  color: #f0fcff;
+  font-size: 0.76rem;
+  font-weight: 600;
+  outline: none;
+}
+
+.minimap-marker-input:focus {
+  border-color: #2de3ff;
+  background: rgba(45, 227, 255, 0.11);
+  box-shadow: 0 0 0 2px rgba(45, 227, 255, 0.18);
+}
+
+.minimap-marker-popover-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.minimap-marker-btn {
+  flex: 1 1 auto;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(182, 224, 206, 0.22);
+  color: #d6eee4;
+  cursor: pointer;
+}
+
+.minimap-marker-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.minimap-marker-btn.primary {
+  background: rgba(45, 227, 255, 0.2);
+  border-color: rgba(45, 227, 255, 0.56);
+  color: #e2fbff;
+}
+
+.minimap-marker-btn.primary:hover {
+  background: rgba(45, 227, 255, 0.32);
+}
+
+.minimap-marker-btn.danger {
+  background: rgba(235, 87, 87, 0.16);
+  border-color: rgba(235, 87, 87, 0.45);
+  color: #ffc2c2;
+}
+
+.minimap-marker-btn.danger:hover {
+  background: rgba(235, 87, 87, 0.28);
 }
 
 /* ==================== COLLAPSIBLE BOTTOM DOCK (MOUNTAIN COURSE BUILDER) ==================== */
@@ -1157,6 +1268,64 @@ button:active {
   font-weight: 600;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.compass-marker-row {
+  border-top-color: rgba(45, 227, 255, 0.22);
+}
+
+.compass-dial-marker {
+  background: rgba(45, 227, 255, 0.14);
+  border-color: rgba(45, 227, 255, 0.58);
+}
+
+.compass-arrow-marker {
+  color: #2de3ff;
+}
+
+.compass-marker-name {
+  color: #c8f7ff;
+}
+
+.compass-marker-dist {
+  color: #8fd7e8;
+}
+
+.compass-marker-row.is-arriving .compass-dial-marker {
+  background: rgba(242, 193, 78, 0.2);
+  border-color: rgba(255, 224, 102, 0.72);
+}
+
+.compass-marker-row.is-arriving .compass-arrow-marker,
+.compass-marker-row.is-arriving .compass-marker-name,
+.compass-marker-row.is-arriving .compass-marker-dist {
+  color: #ffe066;
+}
+
+.compass-marker-clear {
+  margin-left: auto;
+  flex-shrink: 0;
+  appearance: none;
+  cursor: pointer;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: rgba(45, 227, 255, 0.12);
+  border: 1px solid rgba(45, 227, 255, 0.34);
+  color: #9beeff;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.compass-marker-clear:hover {
+  background: rgba(255, 224, 102, 0.2);
+  border-color: rgba(255, 224, 102, 0.58);
+  color: #fff4c2;
 }
 
 /* ==================== EVOLUTION TIER VISUAL SUMMARY MODAL ==================== */

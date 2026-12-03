@@ -131,12 +131,14 @@ import {
   WorldObstacle,
 } from './types';
 import {
+  PERSISTENT_MARKER_DEFAULT_LABEL,
   buildMinimapPersistentMarker,
   clampMarkerToPlayableWorld,
   clearSavedPersistentMarker,
   hasReachedPersistentMarker,
   loadPersistentMarker,
   resolveMarkerDestinationLabel,
+  sanitizeMarkerLabel,
   savePersistentMarker,
 } from './minimapMarker';
 import {
@@ -823,7 +825,10 @@ export class SnakeGameController {
   public setPersistentMarker(x: number, z: number, label?: string): PersistentMarkerPin {
     const clamped = clampMarkerToPlayableWorld(x, z);
     const initialDistance = Math.hypot(clamped.x - this.headX, clamped.z - this.headZ);
-    const resolvedLabel = label?.trim() || resolveMarkerDestinationLabel(clamped.x, clamped.z);
+    const customLabel = sanitizeMarkerLabel(label);
+    const regionLabel = resolveMarkerDestinationLabel(clamped.x, clamped.z);
+    const resolvedLabel =
+      label !== undefined ? (customLabel ?? PERSISTENT_MARKER_DEFAULT_LABEL) : regionLabel;
     const pin: PersistentMarkerPin = {
       x: clamped.x,
       z: clamped.z,
@@ -835,7 +840,11 @@ export class SnakeGameController {
     savePersistentMarker(pin);
     this.sound.playClick();
     const distM = Math.max(0, Math.round(initialDistance));
-    this.onToast(`📍 Persistent Marker pinned near ${resolvedLabel} (${distM}m) — right-click pin to remove`);
+    const displayToast =
+      resolvedLabel === regionLabel
+        ? `📍 Marker pinned near ${resolvedLabel} (${distM}m) — click radar to edit or right-click to remove`
+        : `📍 "${resolvedLabel}" pinned (${distM}m · ${regionLabel})`;
+    this.onToast(displayToast);
     this.emitMinimap();
     this.emitHud();
     return { ...pin };
@@ -5811,7 +5820,7 @@ export class SnakeGameController {
       persistentMarker:
         this.mode === 'builder'
           ? null
-          : buildMinimapPersistentMarker(this.persistentMarker, this.headX, this.headZ),
+          : buildMinimapPersistentMarker(this.persistentMarker, this.headX, this.headZ, this.heading),
     });
   }
 
@@ -5851,10 +5860,29 @@ export class SnakeGameController {
     for (let i = 0; i < body.length; i += 2) {
       trail.push({ x: body[i].x, z: body[i].z });
     }
-    const portals: Array<{ x: number; z: number; variant: 'A' | 'B' }> = [];
+    const portals: MinimapSnapshot['portals'] = [];
     for (const p of this.formation.props) {
-      if (p.type === 'portalA') portals.push({ x: p.x, z: p.z, variant: 'A' });
-      else if (p.type === 'portalB') portals.push({ x: p.x, z: p.z, variant: 'B' });
+      if (p.type !== 'portalA' && p.type !== 'portalB') continue;
+      const variant = p.type === 'portalA' ? 'A' : 'B';
+      const activation = this.portalActivations.get(p.id);
+      const requiredRank = getPortalRequiredRank(p.id);
+      const unlocked = activation ? activation.unlocked : this.level >= requiredRank;
+      const phase = unlocked ? (activation?.phase ?? 'sealed') : 'sealed';
+      const activeSentry = this.soulSentries.find(
+        (s) => s.portalId === p.id && s.patrolMode !== 'banished',
+      );
+      portals.push({
+        x: p.x,
+        z: p.z,
+        variant,
+        id: p.id,
+        phase,
+        unlocked,
+        soulGuarded: Boolean(activeSentry),
+        soulLocked: Boolean(
+          activeSentry && (activeSentry.portalLockTimer > 0 || activeSentry.patrolMode === 'alert'),
+        ),
+      });
     }
     const nextLm = this.getNextTargetLandmark();
     this.onMinimapUpdate({
@@ -5902,6 +5930,7 @@ export class SnakeGameController {
         this.persistentMarker,
         this.headX,
         this.headZ,
+        this.heading,
       ),
       globalRankingPortal: this.globalRankingPortalActive
         ? {
