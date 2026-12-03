@@ -15,7 +15,8 @@ import {
   type PropType,
 } from './types.ts';
 
-export const PORTAL_NETWORK_TARGET_COUNT = 12;
+export const PORTAL_NETWORK_TARGET_COUNT = 4;
+export const BROWSER_PORTAL_PEAK_TIERS = [1, 4, 8, 12] as const;
 export const SAFE_RESPAWN_MIN_PORTAL_CLEARANCE = 32;
 
 const CUSTOM_STORAGE_KEY = 'serpent_peaks_mountain_courses_v3';
@@ -78,14 +79,48 @@ function pickPeakPortalSpot(
 }
 
 /**
- * Builds strictly 12 dedicated portals — exactly one portal anchored beside each
- * of the 12 Trial Peaks in WORLD_LANDMARKS, with zero portals near spawn (0, 0).
+ * Selects a balanced subset of Trial Peak landmarks for active browser portals so
+ * portals stay well-spaced across early, mid, and late mountain tiers.
+ */
+export function selectBrowserPortalLandmarks(
+  targetCount = PORTAL_NETWORK_TARGET_COUNT,
+): (typeof WORLD_LANDMARKS)[number][] {
+  const clamped = Math.max(1, Math.min(WORLD_LANDMARKS.length, Math.floor(targetCount)));
+  if (clamped >= WORLD_LANDMARKS.length) {
+    return [...WORLD_LANDMARKS];
+  }
+  if (clamped === BROWSER_PORTAL_PEAK_TIERS.length) {
+    const selected = BROWSER_PORTAL_PEAK_TIERS.map((tier) =>
+      WORLD_LANDMARKS.find((lm) => lm.tier === tier),
+    ).filter((lm): lm is (typeof WORLD_LANDMARKS)[number] => Boolean(lm));
+    if (selected.length === clamped) return selected;
+  }
+  if (clamped === 1) {
+    return [WORLD_LANDMARKS[0]];
+  }
+  const picked: (typeof WORLD_LANDMARKS)[number][] = [];
+  const used = new Set<number>();
+  for (let i = 0; i < clamped; i++) {
+    const idx = Math.round((i * (WORLD_LANDMARKS.length - 1)) / (clamped - 1));
+    if (!used.has(idx)) {
+      used.add(idx);
+      picked.push(WORLD_LANDMARKS[idx]);
+    }
+  }
+  return picked;
+}
+
+/**
+ * Builds peak-anchored browser portals — defaults to all 12 Trial Peaks when called
+ * without a count, or a balanced subset when `targetPortalCount` is provided.
  */
 export function buildPeakPortalNetwork(
   biome: BiomeId,
   shiftSequence = 0,
+  targetPortalCount = WORLD_LANDMARKS.length,
 ): FormationProp[] {
-  return WORLD_LANDMARKS.map((landmark, idx) => {
+  const landmarks = selectBrowserPortalLandmarks(targetPortalCount);
+  return landmarks.map((landmark, idx) => {
     const spot = pickPeakPortalSpot(landmark, biome, shiftSequence);
     const portalType: 'portalA' | 'portalB' = idx % 2 === 0 ? 'portalA' : 'portalB';
     const suffix = shiftSequence > 0 ? `-s${shiftSequence}` : '';
@@ -487,8 +522,8 @@ export interface ShiftPortalsOptions {
 }
 
 /**
- * Ensures the world contains strictly 12 portals — one dedicated portal anchored
- * beside each of the 12 Trial Peaks — stripping any stray or spawn-area portals.
+ * Ensures the world contains strictly `targetPortalCount` (default 4) well-spaced
+ * browser portals anchored beside key Trial Peaks, stripping any stray or spawn-area portals.
  */
 export function generateRandomPortalNetwork(
   existingProps: FormationProp[],
@@ -499,15 +534,14 @@ export function generateRandomPortalNetwork(
   const nonPortals = existingProps.filter(
     (p) => p.type !== 'portalA' && p.type !== 'portalB',
   );
-  const peakPortals = buildPeakPortalNetwork(biome, 0);
-  const count = Math.max(1, Math.min(peakPortals.length, Math.floor(targetPortalCount)));
-  return [...nonPortals, ...peakPortals.slice(0, count)];
+  const count = Math.max(1, Math.min(WORLD_LANDMARKS.length, Math.floor(targetPortalCount)));
+  const peakPortals = buildPeakPortalNetwork(biome, 0, count);
+  return [...nonPortals, ...peakPortals];
 }
 
 /**
  * Rotates the just-completed peak portal to a fresh dry terrace angle around its same
- * Trial Peak so the world always keeps strictly 12 portals (1 per peak) while granting
- * the relocated portal a new ID for replayable Trial Floor missions.
+ * Trial Peak while strictly maintaining `targetPortalCount` (default 4) browser portals.
  */
 export function shiftPortalsAfterMission(
   existingProps: FormationProp[],
@@ -518,6 +552,7 @@ export function shiftPortalsAfterMission(
     completedPortalKey,
     playerX = 0,
     playerZ = 0,
+    targetPortalCount = PORTAL_NETWORK_TARGET_COUNT,
     shiftSequence = 1,
   } = options;
 
@@ -531,9 +566,10 @@ export function shiftPortalsAfterMission(
     }
   }
 
-  // Ensure all 12 peaks have exactly one portal mapped to them
-  const defaultPeakPortals = buildPeakPortalNetwork(biome, 0);
-  const peakPortals: FormationProp[] = WORLD_LANDMARKS.map((landmark, idx) => {
+  const count = Math.max(1, Math.min(WORLD_LANDMARKS.length, Math.floor(targetPortalCount)));
+  const activeLandmarks = selectBrowserPortalLandmarks(count);
+  const defaultPeakPortals = buildPeakPortalNetwork(biome, 0, count);
+  const peakPortals: FormationProp[] = activeLandmarks.map((landmark, idx) => {
     const existing = existingPortals.find(
       (p) => p.id.startsWith(`peak-portal-${landmark.tier}-${landmark.id}`),
     );
@@ -547,7 +583,7 @@ export function shiftPortalsAfterMission(
     const isCompleted = Boolean(completedPortalKey && prop.id === completedPortalKey);
     if (!isCompleted) return prop;
 
-    const landmark = WORLD_LANDMARKS[idx];
+    const landmark = activeLandmarks[idx];
     const fresh = pickPeakPortalSpot(landmark, biome, shiftSequence, 18, playerX, playerZ);
     const portalType: 'portalA' | 'portalB' = prop.type === 'portalB' ? 'portalB' : 'portalA';
     const newId = `peak-portal-${landmark.tier}-${landmark.id}-s${shiftSequence}`;

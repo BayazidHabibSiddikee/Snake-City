@@ -4,8 +4,16 @@ import {
   BestiarySnapshot,
   matchesBestiaryQuery,
   renderBestiaryCrestSvg,
+  renderBestiaryDossierHtml,
   renderThreatBadgeHtml,
 } from './bestiary';
+import {
+  BEAST_DISCOVERY_AUTO_HIDE_MS,
+  BEAST_DISCOVERY_RESUME_HIDE_MS,
+  BeastDiscoveryNotice,
+  enqueueBeastDiscoveryNotice,
+  formatBeastDiscoveryCopy,
+} from './beastDiscovery';
 import {
   EVOLUTION_STAGES,
   EvolutionUnlockSummary,
@@ -108,6 +116,19 @@ import {
   SoulArchiveSnapshot,
   renderSoulArchiveEmblemSvg,
 } from './sentries';
+import {
+  computeStrongholdRadarPing,
+  getStrongholdMinimapCaption,
+  getStrongholdThreatStyle,
+} from './strongholds';
+import {
+  MINIMAP_MAP_ZOOM,
+  formatMarkerDistanceReadout,
+  formatPersistentMarkerCaption,
+  formatPinBadgeText,
+  isClickNearMinimapMarker,
+  minimapPixelToWorld,
+} from './minimapMarker';
 import { WORLD_LANDMARKS, terrainHeightAt } from './terrain';
 import {
   BestiaryEntryId,
@@ -115,7 +136,9 @@ import {
   BuilderTool,
   CameraMode,
   HudSnapshot,
+  MinimapPersistentMarker,
   MinimapSnapshot,
+  MinimapStrongholdMarker,
   SpeedPreset,
   WATER_LEVEL,
   WORLD_PLAY_RADIUS,
@@ -369,6 +392,11 @@ export class GameUI {
   private portalDistMetersEl!: HTMLElement;
   private portalDistStatusEl!: HTMLElement;
   private portalDistFillEl!: HTMLElement;
+  private markerDistEl!: HTMLElement;
+  private markerDistLabelEl!: HTMLElement;
+  private markerDistMetersEl!: HTMLElement;
+  private markerDistClearBtn!: HTMLButtonElement;
+  private markerDistFillEl!: HTMLElement;
   private soulInfluenceFloatEl!: HTMLElement;
   private soulInfluenceArcEl!: SVGCircleElement;
   private soulInfluenceValEl!: HTMLElement;
@@ -427,6 +455,7 @@ export class GameUI {
   private minimapCanvas!: HTMLCanvasElement;
   private minimapCtx!: CanvasRenderingContext2D;
   private minimapCaptionEl!: HTMLElement;
+  private lastMinimapSnap: MinimapSnapshot | null = null;
   private terrainMapCache: HTMLCanvasElement | null = null;
   private cachedMapBiome: BiomeId | null = null;
 
@@ -530,6 +559,25 @@ export class GameUI {
   private loreToastLeaveTimer = 0;
   private loreToastHovered = false;
 
+  // Animated "New Beast Discovered" pop-up notification linking directly to Bestiary
+  private beastDiscoveryToastEl!: HTMLElement;
+  private beastDiscoveryOpenBtn!: HTMLButtonElement;
+  private beastDiscoveryDismissBtn!: HTMLButtonElement;
+  private beastDiscoveryPortraitWrapEl!: HTMLElement;
+  private beastDiscoveryImgEl!: HTMLImageElement;
+  private beastDiscoveryFallbackEl!: HTMLElement;
+  private beastDiscoveryKickerEl!: HTMLElement;
+  private beastDiscoveryTitleEl!: HTMLElement;
+  private beastDiscoveryThreatSlotEl!: HTMLElement;
+  private beastDiscoverySubEl!: HTMLElement;
+  private beastDiscoveryCtaEl!: HTMLElement;
+  private beastDiscoveryProgressEl!: HTMLElement;
+  private beastDiscoveryQueue: BeastDiscoveryNotice[] = [];
+  private activeBeastDiscovery: BeastDiscoveryNotice | null = null;
+  private beastDiscoveryTimer = 0;
+  private beastDiscoveryLeaveTimer = 0;
+  private beastDiscoveryHovered = false;
+
   // Builder controls
   private presetSelectEl!: HTMLSelectElement;
   private mirrorBtnEl!: HTMLButtonElement;
@@ -548,10 +596,16 @@ export class GameUI {
     this.game = game;
     this.buildDOM();
     this.bindEvents();
-    // First-run tutorial
-    if (!localStorage.getItem('SERPENT_PEAKS_TUTORIAL_SEEN')) {
+    // First-run tutorial (guard localStorage in case embedded iframe blocks storage)
+    let tutorialSeen = false;
+    try {
+      tutorialSeen = Boolean(window.localStorage.getItem('SERPENT_PEAKS_TUTORIAL_SEEN'));
+    } catch {
+      tutorialSeen = false;
+    }
+    if (!tutorialSeen) {
       this.tutorialOverlay.classList.remove('hidden');
-      this.game.setModalFreeze(true);
+      this.syncModalFreeze();
     }
   }
 
@@ -707,6 +761,31 @@ export class GameUI {
               <div class="portal-dist-fill" id="hudPortalDistFill"></div>
             </div>
           </div>
+          <div
+            class="portal-dist-indicator marker-dist-indicator hidden"
+            id="hudMarkerDist"
+            role="status"
+            aria-live="polite"
+            title="Live distance to your Persistent Minimap Marker (click × or right-click to remove)"
+          >
+            <div class="portal-dist-row">
+              <span class="portal-dist-beacon" aria-hidden="true"></span>
+              <span class="portal-dist-kicker">MARKER</span>
+              <span class="portal-dist-peak" id="hudMarkerDistLabel">Central Valley</span>
+              <span class="portal-dist-sep" aria-hidden="true">·</span>
+              <span class="portal-dist-meters" id="hudMarkerDistMeters">48m</span>
+              <button
+                type="button"
+                class="marker-dist-clear"
+                id="hudMarkerDistClear"
+                title="Remove Persistent Marker"
+                aria-label="Remove Persistent Marker"
+              >×</button>
+            </div>
+            <div class="portal-dist-track" aria-hidden="true">
+              <div class="portal-dist-fill" id="hudMarkerDistFill"></div>
+            </div>
+          </div>
         </div>
 
         <div class="hud-controls-cluster">
@@ -831,6 +910,31 @@ export class GameUI {
         <span class="lore-toast-progress" id="loreToastProgress" aria-hidden="true"></span>
       </div>
 
+      <!-- ANIMATED "NEW BEAST DISCOVERED" POP-UP NOTIFICATION LINKING DIRECTLY TO BESTIARY -->
+      <div class="beast-discovery-toast hidden" id="beastDiscoveryToast" role="status" aria-live="polite">
+        <button type="button" class="beast-discovery-trigger" id="beastDiscoveryOpenBtn">
+          <span class="beast-discovery-portrait" id="beastDiscoveryPortraitWrap" aria-hidden="true">
+            <img class="beast-discovery-img" id="beastDiscoveryImg" alt="" referrerpolicy="no-referrer" />
+            <span class="beast-discovery-fallback hidden" id="beastDiscoveryFallback"></span>
+            <span class="beast-discovery-ring" aria-hidden="true"></span>
+          </span>
+          <span class="beast-discovery-body">
+            <span class="beast-discovery-kicker-row">
+              <span class="beast-discovery-beacon" aria-hidden="true"></span>
+              <span class="beast-discovery-kicker" id="beastDiscoveryKicker">New Beast Discovered · 1 / 10</span>
+            </span>
+            <span class="beast-discovery-title-row">
+              <span class="beast-discovery-title" id="beastDiscoveryTitle">Dire Ridge Wolf</span>
+              <span class="beast-discovery-threat-slot" id="beastDiscoveryThreatSlot"></span>
+            </span>
+            <span class="beast-discovery-sub" id="beastDiscoverySub">Alpine Predator · Common Threat</span>
+            <span class="beast-discovery-cta" id="beastDiscoveryCta">Open Bestiary to Learn More (K) ›</span>
+          </span>
+        </button>
+        <button type="button" class="beast-discovery-dismiss" id="beastDiscoveryDismissBtn" aria-label="Dismiss beast discovery notification">✕</button>
+        <span class="beast-discovery-progress" id="beastDiscoveryProgress" aria-hidden="true"></span>
+      </div>
+
       <!-- ENGAGED HOSTILE / BOSS MODE HEALTH BAR -->
       <div class="hostile-target-bar hidden" id="hostileBarWrap" aria-live="polite">
         <div class="boss-mode-header hidden" id="hostileBossHeader">
@@ -935,7 +1039,7 @@ export class GameUI {
           </button>
         </div>
 
-        <div class="minimap-shell" title="Continental Radar — Gold star is Global Ranking Portal, Gold diamond is next Peak, orange triangles are Beasts, jade/magenta diamonds are Soul Clan ghosts">
+        <div class="minimap-shell" title="Continental Radar — Right-click to drop a Persistent Marker pin (right-click pin or click caption to remove). Gold star is Ranking Portal, gold diamond is next Peak, horned citadels mark Soul Strongholds.">
           <canvas id="minimapCanvas" width="148" height="148"></canvas>
           <div class="minimap-caption" id="minimapCaption">CONTINENT RADAR</div>
         </div>
@@ -1086,9 +1190,9 @@ export class GameUI {
         <div class="modal-card bestiary-card">
           <div class="bestiary-header">
             <div class="bestiary-header-copy">
-              <p class="bestiary-meta-line" id="bestiarySummaryMeta">0 of 8 Species Cataloged · 0 of 24 Lore Chapters · 0 Beasts Vanquished</p>
+              <p class="bestiary-meta-line" id="bestiarySummaryMeta">0 of 10 Beasts Discovered · 0 of 30 Lore Chapters · 0 Beasts Vanquished</p>
               <h2 class="bestiary-title" id="bestiaryModalTitle">Magical Bestiary</h2>
-              <p class="bestiary-sub">Defeat mountain and jungle beasts with serpent magic to unlock their combat profiles and field lore.</p>
+              <p class="bestiary-sub">Encounter or vanquish mountain and jungle beasts to unlock their threat ratings, habitats, and field lore.</p>
             </div>
             <div class="bestiary-controls-row">
               <div class="bestiary-search-wrap">
@@ -1100,8 +1204,8 @@ export class GameUI {
                   type="search"
                   id="bestiarySearchInput"
                   class="bestiary-search-input"
-                  placeholder="Filter by creature name or lore keyword..."
-                  aria-label="Filter creatures by name or lore keyword"
+                  placeholder="Filter by creature name, habitat, or lore..."
+                  aria-label="Filter creatures by name, habitat, or lore"
                   autocomplete="off"
                   spellcheck="false"
                 />
@@ -1116,7 +1220,7 @@ export class GameUI {
               </div>
               <div class="bestiary-filter-bar" role="tablist" aria-label="Filter bestiary species">
                 <button type="button" class="bestiary-filter-btn active" data-bfilter="all" role="tab" aria-selected="true">All</button>
-                <button type="button" class="bestiary-filter-btn" data-bfilter="discovered" role="tab" aria-selected="false">Cataloged</button>
+                <button type="button" class="bestiary-filter-btn" data-bfilter="discovered" role="tab" aria-selected="false">Discovered</button>
                 <button type="button" class="bestiary-filter-btn" data-bfilter="mountain" role="tab" aria-selected="false">Alpine</button>
                 <button type="button" class="bestiary-filter-btn" data-bfilter="jungle" role="tab" aria-selected="false">Jungle</button>
                 <span class="bestiary-filter-sep" aria-hidden="true"></span>
@@ -1949,6 +2053,11 @@ export class GameUI {
     this.portalDistMetersEl = uiLayer.querySelector('#hudPortalDistMeters')!;
     this.portalDistStatusEl = uiLayer.querySelector('#hudPortalDistStatus')!;
     this.portalDistFillEl = uiLayer.querySelector('#hudPortalDistFill')!;
+    this.markerDistEl = uiLayer.querySelector('#hudMarkerDist')!;
+    this.markerDistLabelEl = uiLayer.querySelector('#hudMarkerDistLabel')!;
+    this.markerDistMetersEl = uiLayer.querySelector('#hudMarkerDistMeters')!;
+    this.markerDistClearBtn = uiLayer.querySelector('#hudMarkerDistClear')!;
+    this.markerDistFillEl = uiLayer.querySelector('#hudMarkerDistFill')!;
     this.soulInfluenceFloatEl = uiLayer.querySelector('#soulInfluenceFloat')!;
     this.soulInfluenceArcEl = uiLayer.querySelector('#soulInfluenceArc')!;
     this.soulInfluenceValEl = uiLayer.querySelector('#soulInfluenceVal')!;
@@ -2076,6 +2185,19 @@ export class GameUI {
     this.loreToastTitleEl = uiLayer.querySelector('#loreToastTitle')!;
     this.loreToastSourceEl = uiLayer.querySelector('#loreToastSource')!;
     this.loreToastProgressEl = uiLayer.querySelector('#loreToastProgress')!;
+
+    this.beastDiscoveryToastEl = uiLayer.querySelector('#beastDiscoveryToast')!;
+    this.beastDiscoveryOpenBtn = uiLayer.querySelector('#beastDiscoveryOpenBtn')!;
+    this.beastDiscoveryDismissBtn = uiLayer.querySelector('#beastDiscoveryDismissBtn')!;
+    this.beastDiscoveryPortraitWrapEl = uiLayer.querySelector('#beastDiscoveryPortraitWrap')!;
+    this.beastDiscoveryImgEl = uiLayer.querySelector('#beastDiscoveryImg')!;
+    this.beastDiscoveryFallbackEl = uiLayer.querySelector('#beastDiscoveryFallback')!;
+    this.beastDiscoveryKickerEl = uiLayer.querySelector('#beastDiscoveryKicker')!;
+    this.beastDiscoveryTitleEl = uiLayer.querySelector('#beastDiscoveryTitle')!;
+    this.beastDiscoveryThreatSlotEl = uiLayer.querySelector('#beastDiscoveryThreatSlot')!;
+    this.beastDiscoverySubEl = uiLayer.querySelector('#beastDiscoverySub')!;
+    this.beastDiscoveryCtaEl = uiLayer.querySelector('#beastDiscoveryCta')!;
+    this.beastDiscoveryProgressEl = uiLayer.querySelector('#beastDiscoveryProgress')!;
 
     this.presetSelectEl = uiLayer.querySelector('#builderPresetSelect')!;
     this.mirrorBtnEl = uiLayer.querySelector('#builderMirrorBtn')!;
@@ -2659,6 +2781,45 @@ export class GameUI {
         this.scheduleLoreToastAutoHide(2400);
       }
     });
+
+    // Animated "New Beast Discovered" pop-up direct link to Bestiary
+    this.beastDiscoveryImgEl.addEventListener('error', () => {
+      this.beastDiscoveryImgEl.classList.add('hidden');
+      this.beastDiscoveryFallbackEl.classList.remove('hidden');
+    });
+    this.beastDiscoveryOpenBtn.addEventListener('click', () => {
+      const targetSpeciesId = this.activeBeastDiscovery?.speciesId;
+      this.dismissBeastDiscoveryToast(false);
+      this.openBestiaryModal(targetSpeciesId);
+    });
+    this.beastDiscoveryDismissBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.dismissBeastDiscoveryToast(true);
+    });
+    this.beastDiscoveryToastEl.addEventListener('pointerenter', () => {
+      this.beastDiscoveryHovered = true;
+      window.clearTimeout(this.beastDiscoveryTimer);
+      this.beastDiscoveryToastEl.classList.add('is-paused');
+    });
+    this.beastDiscoveryToastEl.addEventListener('pointerleave', () => {
+      this.beastDiscoveryHovered = false;
+      this.beastDiscoveryToastEl.classList.remove('is-paused');
+      if (this.activeBeastDiscovery) {
+        this.scheduleBeastDiscoveryAutoHide(BEAST_DISCOVERY_RESUME_HIDE_MS);
+      }
+    });
+    this.beastDiscoveryToastEl.addEventListener('focusin', () => {
+      this.beastDiscoveryHovered = true;
+      window.clearTimeout(this.beastDiscoveryTimer);
+      this.beastDiscoveryToastEl.classList.add('is-paused');
+    });
+    this.beastDiscoveryToastEl.addEventListener('focusout', () => {
+      this.beastDiscoveryHovered = false;
+      this.beastDiscoveryToastEl.classList.remove('is-paused');
+      if (this.activeBeastDiscovery) {
+        this.scheduleBeastDiscoveryAutoHide(BEAST_DISCOVERY_RESUME_HIDE_MS);
+      }
+    });
     this.root.querySelector('#pauseBestiaryBtn')!.addEventListener('click', () => this.openBestiaryModal());
     this.root.querySelector('#pauseSummaryBtn')!.addEventListener('click', () => this.openCurrentSummaryForReview());
     this.root.querySelector('#pauseJourneyBtn')!.addEventListener('click', () => this.openJourneyModal());
@@ -2699,6 +2860,78 @@ export class GameUI {
     this.root.querySelector('#closeIosInstallBtn')?.addEventListener('click', () => {
       this.iosInstallModalEl.classList.add('hidden');
       this.syncModalFreeze();
+    });
+
+    // --- Continental Minimap Persistent Marker (Right-click to drop or toggle off) ---
+    this.minimapCanvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) {
+        e.stopPropagation();
+      }
+    });
+    this.minimapCanvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const snap = this.lastMinimapSnap;
+      if (!snap) return;
+
+      const rect = this.minimapCanvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const pixelX = ((e.clientX - rect.left) / rect.width) * this.minimapCanvas.width;
+      const pixelY = ((e.clientY - rect.top) / rect.height) * this.minimapCanvas.height;
+
+      const existing = this.game.getPersistentMarker();
+      if (
+        existing &&
+        isClickNearMinimapMarker({
+          canvasWidth: this.minimapCanvas.width,
+          canvasHeight: this.minimapCanvas.height,
+          headX: snap.headX,
+          headZ: snap.headZ,
+          heading: snap.heading,
+          mapZoom: MINIMAP_MAP_ZOOM,
+          pixelX,
+          pixelY,
+          marker: existing,
+        })
+      ) {
+        this.game.clearPersistentMarker('manual');
+        return;
+      }
+
+      const worldPos = minimapPixelToWorld({
+        canvasWidth: this.minimapCanvas.width,
+        canvasHeight: this.minimapCanvas.height,
+        headX: snap.headX,
+        headZ: snap.headZ,
+        heading: snap.heading,
+        mapZoom: MINIMAP_MAP_ZOOM,
+        pixelX,
+        pixelY,
+      });
+      if (!worldPos) return;
+      this.game.setPersistentMarker(worldPos.x, worldPos.z);
+    });
+
+    this.minimapCaptionEl.addEventListener('click', (e) => {
+      if (!this.game.getPersistentMarker()) return;
+      e.stopPropagation();
+      this.game.clearPersistentMarker('manual');
+    });
+    this.minimapCaptionEl.addEventListener('contextmenu', (e) => {
+      if (!this.game.getPersistentMarker()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.game.clearPersistentMarker('manual');
+    });
+    this.markerDistClearBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.game.clearPersistentMarker('manual');
+    });
+    this.markerDistEl.addEventListener('contextmenu', (e) => {
+      if (!this.game.getPersistentMarker()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.game.clearPersistentMarker('manual');
     });
     this.game.offlineCache.subscribe(() => {
       this.syncOfflineUiState();
@@ -2854,22 +3087,9 @@ export class GameUI {
     });
 
     // --- Tutorial Overlay ---
-    // "Begin Adventure" dismisses tutorial AND immediately starts the game
+    // "Start Playing" dismisses tutorial, unfreezes the simulation, and starts if not already playing
     this.root.querySelector('#closeTutorialBtn')!.addEventListener('click', () => {
-      this.tutorialOverlay.classList.add('hidden');
-      this.game.setModalFreeze(false);
-      localStorage.setItem('SERPENT_PEAKS_TUTORIAL_SEEN', '1');
-      this.game.startGame();
-    });
-    // Also allow pressing Escape or Enter to dismiss
-    document.addEventListener('keydown', (e) => {
-      if (!this.tutorialOverlay.classList.contains('hidden') &&
-          (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) {
-        this.tutorialOverlay.classList.add('hidden');
-        this.game.setModalFreeze(false);
-        localStorage.setItem('SERPENT_PEAKS_TUTORIAL_SEEN', '1');
-        this.game.startGame();
-      }
+      this.dismissTutorial();
     });
 
     // --- Mobile Boost / Brake, Fighting Skills, Landscape Lock, Virtual Cursor & Portal Chromium Browser ---
@@ -3182,6 +3402,11 @@ export class GameUI {
 
   public openBestiaryModal(focusSpecies?: BestiaryEntryId): void {
     if (focusSpecies) {
+      // Ensure a newly sighted or cataloged species is never hidden by a prior filter/search
+      this.bestiaryFilter = 'all';
+      this.bestiaryQuery = '';
+      this.bestiarySearchInput.value = '';
+      this.bestiarySearchClearBtn.classList.add('hidden');
       this.selectedBestiaryId = focusSpecies;
     } else {
       const snap = this.game.getBestiarySnapshot();
@@ -3200,6 +3425,10 @@ export class GameUI {
     this.portalBrowserModal.classList.add('hidden');
     this.bestiaryModal.classList.remove('hidden');
     const playedLegendary = this.renderBestiary(true);
+    if (focusSpecies) {
+      const selectedRow = this.bestiaryIndexEl.querySelector<HTMLElement>('.bestiary-row.active');
+      selectedRow?.scrollIntoView({ block: 'nearest' });
+    }
     this.syncModalFreeze();
     if (!playedLegendary) this.game.sound.playClick();
   }
@@ -3298,6 +3527,7 @@ export class GameUI {
     void this.loreUnlockToastEl.offsetWidth;
     this.loreUnlockToastEl.classList.add('is-visible');
     this.loreToastProgressEl.classList.add('is-running');
+    this.syncTopRightNotificationStack();
 
     if (!this.loreToastHovered) {
       this.scheduleLoreToastAutoHide(6500);
@@ -3323,6 +3553,7 @@ export class GameUI {
     this.loreUnlockToastEl.classList.remove('is-visible', 'is-paused');
     this.loreUnlockToastEl.classList.add('is-leaving');
     this.loreToastProgressEl.classList.remove('is-running');
+    this.syncTopRightNotificationStack();
 
     this.loreToastLeaveTimer = window.setTimeout(() => {
       this.loreUnlockToastEl.classList.add('hidden');
@@ -3331,6 +3562,105 @@ export class GameUI {
         this.presentNextLoreToast();
       }
     }, 220);
+  }
+
+  private syncTopRightNotificationStack(): void {
+    const hasLoreAbove = this.activeLoreToast !== null;
+    this.beastDiscoveryToastEl.classList.toggle('has-lore-above', hasLoreAbove);
+  }
+
+  public showBeastDiscoveryToast(notice: BeastDiscoveryNotice): void {
+    const result = enqueueBeastDiscoveryNotice(
+      this.activeBeastDiscovery,
+      this.beastDiscoveryQueue,
+      notice,
+    );
+    this.beastDiscoveryQueue = result.nextQueue;
+    if (result.action === 'present_now' || result.action === 'upgrade_active') {
+      if (result.nextActive) {
+        this.presentBeastDiscoveryToast(result.nextActive);
+      }
+    }
+  }
+
+  private presentBeastDiscoveryToast(notice: BeastDiscoveryNotice): void {
+    this.activeBeastDiscovery = notice;
+    window.clearTimeout(this.beastDiscoveryTimer);
+    window.clearTimeout(this.beastDiscoveryLeaveTimer);
+
+    const copy = formatBeastDiscoveryCopy(notice);
+    const isCataloged = notice.discoveryKind === 'cataloged';
+
+    this.beastDiscoveryToastEl.style.setProperty('--beast-accent', notice.accentHex);
+    this.beastDiscoveryToastEl.classList.toggle('is-cataloged', isCataloged);
+    this.beastDiscoveryToastEl.classList.toggle('is-legendary', notice.threatRating === 'legendary' || notice.isBoss);
+
+    this.beastDiscoveryPortraitWrapEl.className = `beast-discovery-portrait ${
+      isCataloged ? notice.portraitToneClass : 'is-sighted-mask'
+    }`;
+    this.beastDiscoveryFallbackEl.innerHTML = renderBestiaryCrestSvg(notice.kind);
+    this.beastDiscoveryFallbackEl.classList.add('hidden');
+    this.beastDiscoveryImgEl.classList.remove('hidden');
+    this.beastDiscoveryImgEl.src = notice.portraitUrl;
+
+    this.beastDiscoveryKickerEl.textContent = copy.kicker;
+    this.beastDiscoveryTitleEl.textContent = notice.name;
+    this.beastDiscoveryThreatSlotEl.innerHTML = renderThreatBadgeHtml(
+      {
+        rating: notice.threatRating,
+        label: notice.threatLabel,
+        rank: notice.threatRating === 'legendary' ? 3 : notice.threatRating === 'elite' ? 2 : 1,
+        powerScore: 0,
+        summary: '',
+      },
+      'compact',
+    );
+    this.beastDiscoverySubEl.textContent = copy.subtitle;
+    this.beastDiscoveryCtaEl.textContent = copy.ctaLabel;
+
+    this.syncTopRightNotificationStack();
+    this.beastDiscoveryToastEl.classList.remove('hidden', 'is-leaving', 'is-visible', 'is-paused');
+    this.beastDiscoveryProgressEl.classList.remove('is-running');
+    // Force reflow so pop-in animation, shimmer sweep, and timer bar restart cleanly
+    void this.beastDiscoveryToastEl.offsetWidth;
+    this.beastDiscoveryToastEl.classList.add('is-visible');
+    this.beastDiscoveryProgressEl.classList.add('is-running');
+
+    if (!this.beastDiscoveryHovered) {
+      this.scheduleBeastDiscoveryAutoHide(BEAST_DISCOVERY_AUTO_HIDE_MS);
+    }
+  }
+
+  private scheduleBeastDiscoveryAutoHide(delayMs: number): void {
+    window.clearTimeout(this.beastDiscoveryTimer);
+    this.beastDiscoveryTimer = window.setTimeout(() => {
+      if (!this.beastDiscoveryHovered) {
+        this.dismissBeastDiscoveryToast(true);
+      }
+    }, delayMs);
+  }
+
+  private dismissBeastDiscoveryToast(showNext: boolean): void {
+    window.clearTimeout(this.beastDiscoveryTimer);
+    window.clearTimeout(this.beastDiscoveryLeaveTimer);
+    if (!showNext) {
+      this.beastDiscoveryQueue = [];
+    }
+    this.activeBeastDiscovery = null;
+    this.beastDiscoveryToastEl.classList.remove('is-visible', 'is-paused');
+    this.beastDiscoveryToastEl.classList.add('is-leaving');
+    this.beastDiscoveryProgressEl.classList.remove('is-running');
+
+    this.beastDiscoveryLeaveTimer = window.setTimeout(() => {
+      this.beastDiscoveryToastEl.classList.add('hidden');
+      this.beastDiscoveryToastEl.classList.remove('is-leaving');
+      if (showNext && this.beastDiscoveryQueue.length > 0) {
+        const next = this.beastDiscoveryQueue.shift();
+        if (next) {
+          this.presentBeastDiscoveryToast(next);
+        }
+      }
+    }, 240);
   }
 
   public closeSoulArchivesModal(): void {
@@ -3713,6 +4043,7 @@ export class GameUI {
       !this.portalBrowserModal.classList.contains('hidden') && !this.portalBrowserPip;
     const anyBlockingModal =
       portalBlocking ||
+      !this.tutorialOverlay.classList.contains('hidden') ||
       !this.globalRankingModal.classList.contains('hidden') ||
       !this.bestiaryModal.classList.contains('hidden') ||
       !this.soulArchivesModal.classList.contains('hidden') ||
@@ -3725,9 +4056,44 @@ export class GameUI {
     this.game.setModalFreeze(anyBlockingModal);
   }
 
+  public isTutorialOpen(): boolean {
+    return !this.tutorialOverlay.classList.contains('hidden');
+  }
+
+  public dismissTutorial(): void {
+    if (this.tutorialOverlay.classList.contains('hidden')) return;
+    this.tutorialOverlay.classList.add('hidden');
+    try {
+      window.localStorage.setItem('SERPENT_PEAKS_TUTORIAL_SEEN', '1');
+    } catch {
+      // ignore storage errors in restricted iframes
+    }
+    this.syncModalFreeze();
+    this.game.sound.unlock();
+    if (this.game.getMode() !== 'playing') {
+      this.game.startGame();
+    } else {
+      this.game.emitHud();
+    }
+  }
+
+  public destroy(): void {
+    this.mobileController?.destroy();
+    this.mobileController = null;
+    if (this.toastTimer) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = 0;
+    }
+    window.clearTimeout(this.loreToastTimer);
+    window.clearTimeout(this.loreToastLeaveTimer);
+    window.clearTimeout(this.beastDiscoveryTimer);
+    window.clearTimeout(this.beastDiscoveryLeaveTimer);
+  }
+
   public isModalOpen(): boolean {
     return (
       (!this.portalBrowserModal.classList.contains('hidden') && !this.portalBrowserPip) ||
+      !this.tutorialOverlay.classList.contains('hidden') ||
       !this.globalRankingModal.classList.contains('hidden') ||
       !this.shareModal.classList.contains('hidden') ||
       !this.journeyModal.classList.contains('hidden') ||
@@ -4083,14 +4449,18 @@ export class GameUI {
     const snap: BestiarySnapshot = this.game.getBestiarySnapshot();
 
     this.bestiarySummaryMetaEl.textContent =
-      `${snap.discoveredCount} of ${snap.totalSpeciesCount} Species Cataloged · ` +
+      `${snap.discoveredCount} of ${snap.totalSpeciesCount} Beasts Discovered · ` +
       `${snap.unlockedLoreCount} of ${snap.totalLoreCount} Lore Chapters · ` +
       `${snap.totalDefeated} Beast${snap.totalDefeated === 1 ? '' : 's'} Vanquished`;
 
     this.root.querySelectorAll<HTMLButtonElement>('.bestiary-filter-btn').forEach((btn) => {
-      const active = btn.dataset.bfilter === this.bestiaryFilter;
+      const bfilter = btn.dataset.bfilter;
+      const active = bfilter === this.bestiaryFilter;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      if (bfilter === 'discovered') {
+        btn.textContent = `Discovered (${snap.discoveredCount})`;
+      }
     });
 
     const hasSearch = this.bestiaryQuery.trim().length > 0;
@@ -4134,14 +4504,14 @@ export class GameUI {
       } else {
         this.bestiaryIndexEl.innerHTML = `
           <div class="bestiary-empty-index">
-            <p class="bestiary-empty-title">No cataloged beasts yet</p>
-            <p class="bestiary-empty-copy">Use serpent magic (F or Click) and Shockwave (Q or Right-Click) to defeat wild mountain and jungle creatures.</p>
+            <p class="bestiary-empty-title">No discovered beasts yet</p>
+            <p class="bestiary-empty-copy">Explore the peaks or use serpent magic (F or Click) to discover and vanquish wild mountain and jungle creatures.</p>
           </div>
         `;
         this.bestiaryDossierEl.innerHTML = `
           <div class="bestiary-empty-dossier">
             <div class="bestiary-empty-crest">${renderBestiaryCrestSvg('guardian')}</div>
-            <h3 class="bestiary-empty-heading">Field Catalog Awaiting Specimens</h3>
+            <h3 class="bestiary-empty-heading">Bestiary Awaiting Field Discoveries</h3>
             <p class="bestiary-empty-copy">Switch to All to preview regional habitats and sighting rumors across the Alpine Continent and Jungle Highlands.</p>
           </div>
         `;
@@ -4159,15 +4529,19 @@ export class GameUI {
       .map((entry) => {
         const isSel = entry.def.id === selected.def.id;
         const biomeName = entry.def.biome === 'jungle' ? 'Jungle' : 'Alpine';
-        const statusLine = entry.discovered
+        const statusLine = entry.cataloged
           ? `${biomeName} · ${entry.record.defeatedCount} vanquished · ${entry.unlockedLoreCount}/${entry.totalLoreCount} lore`
-          : entry.sightedOnly
-            ? `${biomeName} · Sighted · Undefeated`
+          : entry.discovered
+            ? `${biomeName} · Discovered · ${entry.unlockedLoreCount}/${entry.totalLoreCount} lore`
             : hasSearch
               ? `${biomeName} · Uncharted · Matches query`
               : `${biomeName} · Uncharted`;
-        const displayTitle = entry.discovered || entry.sightedOnly ? entry.def.name : 'Uncharted Specimen';
-        const thumbClass = entry.discovered ? entry.def.portraitToneClass : 'is-masked';
+        const displayTitle = entry.discovered ? entry.def.name : 'Uncharted Specimen';
+        const thumbClass = entry.cataloged
+          ? entry.def.portraitToneClass
+          : entry.discovered
+            ? `${entry.def.portraitToneClass} is-sighted`
+            : 'is-masked';
         return `
           <button type="button" class="bestiary-row${isSel ? ' active' : ''}${entry.discovered ? ' discovered' : ''}${entry.def.isBoss ? ' is-boss' : ''} row-threat-${entry.threat.rating}" data-species="${entry.def.id}">
             <div class="bestiary-thumb-wrap ${thumbClass}">
@@ -4195,7 +4569,11 @@ export class GameUI {
       }
     }
 
-    this.renderBestiaryDossier(selected, snap.playerLevel, isLegendaryFirstReveal);
+    this.bestiaryDossierEl.innerHTML = renderBestiaryDossierHtml(
+      selected,
+      snap.playerLevel,
+      isLegendaryFirstReveal,
+    );
 
     // Attach resilient image fallback handlers (Zero-Broken-Image Policy)
     this.bestiaryModal.querySelectorAll<HTMLImageElement>('img.bestiary-thumb-img, img.bestiary-hero-img').forEach((img) => {
@@ -4211,177 +4589,6 @@ export class GameUI {
     });
 
     return isLegendaryFirstReveal;
-  }
-
-  private renderBestiaryDossier(
-    entry: BestiaryEntrySnapshot,
-    playerLevel: number,
-    isLegendaryFirstReveal = false,
-  ): void {
-    const {
-      def,
-      record,
-      threat,
-      discovered,
-      sightedOnly,
-      scaledHp,
-      unlockedLoreCount,
-      totalLoreCount,
-      nextLoreThreshold,
-    } = entry;
-    const biomeLabel = def.biome === 'jungle' ? 'Jungle Highlands' : 'Alpine Continent';
-    const titleText = discovered || sightedOnly ? def.name : 'Uncharted Magical Beast';
-    const epithetText = discovered
-      ? def.epithet
-      : sightedOnly
-        ? 'Encountered in the wild — vanquish to complete specimen profile'
-        : 'Unknown species rumored across the higher slopes';
-    const metaLine = discovered
-      ? `${biomeLabel} · ${def.classification} · Tier ${def.minTier}+ · ${def.xpReward} XP`
-      : `${biomeLabel} · ${def.isBoss ? 'Shrine Guardian' : 'Wild Fauna'} · Tier ${def.minTier}+`;
-
-    const firstDefeatedDate =
-      record.firstDefeatedAt !== null
-        ? new Date(record.firstDefeatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-        : '—';
-
-    const statsRows: Array<{ label: string; value: string }> = discovered
-      ? [
-          { label: `Vitality (Lv ${playerLevel})`, value: `${scaledHp} HP` },
-          { label: 'Pursuit Speed', value: `${def.baseSpeed.toFixed(1)} m/s` },
-          { label: 'Aggro Radius', value: `${def.aggroRadius} m` },
-          { label: 'Essence Yield', value: `+${def.xpReward} XP` },
-          { label: 'Vanquished', value: String(record.defeatedCount) },
-          {
-            label: 'Lowest Tier Slain',
-            value: record.lowestTierDefeated !== null ? `Tier ${record.lowestTierDefeated}` : '—',
-          },
-          { label: 'Highest Altitude', value: `${record.highestAltitudeMeters} m` },
-          { label: 'First Cataloged', value: `${firstDefeatedDate} (Lv ${record.firstDefeatedLevel})` },
-        ]
-      : [
-          { label: 'Known Habitat', value: def.habitat },
-          { label: 'Threat Threshold', value: `Evolution Tier ${def.minTier}+` },
-          { label: 'Essence Yield', value: `+${def.xpReward} XP` },
-          { label: 'Catalog Status', value: sightedOnly ? 'Sighted · Undefeated' : 'Uncharted' },
-        ];
-
-    const loreMarkup = def.loreChapters
-      .map((ch) => {
-        const unlocked = record.defeatedCount >= ch.requiredDefeats;
-        if (unlocked) {
-          return `
-            <div class="bestiary-lore-item unlocked">
-              <div class="bestiary-lore-head">
-                <span class="bestiary-lore-title">${ch.chapterTitle}</span>
-                <span class="bestiary-lore-status">Discovered</span>
-              </div>
-              <p class="bestiary-lore-text">${ch.text}</p>
-            </div>
-          `;
-        }
-        const remaining = Math.max(1, ch.requiredDefeats - record.defeatedCount);
-        return `
-          <div class="bestiary-lore-item locked">
-            <div class="bestiary-lore-head">
-              <span class="bestiary-lore-title">${ch.chapterTitle}</span>
-              <span class="bestiary-lore-status">Defeat ${ch.requiredDefeats} total (${remaining} more)</span>
-            </div>
-            <p class="bestiary-lore-text">Field notes sealed. Vanquish additional specimens of this creature during gameplay to uncover this lore entry.</p>
-          </div>
-        `;
-      })
-      .join('');
-
-    const behaviorSection = discovered
-      ? `
-        <section class="bestiary-section">
-          <div class="bestiary-section-head">
-            <h4 class="bestiary-section-title">Combat Profile &amp; Habitat</h4>
-            <span class="bestiary-section-note">${def.habitat}</span>
-          </div>
-          <div class="bestiary-behavior-lines">
-            <p class="bestiary-behavior-line"><strong>Signature Attack:</strong> ${def.attackStyle}</p>
-            <p class="bestiary-behavior-line"><strong>Counter-Tactic:</strong> ${def.tacticalNote}</p>
-          </div>
-        </section>
-      `
-      : `
-        <section class="bestiary-section">
-          <div class="bestiary-section-head">
-            <h4 class="bestiary-section-title">Field Rumor</h4>
-            <span class="bestiary-section-note">${biomeLabel}</span>
-          </div>
-          <p class="bestiary-rumor-text">${def.fieldRumor}</p>
-        </section>
-      `;
-
-    const loreProgressNote =
-      nextLoreThreshold !== null
-        ? `${unlockedLoreCount}/${totalLoreCount} unlocked · Next at ${nextLoreThreshold} vanquished`
-        : `${unlockedLoreCount}/${totalLoreCount} chapters complete`;
-
-    this.bestiaryDossierEl.innerHTML = `
-      <div class="bestiary-hero-frame ${discovered ? def.portraitToneClass : 'is-masked'} hero-threat-${threat.rating}${isLegendaryFirstReveal ? ' is-legendary-reveal' : ''}">
-        <img class="bestiary-hero-img" src="${def.portraitUrl}" alt="${titleText}" referrerpolicy="no-referrer" />
-        <div class="bestiary-hero-fallback hidden">
-          ${renderBestiaryCrestSvg(def.kind)}
-        </div>
-        <div class="bestiary-hero-threat-slot">
-          ${renderThreatBadgeHtml(threat, 'hero', !discovered)}
-        </div>
-        <div class="bestiary-hero-scrim">
-          <p class="bestiary-hero-meta">${metaLine}</p>
-          <h3 class="bestiary-hero-title">${titleText}</h3>
-          <p class="bestiary-hero-epithet">${epithetText}</p>
-        </div>
-      </div>
-
-      <section class="bestiary-threat-strip" aria-label="Threat assessment">
-        <div class="bestiary-threat-top">
-          <div class="bestiary-threat-left">
-            <span class="bestiary-threat-kicker">Threat Rating</span>
-            ${renderThreatBadgeHtml(threat, 'inline', !discovered)}
-          </div>
-          <span class="bestiary-threat-score">Power ${threat.powerScore} / 100</span>
-        </div>
-        <div class="bestiary-threat-track" role="progressbar" aria-valuenow="${threat.powerScore}" aria-valuemin="0" aria-valuemax="100" aria-label="Creature power level">
-          <div class="bestiary-threat-fill threat-${threat.rating}" style="width:${threat.powerScore}%"></div>
-        </div>
-        <p class="bestiary-threat-note">${threat.summary}</p>
-      </section>
-
-      <section class="bestiary-section">
-        <div class="bestiary-section-head">
-          <h4 class="bestiary-section-title">${discovered ? 'Creature Stats & Hunt Record' : 'Known Field Intelligence'}</h4>
-          <span class="bestiary-section-note">${discovered ? 'Live tier-scaled stats' : 'Defeat to reveal stats'}</span>
-        </div>
-        <div class="bestiary-stats-grid${discovered ? '' : ' compact'}">
-          ${statsRows
-            .map(
-              (row) => `
-                <div class="bestiary-stat-cell">
-                  <span class="bestiary-stat-label">${row.label}</span>
-                  <span class="bestiary-stat-val">${row.value}</span>
-                </div>
-              `,
-            )
-            .join('')}
-        </div>
-      </section>
-
-      ${behaviorSection}
-
-      <section class="bestiary-section">
-        <div class="bestiary-section-head">
-          <h4 class="bestiary-section-title">Discovered Lore</h4>
-          <span class="bestiary-section-note">${loreProgressNote}</span>
-        </div>
-        <div class="bestiary-lore-list">
-          ${loreMarkup}
-        </div>
-      </section>
-    `;
   }
 
   public showToast(msg: string): void {
@@ -4802,6 +5009,20 @@ export class GameUI {
               ? `P${portal.peakTier}`
               : `RANK ${portal.requiredRank}`;
       this.portalDistFillEl.style.width = `${Math.round(portal.proximityFrac * 100)}%`;
+    }
+
+    // Dynamic Top-HUD 'Marker Distance' indicator for the active Persistent Minimap Marker
+    const marker = snap.mode === 'builder' ? null : (snap.persistentMarker ?? null);
+    this.markerDistEl.classList.toggle('hidden', !marker);
+    if (marker) {
+      const isArriving = marker.distanceMeters <= marker.arrivalRadius + 3;
+      this.markerDistEl.classList.toggle('is-arriving', isArriving);
+      this.markerDistLabelEl.textContent = marker.destinationLabel;
+      this.markerDistMetersEl.textContent = formatMarkerDistanceReadout(
+        marker.distanceMeters,
+        marker.arrivalRadius,
+      );
+      this.markerDistFillEl.style.width = `${Math.round(marker.proximityFrac * 100)}%`;
     }
 
     // Floating Soul Clan Influence Counter (intensity gauge + imminent presence pulse)
@@ -5232,16 +5453,384 @@ export class GameUI {
   }
 
   /**
+   * Renders the high-difficulty territory aura, dashed perimeter ring, and rhythmic radar
+   * sonar ping waves for a nearby Soul Clan Stronghold underneath entity markers on the Continent Radar.
+   */
+  private drawSoulStrongholdTerritory(
+    ctx: CanvasRenderingContext2D,
+    sx: number,
+    sz: number,
+    marker: MinimapStrongholdMarker,
+    radius: number,
+    mapZoom: number,
+    nowSec: number,
+  ): void {
+    const zoneR = Math.max(8, marker.dangerRadius * mapZoom);
+    const ping = computeStrongholdRadarPing(marker, nowSec);
+    const maxReach = zoneR * Math.max(1, ping.maxRadiusMult);
+    if (Math.hypot(sx, sz) > radius + maxReach + 8) return;
+
+    const style = getStrongholdThreatStyle(marker.threatLevel);
+    const fadeIn = Math.max(0.28, Math.min(1, 0.24 + ping.intensity01 * 0.95));
+
+    ctx.save();
+    ctx.globalAlpha = fadeIn * (marker.inDangerZone ? 0.94 : 0.76);
+
+    const grad = ctx.createRadialGradient(sx, sz, 2, sx, sz, zoneR);
+    grad.addColorStop(0, style.zoneFillInner);
+    grad.addColorStop(0.75, 'rgba(88, 12, 68, 0.12)');
+    grad.addColorStop(1, 'rgba(20, 4, 24, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(sx, sz, zoneR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Dashed perimeter swells subtly in sync with each rhythmic beat flash
+    ctx.strokeStyle = style.zoneStroke;
+    ctx.lineWidth = (marker.inDangerZone ? 1.55 : 1.15) + ping.beatFlash01 * 0.65;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(sx, sz, zoneR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Rotating sonar sweep sector inside high-difficulty danger zones
+    if (ping.active && (marker.inDangerZone || ping.intensity01 >= 0.42)) {
+      const sweepSpan = 0.55 + ping.intensity01 * 0.45;
+      ctx.fillStyle = style.pulseStroke;
+      ctx.globalAlpha = fadeIn * (0.08 + ping.intensity01 * 0.16);
+      ctx.beginPath();
+      ctx.moveTo(sx, sz);
+      ctx.arc(sx, sz, zoneR, ping.sweepAngleRad - sweepSpan, ping.sweepAngleRad);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Staggered rhythmic concentric radar ping waves radiating from the stronghold core
+    if (ping.active) {
+      for (const wave of ping.waves) {
+        const waveR = Math.max(4, zoneR * wave.radiusMult);
+        ctx.strokeStyle = style.rimStroke;
+        ctx.lineWidth = wave.strokeWidth;
+        ctx.globalAlpha = fadeIn * wave.alpha;
+        ctx.beginPath();
+        ctx.arc(sx, sz, waveR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a custom upright Soul Clan Stronghold crest (horned obsidian bastion, glowing soul eye,
+   * difficulty chevron pips, and rhythmic sonar ping burst) when the stronghold is within player range.
+   */
+  private drawSoulStrongholdIcon(
+    ctx: CanvasRenderingContext2D,
+    rawSx: number,
+    rawSz: number,
+    rot: number,
+    marker: MinimapStrongholdMarker,
+    radius: number,
+    nowSec: number,
+  ): void {
+    const distPx = Math.hypot(rawSx, rawSz);
+    const maxRim = radius - 8.5;
+    const isClamped = distPx > maxRim;
+    const ix = isClamped ? (rawSx / distPx) * maxRim : rawSx;
+    const iz = isClamped ? (rawSz / distPx) * maxRim : rawSz;
+
+    const style = getStrongholdThreatStyle(marker.threatLevel);
+    const ping = computeStrongholdRadarPing(marker, nowSec);
+    const fadeIn = Math.max(0.36, Math.min(1, 0.34 + marker.proximity01 * 2.1));
+    const breath = 0.5 + 0.5 * Math.sin(nowSec * (marker.inDangerZone ? 6.0 : 3.2));
+    const scale = (isClamped ? 0.82 : 1.0) * style.iconScale;
+
+    ctx.save();
+    ctx.translate(ix, iz);
+    ctx.globalAlpha = fadeIn;
+
+    // Outward rim direction pointer when stronghold is just inside revealRange past radar edge
+    if (isClamped) {
+      ctx.save();
+      ctx.rotate(Math.atan2(rawSz, rawSx));
+      ctx.fillStyle = style.rimStroke;
+      ctx.beginPath();
+      ctx.moveTo(8.2 * scale, 0);
+      ctx.lineTo(4.6 * scale, -2.8 * scale);
+      ctx.lineTo(4.6 * scale, 2.8 * scale);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Counter-rotate so the horned citadel icon stays upright regardless of serpent heading
+    ctx.rotate(-rot);
+
+    // Rhythmic local ping wave burst & beat flash around the stronghold crest (visible even when clamped at rim)
+    if (ping.active) {
+      for (const wave of ping.waves) {
+        const iconPulseR = (5.4 + wave.phase01 * (7.5 + ping.intensity01 * 7.5)) * scale;
+        ctx.strokeStyle = style.rimStroke;
+        ctx.lineWidth = Math.max(0.9, wave.strokeWidth * 0.85);
+        ctx.globalAlpha = fadeIn * wave.alpha * 0.92;
+        ctx.beginPath();
+        ctx.arc(0, 0, iconPulseR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (ping.beatFlash01 > 0.08) {
+        ctx.fillStyle = style.coreFill;
+        ctx.globalAlpha = fadeIn * ping.beatFlash01 * (0.28 + ping.intensity01 * 0.34);
+        ctx.beginPath();
+        ctx.arc(0, 0, (6.5 + ping.beatFlash01 * 4.5) * scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.globalAlpha = fadeIn;
+
+    // Custom Soul Clan Horned Bastion Silhouette
+    ctx.fillStyle = style.bodyFill;
+    ctx.strokeStyle = style.rimStroke;
+    ctx.lineWidth = (marker.inDangerZone ? 1.55 : 1.25) + ping.beatFlash01 * 0.45;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -6.4 * scale); // Central pagoda spire
+    ctx.lineTo(2.1 * scale, -3.6 * scale);
+    ctx.lineTo(5.6 * scale, -5.8 * scale); // Right demonic horn
+    ctx.lineTo(4.8 * scale, -1.6 * scale);
+    ctx.lineTo(6.0 * scale, 0.9 * scale); // Right fortress bastion wing
+    ctx.lineTo(3.8 * scale, 4.4 * scale);
+    ctx.lineTo(0, 6.2 * scale); // Armored base apex
+    ctx.lineTo(-3.8 * scale, 4.4 * scale);
+    ctx.lineTo(-6.0 * scale, 0.9 * scale); // Left fortress bastion wing
+    ctx.lineTo(-4.8 * scale, -1.6 * scale);
+    ctx.lineTo(-5.6 * scale, -5.8 * scale); // Left demonic horn
+    ctx.lineTo(-2.1 * scale, -3.6 * scale);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner spectral soul-eye rune (flares sharply with each radar ping beat)
+    const eyeScale = (0.86 + breath * 0.16 + ping.beatFlash01 * 0.28) * scale;
+    ctx.fillStyle = style.coreFill;
+    ctx.beginPath();
+    ctx.moveTo(0, -2.5 * eyeScale);
+    ctx.lineTo(2.2 * eyeScale, 0.3 * eyeScale);
+    ctx.lineTo(0, 3.0 * eyeScale);
+    ctx.lineTo(-2.2 * eyeScale, 0.3 * eyeScale);
+    ctx.closePath();
+    ctx.fill();
+
+    // Dark pupil slit inside the soul-eye for high-contrast readability
+    ctx.fillStyle = '#09040d';
+    ctx.fillRect(-0.55 * scale, -1.3 * scale, 1.1 * scale, 2.7 * scale);
+
+    // Threat difficulty pips beneath crest (1 = High, 2 = Extreme, 3 = Tribulation)
+    if (!isClamped) {
+      const pipCount = style.chevronCount;
+      const spacing = 2.9 * scale;
+      const startX = -((pipCount - 1) * spacing) / 2;
+      ctx.fillStyle = style.rimStroke;
+      for (let i = 0; i < pipCount; i++) {
+        ctx.beginPath();
+        ctx.arc(startX + i * spacing, 8.1 * scale, 1.05 * scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders the player's Persistent Marker pin on the circular radar (upright teardrop pin when
+   * inside radar range, or clamped rim chevron arrow when off-radar) plus subtle guidance line.
+   */
+  private drawPersistentMarkerPin(
+    ctx: CanvasRenderingContext2D,
+    rawMx: number,
+    rawMz: number,
+    rot: number,
+    marker: MinimapPersistentMarker,
+    radarRadius: number,
+    nowSec: number,
+  ): void {
+    const distR = Math.hypot(rawMx, rawMz);
+    const maxRim = radarRadius - 7;
+    const isClamped = distR > maxRim;
+    const mx = isClamped && distR > 0 ? (rawMx / distR) * maxRim : rawMx;
+    const mz = isClamped && distR > 0 ? (rawMz / distR) * maxRim : rawMz;
+    const pulseCycle = (nowSec * 1.15) % 1;
+
+    // Subtle dashed guidance line from serpent head (0,0) toward pinned destination
+    if (distR > 8) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(45, 227, 255, 0.36)';
+      ctx.lineWidth = 1.15;
+      ctx.setLineDash([3, 3.5]);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(mx, mz);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(mx, mz);
+
+    if (isClamped) {
+      // Off-radar directional cyan/gold chevron pointing toward the pinned destination
+      ctx.rotate(Math.atan2(rawMz, rawMx));
+      ctx.fillStyle = '#2de3ff';
+      ctx.strokeStyle = '#07121b';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(7.0, 0);
+      ctx.lineTo(-4.4, -4.8);
+      ctx.lineTo(-2.1, 0);
+      ctx.lineTo(-4.4, 4.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fff4c2';
+      ctx.beginPath();
+      ctx.arc(-0.2, 0, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Counter-rotate so the teardrop pin glyph stands cleanly upright regardless of serpent heading
+      ctx.rotate(-rot);
+
+      // Expanding arrival beacon ripple at exact pin anchor (0, 0)
+      const arrivalPulseR = 3.2 + pulseCycle * 8.5;
+      ctx.strokeStyle = '#2de3ff';
+      ctx.lineWidth = 1.25;
+      ctx.globalAlpha = (1 - pulseCycle) * 0.72;
+      ctx.beginPath();
+      ctx.arc(0, 0, arrivalPulseR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+
+      // Soft ground contact anchor dot right at destination point
+      ctx.fillStyle = 'rgba(45, 227, 255, 0.45)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Upright teardrop map-pin body anchored by its sharp tip at (0, 0)
+      ctx.fillStyle = '#2de3ff';
+      ctx.strokeStyle = '#06131c';
+      ctx.lineWidth = 1.35;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(-5.2, -5.2, -5.6, -11.4, 0, -11.4);
+      ctx.bezierCurveTo(5.6, -11.4, 5.2, -5.2, 0, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Glowing inner core jewel
+      ctx.fillStyle = '#fff4c2';
+      ctx.beginPath();
+      ctx.arc(0, -7.2, 2.05, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Subtle proximity halo when close to destination
+      if (marker.distance <= marker.arrivalRadius * 2.2) {
+        ctx.strokeStyle = 'rgba(255, 244, 194, 0.78)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+
+    // Live upright distance readout pill anchored to the pin (or tucked inward beside rim chevron)
+    const badgeText = formatPinBadgeText(marker.distanceMeters, marker.arrivalRadius);
+    const isArriving = marker.distanceMeters <= marker.arrivalRadius + 3;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const pinScreenX = mx * cosR - mz * sinR;
+    const pinScreenY = mx * sinR + mz * cosR;
+
+    ctx.save();
+    ctx.rotate(-rot);
+    ctx.font = '700 8.5px "Rajdhani", "Inter", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const textW = ctx.measureText(badgeText).width;
+    const pillW = Math.max(23, Math.ceil(textW) + 8);
+    const pillH = 12;
+    const halfW = pillW / 2;
+    const halfH = pillH / 2;
+
+    let badgeX = pinScreenX;
+    let badgeY = pinScreenY + 9;
+    if (isClamped) {
+      const screenDist = Math.hypot(pinScreenX, pinScreenY) || 1;
+      // Nudge inward toward radar center so the badge never clips past the circular rim
+      badgeX = pinScreenX - (pinScreenX / screenDist) * 16.5;
+      badgeY = pinScreenY - (pinScreenY / screenDist) * 15.5;
+    } else if (pinScreenY + 9 + halfH > radarRadius - 5) {
+      // Flip above pin head when pin sits near the bottom rim of the radar
+      badgeY = pinScreenY - 18.5;
+    }
+
+    const safeR = Math.max(8, radarRadius - Math.hypot(halfW, halfH) - 2.5);
+    const badgeDist = Math.hypot(badgeX, badgeY);
+    if (badgeDist > safeR && badgeDist > 0.001) {
+      badgeX = (badgeX / badgeDist) * safeR;
+      badgeY = (badgeY / badgeDist) * safeR;
+    }
+
+    const rx = badgeX - halfW;
+    const ry = badgeY - halfH;
+    const cr = 4;
+    ctx.beginPath();
+    ctx.moveTo(rx + cr, ry);
+    ctx.lineTo(rx + pillW - cr, ry);
+    ctx.quadraticCurveTo(rx + pillW, ry, rx + pillW, ry + cr);
+    ctx.lineTo(rx + pillW, ry + pillH - cr);
+    ctx.quadraticCurveTo(rx + pillW, ry + pillH, rx + pillW - cr, ry + pillH);
+    ctx.lineTo(rx + cr, ry + pillH);
+    ctx.quadraticCurveTo(rx, ry + pillH, rx, ry + pillH - cr);
+    ctx.lineTo(rx, ry + cr);
+    ctx.quadraticCurveTo(rx, ry, rx + cr, ry);
+    ctx.closePath();
+
+    ctx.fillStyle = isArriving ? 'rgba(20, 18, 8, 0.92)' : 'rgba(6, 17, 26, 0.90)';
+    ctx.fill();
+    ctx.strokeStyle = isArriving ? 'rgba(255, 224, 102, 0.92)' : 'rgba(45, 227, 255, 0.85)';
+    ctx.lineWidth = 1.05;
+    ctx.stroke();
+
+    ctx.fillStyle = isArriving ? '#ffe066' : '#e8fbff';
+    ctx.fillText(badgeText, badgeX, badgeY + 0.4);
+    ctx.restore();
+  }
+
+  /**
    * Renders the rotating GTA-style circular Continental Radar showing elevation, 12 Trial Peaks, trail, orbs & avalanches.
    */
   public renderMinimap(snap: MinimapSnapshot): void {
+    this.lastMinimapSnap = snap;
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
     const cx = w / 2;
     const cy = h / 2;
     const radius = w / 2 - 4;
-    const mapZoom = 0.54;
+    const mapZoom = MINIMAP_MAP_ZOOM;
+    const nowSec = performance.now() * 0.001;
+    const strongholds = snap.soulStrongholds ?? [];
+    const persistentMarker = snap.persistentMarker ?? null;
 
     ctx.clearRect(0, 0, w, h);
     ctx.save();
@@ -5275,6 +5864,19 @@ export class GameUI {
     ctx.beginPath();
     ctx.arc(-snap.headX * mapZoom, -snap.headZ * mapZoom, WORLD_PLAY_RADIUS * mapZoom, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Soul Clan Stronghold danger-zone perimeters (rendered beneath entities when within range)
+    for (const sh of strongholds) {
+      this.drawSoulStrongholdTerritory(
+        ctx,
+        (sh.x - snap.headX) * mapZoom,
+        (sh.z - snap.headZ) * mapZoom,
+        sh,
+        radius,
+        mapZoom,
+        nowSec,
+      );
+    }
 
     for (const p of snap.portals) {
       const px = (p.x - snap.headX) * mapZoom;
@@ -5488,6 +6090,19 @@ export class GameUI {
       ctx.stroke();
     }
 
+    // Soul Clan Stronghold custom horned bastion icons (only present when player is within revealRange)
+    for (const sh of strongholds) {
+      this.drawSoulStrongholdIcon(
+        ctx,
+        (sh.x - snap.headX) * mapZoom,
+        (sh.z - snap.headZ) * mapZoom,
+        rot,
+        sh,
+        radius,
+        nowSec,
+      );
+    }
+
     // Periodic Sovereign "Global Ranking" Portal Golden Star & Off-Radar Rim Arrow
     if (snap.globalRankingPortal) {
       const rawGx = (snap.globalRankingPortal.x - snap.headX) * mapZoom;
@@ -5538,13 +6153,49 @@ export class GameUI {
         ctx.fill();
       }
       ctx.restore();
+    }
 
+    // Player-placed Persistent Marker pin (always rendered above radar features)
+    if (persistentMarker) {
+      this.drawPersistentMarkerPin(
+        ctx,
+        (persistentMarker.x - snap.headX) * mapZoom,
+        (persistentMarker.z - snap.headZ) * mapZoom,
+        rot,
+        persistentMarker,
+        radius,
+        nowSec,
+      );
+    }
+
+    if (snap.globalRankingPortal) {
       const secLeft = Math.max(0, Math.ceil(snap.globalRankingPortal.timeRemainingSec));
       this.minimapCaptionEl.textContent = `★ RANKING PORTAL · ${secLeft}s`;
       this.minimapCaptionEl.classList.add('is-ranking-active');
+      this.minimapCaptionEl.classList.remove('is-stronghold-nearby', 'is-stronghold-danger', 'is-marker-active');
+      this.minimapCaptionEl.title = persistentMarker
+        ? 'Click to remove active Persistent Marker'
+        : '';
     } else {
-      this.minimapCaptionEl.textContent = 'CONTINENT RADAR';
-      this.minimapCaptionEl.classList.remove('is-ranking-active');
+      const strongholdCaption = getStrongholdMinimapCaption(strongholds);
+      if (strongholdCaption.severity !== 'none') {
+        this.minimapCaptionEl.textContent = strongholdCaption.text;
+        this.minimapCaptionEl.classList.remove('is-ranking-active', 'is-marker-active');
+        this.minimapCaptionEl.classList.toggle('is-stronghold-nearby', strongholdCaption.severity === 'nearby');
+        this.minimapCaptionEl.classList.toggle('is-stronghold-danger', strongholdCaption.severity === 'danger');
+        this.minimapCaptionEl.title = persistentMarker
+          ? 'Click to remove active Persistent Marker'
+          : '';
+      } else if (persistentMarker) {
+        this.minimapCaptionEl.textContent = formatPersistentMarkerCaption(persistentMarker);
+        this.minimapCaptionEl.classList.remove('is-ranking-active', 'is-stronghold-nearby', 'is-stronghold-danger');
+        this.minimapCaptionEl.classList.add('is-marker-active');
+        this.minimapCaptionEl.title = 'Click or right-click to remove Persistent Marker';
+      } else {
+        this.minimapCaptionEl.textContent = strongholdCaption.text;
+        this.minimapCaptionEl.classList.remove('is-ranking-active', 'is-stronghold-nearby', 'is-stronghold-danger', 'is-marker-active');
+        this.minimapCaptionEl.title = 'Right-click radar to drop a Persistent Marker pin';
+      }
     }
 
     ctx.restore();
@@ -5568,6 +6219,33 @@ export class GameUI {
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Rhythmic Soul Clan high-difficulty warning pulse on the circular radar bezel
+    let maxRimAlpha = 0;
+    let rimColor = '#e879f9';
+    for (const sh of strongholds) {
+      const shPing = computeStrongholdRadarPing(sh, nowSec);
+      if (shPing.active && shPing.rimPulseAlpha > maxRimAlpha) {
+        maxRimAlpha = shPing.rimPulseAlpha;
+        rimColor = getStrongholdThreatStyle(sh.threatLevel).rimStroke;
+      }
+    }
+    if (maxRimAlpha > 0.03) {
+      ctx.save();
+      ctx.strokeStyle = rimColor;
+      ctx.globalAlpha = maxRimAlpha;
+      ctx.lineWidth = 2.4 + maxRimAlpha * 1.9;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = maxRimAlpha * 0.24;
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius - 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     const northAngle = rot - Math.PI / 2;
     const nx = cx + Math.cos(northAngle) * (radius - 2);

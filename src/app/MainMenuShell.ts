@@ -2,12 +2,14 @@ import heroArtUrl from '../assets/images/hero_serpent_peaks_1795775367743.jpg';
 import gameWorldArtUrl from '../assets/images/card_game_world_1795775370616.jpg';
 import browserWorldArtUrl from '../assets/images/card_browser_world_1795775371271.jpg';
 import type { GlobalLeaderboardModal } from '../components/GlobalLeaderboardModal';
+import type { MenuBestiaryModal } from '../components/MenuBestiaryModal';
 
 interface SavedJourneyPreview {
   hasProgress: boolean;
   level: number;
   peaksCount: number;
   bestScore: number;
+  discoveredBeastsCount: number;
   stageLabel: string;
 }
 
@@ -32,6 +34,7 @@ function readSavedJourneyPreview(): SavedJourneyPreview {
     level: 1,
     peaksCount: 0,
     bestScore: 0,
+    discoveredBeastsCount: 0,
     stageLabel: STAGE_TITLES[0],
   };
   if (typeof window === 'undefined' || !window.localStorage) return fallback;
@@ -46,17 +49,23 @@ function readSavedJourneyPreview(): SavedJourneyPreview {
       level?: number;
       xp?: number;
       visitedLandmarkIds?: unknown[];
+      bestiary?: Record<string, { encountered?: boolean; defeatedCount?: number }>;
     };
     const level = Math.max(1, Math.min(12, Number(parsed.level) || 1));
     const peaksCount = Array.isArray(parsed.visitedLandmarkIds)
       ? Math.min(12, parsed.visitedLandmarkIds.length)
       : 0;
     const xp = Math.max(0, Number(parsed.xp) || 0);
+    const bestiaryEntries = parsed.bestiary && typeof parsed.bestiary === 'object' ? Object.values(parsed.bestiary) : [];
+    const discoveredBeastsCount = bestiaryEntries.filter(
+      (rec) => Boolean(rec && (rec.encountered || (Number(rec.defeatedCount) || 0) > 0)),
+    ).length;
     return {
-      hasProgress: level > 1 || peaksCount > 0 || xp > 0 || bestScore > 0,
+      hasProgress: level > 1 || peaksCount > 0 || xp > 0 || bestScore > 0 || discoveredBeastsCount > 0,
       level,
       peaksCount,
       bestScore,
+      discoveredBeastsCount,
       stageLabel: STAGE_TITLES[level - 1] ?? STAGE_TITLES[0],
     };
   } catch {
@@ -75,6 +84,8 @@ export class MainMenuShell {
   private readonly onEnterSnakeCity: () => void;
   private leaderboardModal: GlobalLeaderboardModal | null = null;
   private leaderboardLoading = false;
+  private bestiaryModal: MenuBestiaryModal | null = null;
+  private bestiaryLoading = false;
   private destroyed = false;
 
   constructor(
@@ -114,6 +125,11 @@ export class MainMenuShell {
           <a href="#scmHero" class="scm-brand" id="scmBrandLink">Serpent Peaks</a>
           <nav class="scm-nav" aria-label="Primary navigation">
             <a href="#scmWorlds" class="scm-nav-link">Worlds</a>
+            <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBestiaryBtn">Bestiary${
+              progress.discoveredBeastsCount > 0
+                ? `<span class="scm-nav-badge">${progress.discoveredBeastsCount}</span>`
+                : ''
+            }</button>
             <button type="button" class="scm-nav-link scm-nav-action" id="scmNavLeaderboardBtn">Leaderboard</button>
             <a href="#scmControls" class="scm-nav-link">Controls</a>
             <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBrowserBtn">Portal Browser</button>
@@ -146,6 +162,10 @@ export class MainMenuShell {
 
             <div class="scm-progress-row">
               <p class="scm-progress-meta">${progressLine}</p>
+              <button type="button" class="scm-inline-link" id="scmHeroBestiaryBtn">
+                Bestiary (${progress.discoveredBeastsCount}/10)
+                <span aria-hidden="true">→</span>
+              </button>
               <button type="button" class="scm-inline-link" id="scmHeroLeaderboardBtn">
                 Global Leaderboard
                 <span aria-hidden="true">→</span>
@@ -290,6 +310,11 @@ export class MainMenuShell {
       void this.openGlobalLeaderboard();
     };
 
+    const openBestiary = () => {
+      if (this.destroyed) return;
+      void this.openBestiaryPanel();
+    };
+
     this.container.querySelector('#scmEnterWorldBtn')?.addEventListener('click', enterWorld);
     this.container.querySelector('#scmTopPlayBtn')?.addEventListener('click', enterWorld);
     this.container.querySelector('#scmCardEnterWorldBtn')?.addEventListener('click', enterWorld);
@@ -297,6 +322,9 @@ export class MainMenuShell {
     this.container.querySelector('#scmQuickBrowserBtn')?.addEventListener('click', openBrowser);
     this.container.querySelector('#scmNavBrowserBtn')?.addEventListener('click', openBrowser);
     this.container.querySelector('#scmCardBrowserBtn')?.addEventListener('click', openBrowser);
+
+    this.container.querySelector('#scmNavBestiaryBtn')?.addEventListener('click', openBestiary);
+    this.container.querySelector('#scmHeroBestiaryBtn')?.addEventListener('click', openBestiary);
 
     this.container.querySelector('#scmNavLeaderboardBtn')?.addEventListener('click', openLeaderboard);
     this.container.querySelector('#scmHeroLeaderboardBtn')?.addEventListener('click', openLeaderboard);
@@ -342,12 +370,43 @@ export class MainMenuShell {
     }
   }
 
+  private async openBestiaryPanel(): Promise<void> {
+    if (this.destroyed) return;
+    if (this.bestiaryModal) {
+      this.bestiaryModal.open();
+      return;
+    }
+    if (this.bestiaryLoading) return;
+    this.bestiaryLoading = true;
+    try {
+      const { MenuBestiaryModal } = await import('../components/MenuBestiaryModal');
+      if (this.destroyed) return;
+      this.bestiaryModal = new MenuBestiaryModal({
+        mountTarget: this.container,
+        onEnterWorld: () => {
+          if (!this.destroyed) {
+            this.onEnterSnakeCity();
+          }
+        },
+      });
+      this.bestiaryModal.open();
+    } catch (err) {
+      console.error('Failed to load Bestiary panel:', err);
+    } finally {
+      this.bestiaryLoading = false;
+    }
+  }
+
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
     if (this.leaderboardModal) {
       this.leaderboardModal.destroy();
       this.leaderboardModal = null;
+    }
+    if (this.bestiaryModal) {
+      this.bestiaryModal.destroy();
+      this.bestiaryModal = null;
     }
     this.container.remove();
   }

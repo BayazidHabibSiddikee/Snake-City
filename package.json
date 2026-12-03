@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "node server/index.js",
+    "dev": "tsx server.ts",
     "start": "node server/index.js",
     "build": "vite build",
     "preview": "vite preview",

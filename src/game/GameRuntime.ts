@@ -65,6 +65,9 @@ export function mountGameRuntime(
     (notice) => {
       ui?.showLoreUnlockedToast(notice);
     },
+    (notice) => {
+      ui?.showBeastDiscoveryToast(notice);
+    },
   );
 
   ui = new GameUI(root, game);
@@ -129,6 +132,14 @@ export function mountGameRuntime(
     if (e.key === 'F4' || e.code === 'Backquote') {
       e.preventDefault();
       ui?.togglePortalAtlasModal();
+      return;
+    }
+
+    if (ui && ui.isTutorialOpen()) {
+      if (e.key === 'Escape' || e.key === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        ui.dismissTutorial();
+      }
       return;
     }
 
@@ -573,6 +584,7 @@ export function mountGameRuntime(
       document.removeEventListener('visibilitychange', onVisibilityChange);
       webglCanvas.removeEventListener('webglcontextlost', onWebglContextLost);
       webglCanvas.removeEventListener('webglcontextrestored', onWebglContextRestored);
+      ui?.destroy();
       game.world.dispose();
       root.innerHTML = '';
     },

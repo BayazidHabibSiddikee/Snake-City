@@ -224,6 +224,55 @@ export interface NearestPeakPortalHud {
   accentHex: number;
 }
 
+export type SoulStrongholdThreatLevel = 'high' | 'extreme' | 'tribulation';
+
+export interface SoulStrongholdDef {
+  id: string;
+  name: string;
+  hallTitle: string;
+  region: string;
+  x: number;
+  z: number;
+  difficultyTier: number;
+  threatLevel: SoulStrongholdThreatLevel;
+  dangerRadius: number;
+  revealRange: number;
+}
+
+export interface MinimapStrongholdMarker {
+  id: string;
+  name: string;
+  hallTitle: string;
+  x: number;
+  z: number;
+  difficultyTier: number;
+  threatLevel: SoulStrongholdThreatLevel;
+  dangerRadius: number;
+  revealRange: number;
+  distance: number;
+  proximity01: number;
+  inDangerZone: boolean;
+}
+
+export interface PersistentMarkerPin {
+  x: number;
+  z: number;
+  createdAt: number;
+  initialDistance?: number;
+  label?: string;
+}
+
+export interface MinimapPersistentMarker {
+  x: number;
+  z: number;
+  distance: number;
+  distanceMeters: number;
+  proximityFrac: number;
+  arrivalRadius: number;
+  destinationLabel: string;
+  label?: string;
+}
+
 export interface MinimapSnapshot {
   biome: BiomeId;
   headX: number;
@@ -244,6 +293,8 @@ export interface MinimapSnapshot {
     count: number;
   }>;
   sentries: SentryMinimapPoint[];
+  soulStrongholds?: MinimapStrongholdMarker[];
+  persistentMarker?: MinimapPersistentMarker | null;
   globalRankingPortal: { x: number; z: number; timeRemainingSec: number; wave: number } | null;
   visitedLandmarkIds: string[];
   nextLandmarkId: string | null;
@@ -346,6 +397,7 @@ export interface HudSnapshot {
   permanentResonancePct: number;
   rareMaterialCount: number;
   nearestPeakPortal: NearestPeakPortalHud | null;
+  persistentMarker?: MinimapPersistentMarker | null;
 }
 
 export const WORLD_PLAY_RADIUS = 360;

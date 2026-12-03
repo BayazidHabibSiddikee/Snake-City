@@ -7,11 +7,39 @@ import type {
 } from './browser';
 
 export const SW_CACHE_NAMES = {
-  core: 'serpent-peaks-core-v2',
+  core: 'serpent-peaks-core-v3',
   portalPages: 'serpent-peaks-portal-pages-v2',
   portalState: 'serpent-peaks-portal-state-v2',
   fonts: 'serpent-peaks-fonts-v2',
 } as const;
+
+export function isDevRuntimeModuleUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl, 'http://localhost');
+    const path = parsed.pathname || '';
+    if (
+      path.startsWith('/src/') ||
+      path.startsWith('/@vite') ||
+      path.startsWith('/@fs/') ||
+      path.startsWith('/@id/') ||
+      path.startsWith('/node_modules/') ||
+      path.endsWith('.ts') ||
+      path.endsWith('.tsx') ||
+      path.endsWith('.map')
+    ) {
+      return true;
+    }
+    const search = parsed.search || '';
+    return (
+      search.includes('t=') ||
+      search.includes('v=') ||
+      search.includes('import') ||
+      search.includes('direct')
+    );
+  } catch {
+    return false;
+  }
+}
 
 export const PORTAL_OFFLINE_STATE_ENDPOINT = '/__portal_cache__/state.json';
 
@@ -104,7 +132,7 @@ export const EMPTY_STORAGE_USAGE: StorageUsageBreakdown = {
 export const EMPTY_OFFLINE_CACHE_STATUS: OfflineCacheStatus = {
   supported: false,
   registered: false,
-  swVersion: '2.0.0',
+  swVersion: '3.0.0',
   coreAssetCount: 0,
   cachedPageCount: 0,
   cachedUrls: [],
@@ -617,6 +645,37 @@ export class PortalOfflineCacheController {
       return;
     }
 
+    const isViteDev = Boolean(
+      (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV,
+    );
+    if (isViteDev) {
+      // Never hold a caching Service Worker during Vite dev — stale cached /src/*.ts
+      // modules can mismatch fresh ESM exports and prevent the 3D game from booting.
+      try {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+        if (typeof caches !== 'undefined') {
+          const keys = await caches.keys();
+          await Promise.all(
+            keys
+              .filter((k) => k.startsWith('serpent-peaks-core-'))
+              .map((k) => caches.delete(k)),
+          );
+        }
+      } catch {
+        // ignore cleanup failures
+      }
+      await this.syncPortalStateNow(initialSnapshot);
+      this.status = {
+        ...this.status,
+        supported: true,
+        registered: false,
+        swVersion: '3.0.0',
+      };
+      this.setPhase(this.online ? 'synced' : 'offline_cached');
+      return;
+    }
+
     try {
       this.setPhase('initializing', 'Registering Service Worker...');
       this.registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
@@ -662,11 +721,12 @@ export class PortalOfflineCacheController {
     ]);
 
     document.querySelectorAll<HTMLScriptElement>('script[src]').forEach((el) => {
-      if (el.src) urls.add(el.src);
+      if (el.src && !isDevRuntimeModuleUrl(el.src)) urls.add(el.src);
     });
     document.querySelectorAll<HTMLLinkElement>('link[href]').forEach((el) => {
       if (
         el.href &&
+        !isDevRuntimeModuleUrl(el.href) &&
         (el.rel === 'stylesheet' ||
           el.rel === 'modulepreload' ||
           el.rel === 'icon' ||
@@ -683,7 +743,11 @@ export class PortalOfflineCacheController {
         if (!entry.name) continue;
         try {
           const u = new URL(entry.name);
-          if (u.origin === window.location.origin && !u.pathname.startsWith('/api/')) {
+          if (
+            u.origin === window.location.origin &&
+            !u.pathname.startsWith('/api/') &&
+            !isDevRuntimeModuleUrl(u.href)
+          ) {
             urls.add(u.href);
           }
         } catch {
@@ -1140,7 +1204,7 @@ export class PortalOfflineCacheController {
       this.status = {
         supported: true,
         registered: true,
-        swVersion: res.status.swVersion ?? '2.0.0',
+        swVersion: res.status.swVersion ?? '3.0.0',
         coreAssetCount: res.status.coreAssetCount ?? 0,
         cachedPageCount: res.status.cachedPageCount ?? nextUrls.length,
         cachedUrls: nextUrls,
@@ -1184,7 +1248,7 @@ export class PortalOfflineCacheController {
         this.status = {
           supported: typeof navigator !== 'undefined' && 'serviceWorker' in navigator,
           registered: Boolean(this.registration),
-          swVersion: '2.0.0',
+          swVersion: '3.0.0',
           coreAssetCount: coreKeys.length,
           cachedPageCount: nextUrls.length,
           cachedUrls: nextUrls,

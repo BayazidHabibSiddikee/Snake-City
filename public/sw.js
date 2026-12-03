@@ -1,6 +1,6 @@
-// Serpent Peaks — Portal Chromium & Game Offline Service Worker v2
-const SW_VERSION = '2.0.0';
-const CORE_CACHE = 'serpent-peaks-core-v2';
+// Serpent Peaks — Portal Chromium & Game Offline Service Worker v3
+const SW_VERSION = '3.0.0';
+const CORE_CACHE = 'serpent-peaks-core-v3';
 const PORTAL_PAGES_CACHE = 'serpent-peaks-portal-pages-v2';
 const PORTAL_STATE_CACHE = 'serpent-peaks-portal-state-v2';
 const FONT_CACHE = 'serpent-peaks-fonts-v2';
@@ -25,6 +25,42 @@ const CORE_PRECACHE_URLS = [
   '/icons/icon-512.png',
   '/icons/apple-touch-icon.png',
 ];
+
+function isViteDevOrModuleAsset(url) {
+  const path = url.pathname || '';
+  if (
+    path.startsWith('/src/') ||
+    path.startsWith('/@vite') ||
+    path.startsWith('/@fs/') ||
+    path.startsWith('/@id/') ||
+    path.startsWith('/node_modules/') ||
+    path.endsWith('.ts') ||
+    path.endsWith('.tsx') ||
+    path.endsWith('.map')
+  ) {
+    return true;
+  }
+  const search = url.search || '';
+  if (
+    search.includes('t=') ||
+    search.includes('v=') ||
+    search.includes('import') ||
+    search.includes('direct')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isImmutableStaticAsset(url) {
+  const path = url.pathname || '';
+  return (
+    path.startsWith('/assets/') ||
+    path.startsWith('/icons/') ||
+    path === '/favicon.ico' ||
+    path === '/manifest.json'
+  );
+}
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -164,6 +200,7 @@ async function warmCoreAssets(urls) {
       const u = new URL(raw, self.location.origin);
       if (u.origin !== self.location.origin) continue;
       if (u.pathname.startsWith('/api/')) continue;
+      if (isViteDevOrModuleAsset(u)) continue;
       const existing = await cache.match(u.href);
       if (existing) {
         cachedCount++;
@@ -684,6 +721,9 @@ self.addEventListener('fetch', (event) => {
   // Do not cache other live API routes (e.g. Gemini endpoints)
   if (url.pathname.startsWith('/api/')) return;
 
+  // Never intercept or cache Vite dev server source modules / HMR endpoints
+  if (isViteDevOrModuleAsset(url)) return;
+
   // 4. App Navigation requests — Network-First, caching the shell and falling back offline
   if (request.mode === 'navigate') {
     event.respondWith(
@@ -714,28 +754,47 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. Core Static Assets (JS, CSS, WebGL bundles, Bestiary images, Icons, Manifest) — Stale-While-Revalidate / Cache-First
+  // 5. Immutable Hashed Bundles & Static Icons — Stale-While-Revalidate / Cache-First
+  if (isImmutableStaticAsset(url)) {
+    event.respondWith(
+      caches.open(CORE_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkFetch = fetch(request)
+          .then((response) => {
+            if (response && response.ok && response.type === 'basic') {
+              cache.put(request, response.clone());
+            }
+            return response;
+          })
+          .catch(() => null);
+
+        if (cached) {
+          event.waitUntil(networkFetch);
+          return cached;
+        }
+
+        const fresh = await networkFetch;
+        if (fresh) return fresh;
+        return new Response('', { status: 504 });
+      }),
+    );
+    return;
+  }
+
+  // 6. Other Same-Origin Assets — Network-First with Offline Cache Fallback
   event.respondWith(
     caches.open(CORE_CACHE).then(async (cache) => {
-      const cached = await cache.match(request);
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            cache.put(request, response.clone());
-          }
-          return response;
-        })
-        .catch(() => null);
-
-      if (cached) {
-        // Revalidate in background while returning cached asset instantaneously
-        event.waitUntil(networkFetch);
-        return cached;
+      try {
+        const fresh = await fetch(request);
+        if (fresh && fresh.ok && fresh.type === 'basic') {
+          cache.put(request, fresh.clone());
+        }
+        return fresh;
+      } catch {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        return new Response('', { status: 504 });
       }
-
-      const fresh = await networkFetch;
-      if (fresh) return fresh;
-      return new Response('', { status: 504 });
     }),
   );
 });

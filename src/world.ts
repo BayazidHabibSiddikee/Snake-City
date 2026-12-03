@@ -1168,11 +1168,15 @@ export class WorldEngine {
 
     this.scene = new THREE.Scene();
 
-    // Procedural IBL reflection environment on all devices
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.42;
-    pmrem.dispose();
+    // Procedural IBL reflection environment on all devices (guarded for restricted GPUs)
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.42;
+      pmrem.dispose();
+    } catch {
+      this.scene.environment = null;
+    }
 
     this.camera = new THREE.PerspectiveCamera(
       58,
@@ -1225,6 +1229,7 @@ export class WorldEngine {
       if (!gl) return true;
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
       const rendererName = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
       return /SwiftShader|llvmpipe|Software|Mesa OffScreen/i.test(rendererName);
     } catch {
       return false;
@@ -1251,24 +1256,32 @@ export class WorldEngine {
     if (!this.isSoftwareGl) {
       // High-quality 4-cascade 2048px Cascaded Shadow Maps for crisp close-up snake shadows
       // and sweeping mountain ridge, tree, and boulder shadows across the entire valley
-      this.csm = new CSM({
-        camera: this.camera,
-        parent: this.scene,
-        cascades: 4,
-        maxFar: 220,
-        mode: 'practical',
-        shadowMapSize: 2048,
-        shadowBias: -0.00022,
-        lightDirection: new THREE.Vector3(-0.62, -0.68, -0.39).normalize(),
-        lightIntensity: 2.5,
-        lightNear: 1,
-        lightFar: 520,
-        lightMargin: 120,
-      });
-      this.csm.fade = true;
-      this.configureCsmCascadeBiases();
-      this.csm.updateFrustums();
-      this.lastCsmFov = this.camera.fov;
+      try {
+        this.csm = new CSM({
+          camera: this.camera,
+          parent: this.scene,
+          cascades: 4,
+          maxFar: 220,
+          mode: 'practical',
+          shadowMapSize: 2048,
+          shadowBias: -0.00022,
+          lightDirection: new THREE.Vector3(-0.62, -0.68, -0.39).normalize(),
+          lightIntensity: 2.5,
+          lightNear: 1,
+          lightFar: 520,
+          lightMargin: 120,
+        });
+        this.csm.fade = true;
+        this.configureCsmCascadeBiases();
+        this.csm.updateFrustums();
+        this.lastCsmFov = this.camera.fov;
+      } catch {
+        this.csm = null;
+        this.fallbackSunLight = new THREE.DirectionalLight(0xffe7cf, 2.45);
+        this.fallbackSunLight.position.set(36, 58, 28);
+        this.scene.add(this.fallbackSunLight);
+        this.scene.add(this.fallbackSunLight.target);
+      }
     } else {
       // Lightweight fallback sun for software WebGL where shadow maps are disabled
       this.fallbackSunLight = new THREE.DirectionalLight(0xffe7cf, 2.45);

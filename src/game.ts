@@ -36,8 +36,15 @@ import {
   buildBestiarySnapshot,
   countUnlockedLoreForEntry,
   createEmptyBestiaryRecord,
+  getThreatRatingInfo,
   resolveBestiaryId,
 } from './bestiary';
+import {
+  BEAST_DISCOVERY_SIGHT_RADIUS,
+  BeastDiscoveryKind,
+  BeastDiscoveryNotice,
+  getBeastDiscoveryAccentHex,
+} from './beastDiscovery';
 import {
   EVOLUTION_STAGES,
   EVOLUTION_TRAIT_LABELS,
@@ -107,6 +114,7 @@ import {
   HudSnapshot,
   MagicProjectile,
   MinimapSnapshot,
+  PersistentMarkerPin,
   PropType,
   RollingBoulder,
   SentryHudAlert,
@@ -121,10 +129,20 @@ import {
   WorldObstacle,
 } from './types';
 import {
+  buildMinimapPersistentMarker,
+  clampMarkerToPlayableWorld,
+  clearSavedPersistentMarker,
+  hasReachedPersistentMarker,
+  loadPersistentMarker,
+  resolveMarkerDestinationLabel,
+  savePersistentMarker,
+} from './minimapMarker';
+import {
   CultivationSubmissionInput,
   GLOBAL_RANKING_PORTAL_CONFIG,
   pickGlobalRankingPortalLocation,
 } from './ranking';
+import { getVisibleSoulStrongholds } from './strongholds';
 import {
   LoreUnlockNotice,
   LoreUnlockSource,
@@ -461,6 +479,7 @@ export class SnakeGameController {
   ) => void;
   private onGlobalRankingPortalOpen?: (ctx: { enteredViaPortal: boolean; wave: number }) => void;
   private onLoreUnlocked?: (notice: LoreUnlockNotice) => void;
+  private onBeastDiscovered?: (notice: BeastDiscoveryNotice) => void;
   private onCombatLog?: (event: CombatLogInput | null) => void;
   public readonly portalBrowser = new PortalChromiumManager();
   public readonly offlineCache = new PortalOfflineCacheController();
@@ -627,6 +646,7 @@ export class SnakeGameController {
   private demoPhase = 0;
   private hudEmitAccum = 0;
   private minimapEmitAccum = 0;
+  private persistentMarker: PersistentMarkerPin | null = null;
 
   constructor(
     container: HTMLElement,
@@ -645,6 +665,7 @@ export class SnakeGameController {
     ) => void,
     onGlobalRankingPortalOpen?: (ctx: { enteredViaPortal: boolean; wave: number }) => void,
     onLoreUnlocked?: (notice: LoreUnlockNotice) => void,
+    onBeastDiscovered?: (notice: BeastDiscoveryNotice) => void,
   ) {
     this.onHudUpdate = onHudUpdate;
     this.onMinimapUpdate = onMinimapUpdate;
@@ -657,6 +678,7 @@ export class SnakeGameController {
     this.onPortalBrowserOpen = onPortalBrowserOpen;
     this.onGlobalRankingPortalOpen = onGlobalRankingPortalOpen;
     this.onLoreUnlocked = onLoreUnlocked;
+    this.onBeastDiscovered = onBeastDiscovered;
 
     this.sound = new SoundEngine();
     this.haptics = new HapticFeedbackEngine();
@@ -746,6 +768,7 @@ export class SnakeGameController {
 
     this.savedFormations = loadSavedFormations();
     this.bestScore = loadBestScore();
+    this.persistentMarker = loadPersistentMarker();
     this.formation = cloneFormation(PRESET_FORMATIONS[0]);
 
     // Restore persistent 12-level ascension journey, lifetime telemetry & milestones
@@ -781,6 +804,57 @@ export class SnakeGameController {
 
   public setCombatLogListener(cb: ((event: CombatLogInput | null) => void) | null): void {
     this.onCombatLog = cb ?? undefined;
+  }
+
+  public getPersistentMarker(): PersistentMarkerPin | null {
+    return this.persistentMarker ? { ...this.persistentMarker } : null;
+  }
+
+  /**
+   * Drops (or moves) the player's Persistent Marker pin on the minimap.
+   * Persists across respawns and sessions until reached or manually removed.
+   */
+  public setPersistentMarker(x: number, z: number, label?: string): PersistentMarkerPin {
+    const clamped = clampMarkerToPlayableWorld(x, z);
+    const initialDistance = Math.hypot(clamped.x - this.headX, clamped.z - this.headZ);
+    const resolvedLabel = label?.trim() || resolveMarkerDestinationLabel(clamped.x, clamped.z);
+    const pin: PersistentMarkerPin = {
+      x: clamped.x,
+      z: clamped.z,
+      createdAt: Date.now(),
+      initialDistance,
+      label: resolvedLabel,
+    };
+    this.persistentMarker = pin;
+    savePersistentMarker(pin);
+    this.sound.playClick();
+    const distM = Math.max(0, Math.round(initialDistance));
+    this.onToast(`📍 Persistent Marker pinned near ${resolvedLabel} (${distM}m) — right-click pin to remove`);
+    this.emitMinimap();
+    this.emitHud();
+    return { ...pin };
+  }
+
+  /**
+   * Clears the active Persistent Marker pin (either manually or upon arrival).
+   */
+  public clearPersistentMarker(reason: 'manual' | 'arrived' = 'manual'): boolean {
+    if (!this.persistentMarker) return false;
+    const prev = this.persistentMarker;
+    this.persistentMarker = null;
+    clearSavedPersistentMarker();
+    if (reason === 'arrived') {
+      const groundY = terrainHeightAt(prev.x, prev.z, this.formation.biome);
+      this.world.spawnBurst(prev.x, groundY + 1.4, prev.z, 0x2de3ff, 18);
+      this.sound.playClick();
+      this.onToast('📍 Destination reached — Persistent Marker cleared!');
+    } else {
+      this.sound.playClick();
+      this.onToast('Persistent Marker removed.');
+    }
+    this.emitMinimap();
+    this.emitHud();
+    return true;
   }
 
   // ==================== PUBLIC ACCESSORS ====================
@@ -1269,12 +1343,52 @@ export class SnakeGameController {
     return true;
   }
 
-  private recordBeastEncounter(speciesId: BestiaryEntryId): void {
+  private emitBeastDiscoveryNotice(
+    speciesId: BestiaryEntryId,
+    discoveryKind: BeastDiscoveryKind,
+  ): void {
+    if (!this.onBeastDiscovered) return;
+    const def = BESTIARY_CATALOG.find((e) => e.id === speciesId);
+    if (!def) return;
+    const threat = getThreatRatingInfo(def);
+    let discoveredCount = 0;
+    let sightedCount = 0;
+    for (const entry of BESTIARY_CATALOG) {
+      const rec = this.bestiaryRecords[entry.id];
+      if (!rec) continue;
+      if (rec.defeatedCount > 0) discoveredCount++;
+      if (rec.encountered || rec.defeatedCount > 0) sightedCount++;
+    }
+    this.onBeastDiscovered({
+      speciesId: def.id,
+      kind: def.kind,
+      biome: def.biome,
+      name: def.name,
+      epithet: def.epithet,
+      classification: def.classification,
+      habitat: def.habitat,
+      portraitUrl: def.portraitUrl,
+      portraitToneClass: def.portraitToneClass,
+      threatRating: threat.rating,
+      threatLabel: threat.label,
+      isBoss: def.isBoss,
+      discoveryKind,
+      discoveredCount,
+      sightedCount,
+      totalSpeciesCount: BESTIARY_CATALOG.length,
+      accentHex: getBeastDiscoveryAccentHex(threat.rating, def.isBoss),
+    });
+  }
+
+  private recordBeastEncounter(speciesId: BestiaryEntryId): boolean {
     const existing = this.bestiaryRecords[speciesId];
-    if (existing?.encountered) return;
+    if (existing?.encountered) return false;
     const rec = existing ? { ...existing, encountered: true } : { ...createEmptyBestiaryRecord(), encountered: true };
     this.bestiaryRecords[speciesId] = rec;
     this.persistJourney();
+    this.sound.playLoreUnlockedChime();
+    this.emitBeastDiscoveryNotice(speciesId, 'sighted');
+    return true;
   }
 
   private recordBeastDefeat(beast: WildBeast): { newlyCataloged: boolean; newlyUnlockedLore: boolean } {
@@ -1321,6 +1435,9 @@ export class SnakeGameController {
     }
 
     this.persistJourney();
+    if (newlyCataloged) {
+      this.emitBeastDiscoveryNotice(beast.speciesId, 'cataloged');
+    }
     return { newlyCataloged, newlyUnlockedLore };
   }
 
@@ -3103,6 +3220,14 @@ export class SnakeGameController {
     }
     this.isSheltered = sheltered;
 
+    // Auto-clear Persistent Marker once the player reaches the pinned destination
+    if (
+      this.persistentMarker &&
+      hasReachedPersistentMarker(this.persistentMarker, this.headX, this.headZ)
+    ) {
+      this.clearPersistentMarker('arrived');
+    }
+
     // Dynamic Climate Shifting — weather continuously shifts into harsher storms during play
     this.weatherShiftTimer -= dt;
     if (this.weatherShiftTimer <= 0) {
@@ -4523,6 +4648,14 @@ export class SnakeGameController {
       const dist = Math.hypot(dx, dz);
       const angleToPlayer = Math.atan2(dx, dz);
 
+      // Register first visual discovery whenever the serpent spots a new beast in the world
+      if (this.mode === 'playing' && b.state !== 'emerging') {
+        const sightRadius = Math.max(b.aggroRadius + 10, BEAST_DISCOVERY_SIGHT_RADIUS);
+        if (dist <= sightRadius) {
+          this.recordBeastEncounter(b.speciesId);
+        }
+      }
+
       // Handle subterranean Ghost Clan vertical emergence out of the earth!
       if (b.state === 'emerging') {
         b.heading = angleToPlayer;
@@ -5530,6 +5663,10 @@ export class SnakeGameController {
               this.level,
               this.portalActivations,
             ),
+      persistentMarker:
+        this.mode === 'builder'
+          ? null
+          : buildMinimapPersistentMarker(this.persistentMarker, this.headX, this.headZ),
     });
   }
 
@@ -5615,6 +5752,12 @@ export class SnakeGameController {
             portalLocked: s.portalLockTimer > 0 || s.patrolMode === 'alert',
           }),
         ),
+      soulStrongholds: getVisibleSoulStrongholds(this.headX, this.headZ),
+      persistentMarker: buildMinimapPersistentMarker(
+        this.persistentMarker,
+        this.headX,
+        this.headZ,
+      ),
       globalRankingPortal: this.globalRankingPortalActive
         ? {
             x: this.globalRankingPortalX,

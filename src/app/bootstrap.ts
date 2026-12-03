@@ -93,6 +93,31 @@ function renderRecoveryFallback(
  * subsystems only when requested, ensuring zero eager loading of Three.js or heavy subsystems.
  */
 export function initAppBootstrap(rootElement: HTMLElement = document.body): AppBootstrapController {
+  // In Vite dev mode, proactively clear any previously registered Service Worker
+  // and stale core asset caches so dynamic imports always load live modules.
+  if (
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV)
+  ) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+    if (typeof caches !== 'undefined') {
+      void caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((k) => k.startsWith('serpent-peaks-core-'))
+              .map((k) => caches.delete(k)),
+          ),
+        )
+        .catch(() => {});
+    }
+  }
+
   let activeSubsystem: ActiveSubsystem | null = null;
   let transitionSeq = 0;
   const pageFlip = new PageFlipTransitionController();

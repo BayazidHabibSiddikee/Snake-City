@@ -55,7 +55,10 @@ export interface BestiaryEntrySnapshot {
   def: BestiaryEntryDef;
   record: BestiaryRecord;
   threat: ThreatRatingInfo;
+  /** True once the player has encountered (sighted) OR defeated this beast */
   discovered: boolean;
+  /** True once the player has vanquished at least one specimen for full combat records */
+  cataloged: boolean;
   sightedOnly: boolean;
   scaledHp: number;
   unlockedLoreCount: number;
@@ -65,7 +68,10 @@ export interface BestiaryEntrySnapshot {
 
 export interface BestiarySnapshot {
   entries: BestiaryEntrySnapshot[];
+  /** Total beasts discovered in the world (sighted or vanquished) */
   discoveredCount: number;
+  /** Total beasts vanquished at least once */
+  catalogedCount: number;
   totalSpeciesCount: number;
   totalDefeated: number;
   unlockedLoreCount: number;
@@ -512,10 +518,29 @@ export function sanitizeBestiaryRecords(
   return out;
 }
 
-export function countUnlockedLoreForEntry(def: BestiaryEntryDef, defeatedCount: number): number {
+export function isLoreChapterUnlocked(
+  chapter: BestiaryLoreChapter,
+  chapterIndex: number,
+  defeatedCount: number,
+  encountered = false,
+): boolean {
+  // Chapter I (Field Observation) unlocks immediately once the player discovers the beast in the world
+  if (chapterIndex === 0 && (encountered || defeatedCount > 0)) {
+    return true;
+  }
+  return defeatedCount >= chapter.requiredDefeats;
+}
+
+export function countUnlockedLoreForEntry(
+  def: BestiaryEntryDef,
+  defeatedCount: number,
+  encountered = false,
+): number {
   let count = 0;
-  for (const ch of def.loreChapters) {
-    if (defeatedCount >= ch.requiredDefeats) count++;
+  for (let i = 0; i < def.loreChapters.length; i++) {
+    if (isLoreChapterUnlocked(def.loreChapters[i], i, defeatedCount, encountered)) {
+      count++;
+    }
   }
   return count;
 }
@@ -595,6 +620,7 @@ export function buildBestiarySnapshot(
 ): BestiarySnapshot {
   const lvlScale = 1 + (Math.max(1, playerLevel) - 1) * 0.08;
   let discoveredCount = 0;
+  let catalogedCount = 0;
   let totalDefeated = 0;
   let unlockedLoreCount = 0;
   let totalLoreCount = 0;
@@ -602,8 +628,9 @@ export function buildBestiarySnapshot(
   const entries: BestiaryEntrySnapshot[] = BESTIARY_CATALOG.map((def) => {
     const rec = records[def.id] ?? createEmptyBestiaryRecord();
     const threat = getThreatRatingInfo(def);
-    const discovered = rec.defeatedCount > 0;
-    const sightedOnly = !discovered && rec.encountered;
+    const cataloged = rec.defeatedCount > 0;
+    const discovered = cataloged || rec.encountered;
+    const sightedOnly = !cataloged && rec.encountered;
     const rawBaseHp =
       def.kind === 'soul_elder'
         ? 210
@@ -617,11 +644,14 @@ export function buildBestiarySnapshot(
                 ? 68
                 : 46;
     const scaledHp = Math.round(rawBaseHp * lvlScale);
-    const unlockedLore = countUnlockedLoreForEntry(def, rec.defeatedCount);
+    const unlockedLore = countUnlockedLoreForEntry(def, rec.defeatedCount, rec.encountered);
     const totalLore = def.loreChapters.length;
-    const nextChapter = def.loreChapters.find((c) => rec.defeatedCount < c.requiredDefeats);
+    const nextChapter = def.loreChapters.find(
+      (c, idx) => !isLoreChapterUnlocked(c, idx, rec.defeatedCount, rec.encountered),
+    );
 
     if (discovered) discoveredCount++;
+    if (cataloged) catalogedCount++;
     totalDefeated += rec.defeatedCount;
     unlockedLoreCount += unlockedLore;
     totalLoreCount += totalLore;
@@ -631,6 +661,7 @@ export function buildBestiarySnapshot(
       record: rec,
       threat,
       discovered,
+      cataloged,
       sightedOnly,
       scaledHp,
       unlockedLoreCount: unlockedLore,
@@ -642,6 +673,7 @@ export function buildBestiarySnapshot(
   return {
     entries,
     discoveredCount,
+    catalogedCount,
     totalSpeciesCount: BESTIARY_CATALOG.length,
     totalDefeated,
     unlockedLoreCount,
@@ -763,4 +795,248 @@ export function renderBestiaryCrestSvg(kind: BeastKind): string {
         </svg>
       `;
   }
+}
+
+/**
+ * Shared rich Bestiary dossier renderer used by both the in-game Pause/HUD Bestiary modal
+ * and the Main Menu Bestiary panel. Displays Threat Level, Habitat & Territory intelligence,
+ * Combat Profile & Hunt Records, and Detailed Lore Chapters for every discovered beast.
+ */
+export function renderBestiaryDossierHtml(
+  entry: BestiaryEntrySnapshot,
+  playerLevel: number,
+  isLegendaryFirstReveal = false,
+): string {
+  const {
+    def,
+    record,
+    threat,
+    discovered,
+    cataloged,
+    sightedOnly,
+    scaledHp,
+    unlockedLoreCount,
+    totalLoreCount,
+    nextLoreThreshold,
+  } = entry;
+
+  const biomeLabel = def.biome === 'jungle' ? 'Jungle Highlands' : 'Alpine Continent';
+  const titleText = discovered ? def.name : 'Uncharted Magical Beast';
+  const epithetText = discovered
+    ? sightedOnly
+      ? `${def.epithet} · Sighted in the wild`
+      : def.epithet
+    : 'Unknown species rumored across the higher slopes';
+  const metaLine = discovered
+    ? `${biomeLabel} · ${def.classification} · Tier ${def.minTier}+ · +${def.xpReward} XP`
+    : `${biomeLabel} · ${def.isBoss ? 'Shrine Guardian' : 'Wild Fauna'} · Tier ${def.minTier}+`;
+
+  const firstDefeatedDate =
+    record.firstDefeatedAt !== null
+      ? new Date(record.firstDefeatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+      : '—';
+
+  const discoveryStatusLabel = cataloged
+    ? `Cataloged · ${record.defeatedCount} Vanquished`
+    : sightedOnly
+      ? 'Discovered · Sighted in World'
+      : 'Uncharted';
+
+  const elevationBand =
+    def.minTier >= 6
+      ? 'High Peaks & Shrine Summits'
+      : def.minTier >= 3
+        ? 'Mid-Mountain Ridges & Passes'
+        : 'Lower Foothills & Valley Trails';
+
+  const habitatRows: Array<{ label: string; value: string }> = [
+    { label: 'Region / Biome', value: biomeLabel },
+    { label: 'Primary Habitat', value: def.habitat },
+    { label: 'Territory Zone', value: elevationBand },
+    { label: 'Detection Range', value: discovered ? `${def.aggroRadius} m radius` : 'Unknown' },
+  ];
+
+  const statsRows: Array<{ label: string; value: string }> = cataloged
+    ? [
+        { label: `Vitality (Lv ${playerLevel})`, value: `${scaledHp} HP` },
+        { label: 'Pursuit Speed', value: `${def.baseSpeed.toFixed(1)} m/s` },
+        { label: 'Essence Yield', value: `+${def.xpReward} XP` },
+        { label: 'Vanquished', value: String(record.defeatedCount) },
+        {
+          label: 'Lowest Tier Slain',
+          value: record.lowestTierDefeated !== null ? `Tier ${record.lowestTierDefeated}` : '—',
+        },
+        { label: 'Highest Altitude', value: `${record.highestAltitudeMeters} m` },
+        { label: 'First Cataloged', value: `${firstDefeatedDate} (Lv ${record.firstDefeatedLevel})` },
+        { label: 'Entry Status', value: discoveryStatusLabel },
+      ]
+    : discovered
+      ? [
+          { label: `Est. Vitality (Lv ${playerLevel})`, value: `${scaledHp} HP` },
+          { label: 'Pursuit Speed', value: `${def.baseSpeed.toFixed(1)} m/s` },
+          { label: 'Essence Yield', value: `+${def.xpReward} XP` },
+          { label: 'Entry Status', value: discoveryStatusLabel },
+        ]
+      : [
+          { label: 'Threat Threshold', value: `Evolution Tier ${def.minTier}+` },
+          { label: 'Essence Yield', value: `+${def.xpReward} XP` },
+          { label: 'Entry Status', value: 'Uncharted' },
+        ];
+
+  const loreMarkup = def.loreChapters
+    .map((ch, idx) => {
+      const unlocked = isLoreChapterUnlocked(ch, idx, record.defeatedCount, record.encountered);
+      if (unlocked) {
+        return `
+          <div class="bestiary-lore-item unlocked">
+            <div class="bestiary-lore-head">
+              <span class="bestiary-lore-title">${ch.chapterTitle}</span>
+              <span class="bestiary-lore-status">${idx === 0 && sightedOnly ? 'Unlocked on Discovery' : 'Discovered'}</span>
+            </div>
+            <p class="bestiary-lore-text">${ch.text}</p>
+          </div>
+        `;
+      }
+      const remaining = Math.max(1, ch.requiredDefeats - record.defeatedCount);
+      return `
+        <div class="bestiary-lore-item locked">
+          <div class="bestiary-lore-head">
+            <span class="bestiary-lore-title">${ch.chapterTitle}</span>
+            <span class="bestiary-lore-status">${
+              idx === 0
+                ? 'Encounter in world to unlock'
+                : `Defeat ${ch.requiredDefeats} total (${remaining} more)`
+            }</span>
+          </div>
+          <p class="bestiary-lore-text">Field notes sealed. ${
+            idx === 0
+              ? 'Spot or engage this creature in the mountain wilds to record its initial field observation.'
+              : 'Vanquish additional specimens of this creature during gameplay to uncover deeper archive chapters.'
+          }</p>
+        </div>
+      `;
+    })
+    .join('');
+
+  const combatSection = discovered
+    ? `
+      <section class="bestiary-section">
+        <div class="bestiary-section-head">
+          <h4 class="bestiary-section-title">Combat Profile &amp; Tactics</h4>
+          <span class="bestiary-section-note">${def.classification}</span>
+        </div>
+        <div class="bestiary-behavior-lines">
+          <p class="bestiary-behavior-line"><strong>Signature Attack:</strong> ${def.attackStyle}</p>
+          <p class="bestiary-behavior-line"><strong>Counter-Tactic:</strong> ${def.tacticalNote}</p>
+        </div>
+      </section>
+    `
+    : `
+      <section class="bestiary-section">
+        <div class="bestiary-section-head">
+          <h4 class="bestiary-section-title">Field Rumor</h4>
+          <span class="bestiary-section-note">${biomeLabel}</span>
+        </div>
+        <p class="bestiary-rumor-text">${def.fieldRumor}</p>
+      </section>
+    `;
+
+  const loreProgressNote =
+    nextLoreThreshold !== null
+      ? discovered
+        ? `${unlockedLoreCount}/${totalLoreCount} unlocked · Next at ${nextLoreThreshold} vanquished`
+        : `${unlockedLoreCount}/${totalLoreCount} unlocked · Discover in world for Ch. I`
+      : `${unlockedLoreCount}/${totalLoreCount} chapters complete`;
+
+  const heroFrameClass = cataloged
+    ? def.portraitToneClass
+    : discovered
+      ? `${def.portraitToneClass} is-sighted`
+      : 'is-masked';
+
+  return `
+    <div class="bestiary-hero-frame ${heroFrameClass} hero-threat-${threat.rating}${isLegendaryFirstReveal ? ' is-legendary-reveal' : ''}">
+      <img class="bestiary-hero-img" src="${def.portraitUrl}" alt="${titleText}" referrerpolicy="no-referrer" />
+      <div class="bestiary-hero-fallback hidden">
+        ${renderBestiaryCrestSvg(def.kind)}
+      </div>
+      <div class="bestiary-hero-threat-slot">
+        ${renderThreatBadgeHtml(threat, 'hero', !discovered)}
+      </div>
+      <div class="bestiary-hero-scrim">
+        <p class="bestiary-hero-meta">${metaLine}</p>
+        <h3 class="bestiary-hero-title">${titleText}</h3>
+        <p class="bestiary-hero-epithet">${epithetText}</p>
+      </div>
+    </div>
+
+    <section class="bestiary-threat-strip" aria-label="Threat level assessment">
+      <div class="bestiary-threat-top">
+        <div class="bestiary-threat-left">
+          <span class="bestiary-threat-kicker">Threat Level</span>
+          ${renderThreatBadgeHtml(threat, 'inline', !discovered)}
+        </div>
+        <span class="bestiary-threat-score">Power ${threat.powerScore} / 100</span>
+      </div>
+      <div class="bestiary-threat-track" role="progressbar" aria-valuenow="${threat.powerScore}" aria-valuemin="0" aria-valuemax="100" aria-label="Creature threat power level">
+        <div class="bestiary-threat-fill threat-${threat.rating}" style="width:${threat.powerScore}%"></div>
+      </div>
+      <p class="bestiary-threat-note">${threat.summary}</p>
+    </section>
+
+    <section class="bestiary-section bestiary-habitat-section" aria-label="Habitat information">
+      <div class="bestiary-section-head">
+        <h4 class="bestiary-section-title">Habitat &amp; Territory</h4>
+        <span class="bestiary-section-note">${biomeLabel}</span>
+      </div>
+      <div class="bestiary-stats-grid compact">
+        ${habitatRows
+          .map(
+            (row) => `
+              <div class="bestiary-stat-cell">
+                <span class="bestiary-stat-label">${row.label}</span>
+                <span class="bestiary-stat-val">${row.value}</span>
+              </div>
+            `,
+          )
+          .join('')}
+      </div>
+      ${
+        discovered
+          ? `<p class="bestiary-habitat-note">${def.fieldRumor}</p>`
+          : ''
+      }
+    </section>
+
+    <section class="bestiary-section">
+      <div class="bestiary-section-head">
+        <h4 class="bestiary-section-title">${cataloged ? 'Creature Stats & Hunt Record' : discovered ? 'Field Assessment' : 'Known Intelligence'}</h4>
+        <span class="bestiary-section-note">${cataloged ? 'Live tier-scaled stats' : discovered ? 'Vanquish to log hunt records' : 'Discover in world to reveal'}</span>
+      </div>
+      <div class="bestiary-stats-grid${cataloged ? '' : ' compact'}">
+        ${statsRows
+          .map(
+            (row) => `
+              <div class="bestiary-stat-cell">
+                <span class="bestiary-stat-label">${row.label}</span>
+                <span class="bestiary-stat-val">${row.value}</span>
+              </div>
+            `,
+          )
+          .join('')}
+      </div>
+    </section>
+
+    ${combatSection}
+
+    <section class="bestiary-section">
+      <div class="bestiary-section-head">
+        <h4 class="bestiary-section-title">Detailed Lore</h4>
+        <span class="bestiary-section-note">${loreProgressNote}</span>
+      </div>
+      <div class="bestiary-lore-list">
+        ${loreMarkup}
+      </div>
+    </section>
+  `;
 }

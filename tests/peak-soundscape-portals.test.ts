@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BROWSER_PORTAL_PEAK_TIERS,
   PORTAL_NETWORK_TARGET_COUNT,
   PRESET_FORMATIONS,
   buildPeakPortalNetwork,
   generateRandomPortalNetwork,
+  selectBrowserPortalLandmarks,
   shiftPortalsAfterMission,
 } from '../src/formations.ts';
 import { WORLD_LANDMARKS } from '../src/terrain.ts';
@@ -13,15 +15,27 @@ import {
   computePeakTierSoundscapeParams,
 } from '../src/audio.ts';
 
-test('portal network contains strictly 12 portals anchored to the 12 Trial Peaks and none near spawn', () => {
-  assert.equal(PORTAL_NETWORK_TARGET_COUNT, 12);
+test('browser portal network is lowered to 4 well-spaced Trial Peak anchors and none near spawn', () => {
+  assert.equal(PORTAL_NETWORK_TARGET_COUNT, 4);
   assert.equal(WORLD_LANDMARKS.length, 12);
+  assert.deepEqual([...BROWSER_PORTAL_PEAK_TIERS], [1, 4, 8, 12]);
+
+  const selectedLandmarks = selectBrowserPortalLandmarks(PORTAL_NETWORK_TARGET_COUNT);
+  assert.equal(selectedLandmarks.length, 4);
+  assert.deepEqual(
+    selectedLandmarks.map((lm) => lm.tier),
+    [1, 4, 8, 12],
+  );
 
   for (const biome of ['mountain', 'jungle'] as const) {
-    const peakPortals = buildPeakPortalNetwork(biome, 0);
-    assert.equal(peakPortals.length, 12, `expected 12 portals for ${biome}`);
+    // Full 12-peak catalog remains available when explicitly requested without a lower cap
+    const allPeakPortals = buildPeakPortalNetwork(biome, 0);
+    assert.equal(allPeakPortals.length, 12, `expected full 12-peak catalog for ${biome}`);
 
-    for (const portal of peakPortals) {
+    const activeBrowserPortals = buildPeakPortalNetwork(biome, 0, PORTAL_NETWORK_TARGET_COUNT);
+    assert.equal(activeBrowserPortals.length, 4, `expected 4 active browser portals for ${biome}`);
+
+    for (const portal of activeBrowserPortals) {
       const distFromSpawn = Math.hypot(portal.x, portal.z);
       assert.ok(
         distFromSpawn >= 36,
@@ -34,7 +48,7 @@ test('portal network contains strictly 12 portals anchored to the 12 Trial Peaks
       );
     }
 
-    // Verify preset formations carry no hardcoded spawn portals and generateRandomPortalNetwork returns strictly 12
+    // Verify preset formations carry no hardcoded spawn portals and generateRandomPortalNetwork returns strictly 4
     for (const preset of PRESET_FORMATIONS) {
       const presetHardcodedPortals = preset.props.filter(
         (p) => p.type === 'portalA' || p.type === 'portalB',
@@ -43,12 +57,12 @@ test('portal network contains strictly 12 portals anchored to the 12 Trial Peaks
 
       const merged = generateRandomPortalNetwork(preset.props, biome, PORTAL_NETWORK_TARGET_COUNT);
       const mergedPortals = merged.filter((p) => p.type === 'portalA' || p.type === 'portalB');
-      assert.equal(mergedPortals.length, 12, `merged ${preset.id} (${biome}) must have strictly 12 portals`);
+      assert.equal(mergedPortals.length, 4, `merged ${preset.id} (${biome}) must have strictly 4 portals`);
     }
   }
 });
 
-test('shiftPortalsAfterMission maintains strictly 12 portals and shifts the completed peak portal', () => {
+test('shiftPortalsAfterMission maintains strictly 4 browser portals and shifts the completed peak portal', () => {
   const initial = generateRandomPortalNetwork([], 'mountain', PORTAL_NETWORK_TARGET_COUNT);
   const targetPortal = initial.find((p) => p.type === 'portalA' || p.type === 'portalB');
   assert.ok(targetPortal);
@@ -62,7 +76,7 @@ test('shiftPortalsAfterMission maintains strictly 12 portals and shifts the comp
   });
 
   const nextPortals = result.nextProps.filter((p) => p.type === 'portalA' || p.type === 'portalB');
-  assert.equal(nextPortals.length, 12, 'must preserve strictly 12 portals after shift');
+  assert.equal(nextPortals.length, 4, 'must preserve strictly 4 browser portals after shift');
   assert.ok(result.shifted.length >= 1, 'completed peak portal should relocate to a fresh terrace');
 });
 
