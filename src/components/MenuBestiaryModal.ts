@@ -1,4 +1,5 @@
 import {
+  BestiaryDossierTab,
   BestiaryFilter,
   BestiarySnapshot,
   buildBestiarySnapshot,
@@ -33,6 +34,7 @@ export class MenuBestiaryModal {
   private activeFilter: BestiaryFilter = 'discovered';
   private searchQuery = '';
   private selectedSpeciesId: BestiaryEntryId = 'dire_ridge_wolf';
+  private activeDossierTab: BestiaryDossierTab = 'dossier';
   private destroyed = false;
 
   constructor(options: MenuBestiaryModalOptions) {
@@ -154,6 +156,15 @@ export class MenuBestiaryModal {
 
     this.dossierEl.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
+      const tabBtn = target.closest<HTMLButtonElement>('[data-bdossier-tab]');
+      if (tabBtn) {
+        const nextTab = tabBtn.dataset.bdossierTab as BestiaryDossierTab | undefined;
+        if (nextTab && nextTab !== this.activeDossierTab) {
+          this.activeDossierTab = nextTab;
+          this.render();
+        }
+        return;
+      }
       if (target.closest('#menuBestiaryShowAllBtn')) {
         this.activeFilter = 'all';
         this.searchQuery = '';
@@ -309,7 +320,12 @@ export class MenuBestiaryModal {
       })
       .join('');
 
-    this.dossierEl.innerHTML = renderBestiaryDossierHtml(selected, snap.playerLevel, false);
+    this.dossierEl.innerHTML = renderBestiaryDossierHtml(
+      selected,
+      snap.playerLevel,
+      false,
+      this.activeDossierTab,
+    );
 
     this.backdrop.querySelectorAll<HTMLImageElement>('img.bestiary-thumb-img, img.bestiary-hero-img').forEach((img) => {
       img.addEventListener(

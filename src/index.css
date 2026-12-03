@@ -2585,6 +2585,220 @@ button:active {
   z-index: 12000;
 }
 
+/* ==================== BESTIARY DOSSIER TABS & INTERACTION HISTORY ==================== */
+.bestiary-dossier-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(182, 224, 206, 0.14);
+}
+
+.bestiary-dossier-tab {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #b4cfc4;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.bestiary-dossier-tab:hover {
+  color: #f3f8f4;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.bestiary-dossier-tab.active {
+  background: rgba(242, 193, 78, 0.16);
+  border-color: rgba(242, 193, 78, 0.5);
+  color: #fff4cc;
+}
+
+.bestiary-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(182, 224, 206, 0.14);
+  color: #cde3da;
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bestiary-dossier-tab.active .bestiary-tab-count {
+  background: rgba(242, 193, 78, 0.24);
+  color: #ffe8a3;
+}
+
+.bestiary-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bestiary-history-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(182, 224, 206, 0.14);
+  border-left: 3px solid rgba(182, 224, 206, 0.45);
+}
+
+.bestiary-history-card.outcome-vanquished {
+  border-left-color: #3de095;
+}
+
+.bestiary-history-card.outcome-engaged {
+  border-left-color: #f2c14e;
+}
+
+.bestiary-history-card.outcome-ambush {
+  border-left-color: #c084fc;
+}
+
+.bestiary-history-card.outcome-sighted {
+  border-left-color: #58e1ff;
+}
+
+.bestiary-history-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bestiary-history-ordinal {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.bestiary-history-outcome {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+}
+
+.bestiary-history-outcome.outcome-vanquished {
+  background: rgba(61, 224, 149, 0.14);
+  border-color: rgba(61, 224, 149, 0.42);
+  color: #8bf7c0;
+}
+
+.bestiary-history-outcome.outcome-engaged {
+  background: rgba(242, 193, 78, 0.16);
+  border-color: rgba(242, 193, 78, 0.44);
+  color: #ffe394;
+}
+
+.bestiary-history-outcome.outcome-ambush {
+  background: rgba(192, 132, 252, 0.16);
+  border-color: rgba(192, 132, 252, 0.44);
+  color: #e2c4ff;
+}
+
+.bestiary-history-outcome.outcome-sighted {
+  background: rgba(88, 225, 255, 0.14);
+  border-color: rgba(88, 225, 255, 0.42);
+  color: #9beeff;
+}
+
+.bestiary-history-location-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bestiary-history-location {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #f6fbf8;
+}
+
+.bestiary-history-alt {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #9beeff;
+  font-variant-numeric: tabular-nums;
+}
+
+.bestiary-history-circumstance {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.48;
+  color: #cde3da;
+}
+
+.bestiary-history-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bestiary-history-empty {
+  padding: 18px 16px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px dashed rgba(182, 224, 206, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bestiary-history-empty-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #f3f8f4;
+}
+
+.bestiary-history-empty-copy,
+.bestiary-history-legacy {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.bestiary-history-legacy {
+  color: #d9c28b;
+  margin-top: 2px;
+}
+
 .bestiary-lore-list {
   display: flex;
   flex-direction: column;

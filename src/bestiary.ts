@@ -3,8 +3,23 @@ import eaglePlate from './assets/images/beast_eagle_plate_1795527261403.jpg';
 import guardianPlate from './assets/images/beast_guardian_plate_1795527260796.jpg';
 import wolfPlate from './assets/images/beast_wolf_plate_1795527258729.jpg';
 import { BeastKind, BestiaryEntryId, BestiaryRecord, BiomeId } from './types';
+import {
+  renderBestiaryInteractionHistoryTabHtml,
+  sanitizeBestiaryInteractions,
+} from './bestiaryHistory';
+
+export {
+  MAX_BESTIARY_INTERACTION_HISTORY,
+  appendBestiaryInteraction,
+  formatBestiaryInteractionTimestamp,
+  getBestiaryInteractionOutcomeMeta,
+  renderBestiaryInteractionHistoryTabHtml,
+  sanitizeBestiaryInteractions,
+} from './bestiaryHistory';
 
 export type ThreatRating = 'common' | 'elite' | 'legendary';
+
+export type BestiaryDossierTab = 'dossier' | 'history';
 
 export type BestiaryFilter =
   | 'all'
@@ -470,6 +485,7 @@ export function createEmptyBestiaryRecord(): BestiaryRecord {
     firstDefeatedLevel: 1,
     lowestTierDefeated: null,
     highestAltitudeMeters: 0,
+    recentInteractions: [],
   };
 }
 
@@ -489,9 +505,10 @@ export function sanitizeBestiaryRecords(
       typeof entry.defeatedCount === 'number' && Number.isFinite(entry.defeatedCount)
         ? Math.max(0, Math.floor(entry.defeatedCount))
         : 0;
-    const encountered = Boolean(entry.encountered || defeatedCount > 0);
+    const recentInteractions = sanitizeBestiaryInteractions(entry.recentInteractions);
+    const encountered = Boolean(entry.encountered || defeatedCount > 0 || recentInteractions.length > 0);
     const inspected = Boolean(entry.inspected);
-    if (!encountered && defeatedCount === 0 && !inspected) continue;
+    if (!encountered && defeatedCount === 0 && !inspected && recentInteractions.length === 0) continue;
 
     out[key as BestiaryEntryId] = {
       encountered,
@@ -513,6 +530,7 @@ export function sanitizeBestiaryRecords(
         typeof entry.highestAltitudeMeters === 'number' && Number.isFinite(entry.highestAltitudeMeters)
           ? Math.max(0, Math.round(entry.highestAltitudeMeters))
           : 0,
+      recentInteractions,
     };
   }
   return out;
@@ -590,10 +608,13 @@ export function matchesBestiaryQuery(entry: BestiaryEntrySnapshot, rawQuery: str
   const tokens = normalized.split(/\s+/u).filter(Boolean);
   if (tokens.length === 0) return true;
 
-  const { def, threat } = entry;
+  const { def, threat, record } = entry;
   const biomeAliases = def.biome === 'jungle' ? 'jungle rainforest canopy' : 'alpine mountain peak';
   const loreText = def.loreChapters
     .map((ch) => `${ch.chapterTitle} ${ch.text}`)
+    .join(' ');
+  const historyText = (record.recentInteractions ?? [])
+    .map((h) => `${h.location} ${h.circumstance} ${h.weatherLabel} ${h.outcome}`)
     .join(' ');
   const haystack = [
     def.name,
@@ -607,6 +628,7 @@ export function matchesBestiaryQuery(entry: BestiaryEntrySnapshot, rawQuery: str
     def.tacticalNote,
     def.fieldRumor,
     loreText,
+    historyText,
   ]
     .join(' ')
     .toLowerCase();
@@ -806,6 +828,7 @@ export function renderBestiaryDossierHtml(
   entry: BestiaryEntrySnapshot,
   playerLevel: number,
   isLegendaryFirstReveal = false,
+  activeTab: BestiaryDossierTab = 'dossier',
 ): string {
   const {
     def,
@@ -954,6 +977,104 @@ export function renderBestiaryDossierHtml(
       ? `${def.portraitToneClass} is-sighted`
       : 'is-masked';
 
+  const historyCount = sanitizeBestiaryInteractions(record.recentInteractions).length;
+  const tabBarHtml = `
+    <div class="bestiary-dossier-tabs" role="tablist" aria-label="Beast dossier sections">
+      <button
+        type="button"
+        class="bestiary-dossier-tab${activeTab === 'dossier' ? ' active' : ''}"
+        data-bdossier-tab="dossier"
+        role="tab"
+        aria-selected="${activeTab === 'dossier' ? 'true' : 'false'}"
+      >Field Dossier</button>
+      <button
+        type="button"
+        class="bestiary-dossier-tab${activeTab === 'history' ? ' active' : ''}"
+        data-bdossier-tab="history"
+        role="tab"
+        aria-selected="${activeTab === 'history' ? 'true' : 'false'}"
+      >Interaction History <span class="bestiary-tab-count">${historyCount}</span></button>
+    </div>
+  `;
+
+  const bodyHtml =
+    activeTab === 'history'
+      ? renderBestiaryInteractionHistoryTabHtml({
+          discovered,
+          biomeLabel,
+          record,
+        })
+      : `
+        <section class="bestiary-threat-strip" aria-label="Threat level assessment">
+          <div class="bestiary-threat-top">
+            <div class="bestiary-threat-left">
+              <span class="bestiary-threat-kicker">Threat Level</span>
+              ${renderThreatBadgeHtml(threat, 'inline', !discovered)}
+            </div>
+            <span class="bestiary-threat-score">Power ${threat.powerScore} / 100</span>
+          </div>
+          <div class="bestiary-threat-track" role="progressbar" aria-valuenow="${threat.powerScore}" aria-valuemin="0" aria-valuemax="100" aria-label="Creature threat power level">
+            <div class="bestiary-threat-fill threat-${threat.rating}" style="width:${threat.powerScore}%"></div>
+          </div>
+          <p class="bestiary-threat-note">${threat.summary}</p>
+        </section>
+
+        <section class="bestiary-section bestiary-habitat-section" aria-label="Habitat information">
+          <div class="bestiary-section-head">
+            <h4 class="bestiary-section-title">Habitat &amp; Territory</h4>
+            <span class="bestiary-section-note">${biomeLabel}</span>
+          </div>
+          <div class="bestiary-stats-grid compact">
+            ${habitatRows
+              .map(
+                (row) => `
+                  <div class="bestiary-stat-cell">
+                    <span class="bestiary-stat-label">${row.label}</span>
+                    <span class="bestiary-stat-val">${row.value}</span>
+                  </div>
+                `,
+              )
+              .join('')}
+          </div>
+          ${
+            discovered
+              ? `<p class="bestiary-habitat-note">${def.fieldRumor}</p>`
+              : ''
+          }
+        </section>
+
+        <section class="bestiary-section">
+          <div class="bestiary-section-head">
+            <h4 class="bestiary-section-title">${cataloged ? 'Creature Stats & Hunt Record' : discovered ? 'Field Assessment' : 'Known Intelligence'}</h4>
+            <span class="bestiary-section-note">${cataloged ? 'Live tier-scaled stats' : discovered ? 'Vanquish to log hunt records' : 'Discover in world to reveal'}</span>
+          </div>
+          <div class="bestiary-stats-grid${cataloged ? '' : ' compact'}">
+            ${statsRows
+              .map(
+                (row) => `
+                  <div class="bestiary-stat-cell">
+                    <span class="bestiary-stat-label">${row.label}</span>
+                    <span class="bestiary-stat-val">${row.value}</span>
+                  </div>
+                `,
+              )
+              .join('')}
+          </div>
+        </section>
+
+        ${combatSection}
+
+        <section class="bestiary-section">
+          <div class="bestiary-section-head">
+            <h4 class="bestiary-section-title">Detailed Lore</h4>
+            <span class="bestiary-section-note">${loreProgressNote}</span>
+          </div>
+          <div class="bestiary-lore-list">
+            ${loreMarkup}
+          </div>
+        </section>
+      `;
+
   return `
     <div class="bestiary-hero-frame ${heroFrameClass} hero-threat-${threat.rating}${isLegendaryFirstReveal ? ' is-legendary-reveal' : ''}">
       <img class="bestiary-hero-img" src="${def.portraitUrl}" alt="${titleText}" referrerpolicy="no-referrer" />
@@ -970,73 +1091,8 @@ export function renderBestiaryDossierHtml(
       </div>
     </div>
 
-    <section class="bestiary-threat-strip" aria-label="Threat level assessment">
-      <div class="bestiary-threat-top">
-        <div class="bestiary-threat-left">
-          <span class="bestiary-threat-kicker">Threat Level</span>
-          ${renderThreatBadgeHtml(threat, 'inline', !discovered)}
-        </div>
-        <span class="bestiary-threat-score">Power ${threat.powerScore} / 100</span>
-      </div>
-      <div class="bestiary-threat-track" role="progressbar" aria-valuenow="${threat.powerScore}" aria-valuemin="0" aria-valuemax="100" aria-label="Creature threat power level">
-        <div class="bestiary-threat-fill threat-${threat.rating}" style="width:${threat.powerScore}%"></div>
-      </div>
-      <p class="bestiary-threat-note">${threat.summary}</p>
-    </section>
+    ${tabBarHtml}
 
-    <section class="bestiary-section bestiary-habitat-section" aria-label="Habitat information">
-      <div class="bestiary-section-head">
-        <h4 class="bestiary-section-title">Habitat &amp; Territory</h4>
-        <span class="bestiary-section-note">${biomeLabel}</span>
-      </div>
-      <div class="bestiary-stats-grid compact">
-        ${habitatRows
-          .map(
-            (row) => `
-              <div class="bestiary-stat-cell">
-                <span class="bestiary-stat-label">${row.label}</span>
-                <span class="bestiary-stat-val">${row.value}</span>
-              </div>
-            `,
-          )
-          .join('')}
-      </div>
-      ${
-        discovered
-          ? `<p class="bestiary-habitat-note">${def.fieldRumor}</p>`
-          : ''
-      }
-    </section>
-
-    <section class="bestiary-section">
-      <div class="bestiary-section-head">
-        <h4 class="bestiary-section-title">${cataloged ? 'Creature Stats & Hunt Record' : discovered ? 'Field Assessment' : 'Known Intelligence'}</h4>
-        <span class="bestiary-section-note">${cataloged ? 'Live tier-scaled stats' : discovered ? 'Vanquish to log hunt records' : 'Discover in world to reveal'}</span>
-      </div>
-      <div class="bestiary-stats-grid${cataloged ? '' : ' compact'}">
-        ${statsRows
-          .map(
-            (row) => `
-              <div class="bestiary-stat-cell">
-                <span class="bestiary-stat-label">${row.label}</span>
-                <span class="bestiary-stat-val">${row.value}</span>
-              </div>
-            `,
-          )
-          .join('')}
-      </div>
-    </section>
-
-    ${combatSection}
-
-    <section class="bestiary-section">
-      <div class="bestiary-section-head">
-        <h4 class="bestiary-section-title">Detailed Lore</h4>
-        <span class="bestiary-section-note">${loreProgressNote}</span>
-      </div>
-      <div class="bestiary-lore-list">
-        ${loreMarkup}
-      </div>
-    </section>
+    ${bodyHtml}
   `;
 }

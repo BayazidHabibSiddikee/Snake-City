@@ -33,6 +33,7 @@ import {
 import {
   BESTIARY_CATALOG,
   BestiarySnapshot,
+  appendBestiaryInteraction,
   buildBestiarySnapshot,
   countUnlockedLoreForEntry,
   createEmptyBestiaryRecord,
@@ -100,6 +101,7 @@ import {
   BeastKind,
   BeastState,
   BestiaryEntryId,
+  BestiaryInteractionOutcome,
   BestiaryRecord,
   BiomeId,
   BuilderTool,
@@ -623,6 +625,10 @@ export class SnakeGameController {
   private lifetimeStats: JourneyLifetimeStats = createEmptyLifetimeStats();
   private milestones: JourneyMilestone[] = [];
   private bestiaryRecords: Partial<Record<BestiaryEntryId, BestiaryRecord>> = {};
+  private beastInteractionCooldowns = new Map<
+    number,
+    { outcome: BestiaryInteractionOutcome; atMs: number }
+  >();
   private statsSaveAccum = 0;
   private pendingEvolutionSummary: EvolutionUnlockSummary | null = null;
   private evolutionModalDelay = 0;
@@ -1230,6 +1236,7 @@ export class SnakeGameController {
     this.lifetimeStats = createEmptyLifetimeStats();
     this.milestones = [];
     this.bestiaryRecords = {};
+    this.beastInteractionCooldowns.clear();
     this.ensureOriginMilestone();
     this.mode = 'playing';
     this.world.setBuilderOverlayVisible(false);
@@ -1380,33 +1387,140 @@ export class SnakeGameController {
     });
   }
 
-  private recordBeastEncounter(speciesId: BestiaryEntryId): boolean {
-    const existing = this.bestiaryRecords[speciesId];
-    if (existing?.encountered) return false;
-    const rec = existing ? { ...existing, encountered: true } : { ...createEmptyBestiaryRecord(), encountered: true };
-    this.bestiaryRecords[speciesId] = rec;
-    this.persistJourney();
-    this.sound.playLoreUnlockedChime();
-    this.emitBeastDiscoveryNotice(speciesId, 'sighted');
+  private buildBeastLocationLabel(beast: WildBeast): string {
+    const zone = getZoneNameAt(beast.x, beast.z, this.formation.biome);
+    const strongholds = getVisibleSoulStrongholds(beast.x, beast.z);
+    const inStronghold = strongholds.find((s) => s.inDangerZone);
+    if (inStronghold && !zone.includes(inStronghold.name)) {
+      return `${inStronghold.name} (${zone})`;
+    }
+    if (beast.landmarkId) {
+      const lm = WORLD_LANDMARKS.find((l) => l.id === beast.landmarkId);
+      if (lm && !zone.includes(lm.name)) {
+        return `${lm.name} (${zone})`;
+      }
+    }
+    return zone;
+  }
+
+  private shouldLogBeastInstanceInteraction(
+    beastId: number,
+    outcome: BestiaryInteractionOutcome,
+    nowMs: number,
+  ): boolean {
+    const prev = this.beastInteractionCooldowns.get(beastId);
+    const rank: Record<BestiaryInteractionOutcome, number> = {
+      sighted: 1,
+      ambush: 2,
+      engaged: 2,
+      vanquished: 3,
+    };
+    if (prev) {
+      if (rank[outcome] < rank[prev.outcome]) return false;
+      if (rank[outcome] === rank[prev.outcome] && nowMs - prev.atMs < 45_000) {
+        return false;
+      }
+    }
+    this.beastInteractionCooldowns.set(beastId, { outcome, atMs: nowMs });
+    if (this.beastInteractionCooldowns.size > 120) {
+      for (const [id, entry] of this.beastInteractionCooldowns) {
+        if (nowMs - entry.atMs > 90_000) {
+          this.beastInteractionCooldowns.delete(id);
+        }
+      }
+    }
     return true;
   }
 
-  private recordBeastDefeat(beast: WildBeast): { newlyCataloged: boolean; newlyUnlockedLore: boolean } {
+  private recordBeastEncounter(
+    speciesId: BestiaryEntryId,
+    context?: {
+      beast: WildBeast;
+      outcome: Exclude<BestiaryInteractionOutcome, 'vanquished'>;
+      circumstance: string;
+    },
+  ): boolean {
+    const existing = this.bestiaryRecords[speciesId];
+    const isFirstDiscovery = !existing?.encountered;
+    const nowMs = Date.now();
+
+    let nextInteractions = existing?.recentInteractions;
+    let historyLogged = false;
+
+    if (context && this.shouldLogBeastInstanceInteraction(context.beast.id, context.outcome, nowMs)) {
+      const altMeters = Math.max(0, Math.round((context.beast.y - WATER_LEVEL) * 14));
+      nextInteractions = appendBestiaryInteraction(existing?.recentInteractions, {
+        timestamp: nowMs,
+        location: this.buildBeastLocationLabel(context.beast),
+        altitudeMeters: altMeters,
+        weather: this.weather,
+        weatherLabel: WEATHER_LABELS[this.weather],
+        circumstance: context.circumstance,
+        outcome: context.outcome,
+        playerLevel: this.level,
+      });
+      historyLogged = true;
+    }
+
+    if (!isFirstDiscovery && !historyLogged) return false;
+
+    const rec: BestiaryRecord = existing
+      ? {
+          ...existing,
+          encountered: true,
+          ...(nextInteractions ? { recentInteractions: nextInteractions } : {}),
+        }
+      : {
+          ...createEmptyBestiaryRecord(),
+          encountered: true,
+          ...(nextInteractions ? { recentInteractions: nextInteractions } : {}),
+        };
+    this.bestiaryRecords[speciesId] = rec;
+    this.persistJourney();
+    if (isFirstDiscovery) {
+      this.sound.playLoreUnlockedChime();
+      this.emitBeastDiscoveryNotice(speciesId, 'sighted');
+    }
+    return isFirstDiscovery;
+  }
+
+  private recordBeastDefeat(
+    beast: WildBeast,
+    circumstance?: string,
+  ): { newlyCataloged: boolean; newlyUnlockedLore: boolean } {
     const def = BESTIARY_CATALOG.find((e) => e.id === beast.speciesId);
     const prev = this.bestiaryRecords[beast.speciesId] ?? createEmptyBestiaryRecord();
     const prevLore = def ? countUnlockedLoreForEntry(def, prev.defeatedCount) : 0;
     const nextCount = prev.defeatedCount + 1;
     const altMeters = Math.max(0, Math.round((beast.y - WATER_LEVEL) * 14));
+    const nowMs = Date.now();
+    const weatherLabel = WEATHER_LABELS[this.weather];
+    const stageInfo = getStageForLevel(this.level);
+
+    this.beastInteractionCooldowns.delete(beast.id);
+    const recentInteractions = appendBestiaryInteraction(prev.recentInteractions, {
+      timestamp: nowMs,
+      location: this.buildBeastLocationLabel(beast),
+      altitudeMeters: altMeters,
+      weather: this.weather,
+      weatherLabel,
+      circumstance:
+        circumstance ??
+        `Vanquished at Stage ${this.level} (${stageInfo.title}) during ${weatherLabel}.`,
+      outcome: 'vanquished',
+      playerLevel: this.level,
+    });
 
     const updated: BestiaryRecord = {
       encountered: true,
       inspected: prev.inspected,
       defeatedCount: nextCount,
-      firstDefeatedAt: prev.firstDefeatedAt ?? Date.now(),
+      firstDefeatedAt: prev.firstDefeatedAt ?? nowMs,
       firstDefeatedLevel: prev.defeatedCount === 0 ? this.level : prev.firstDefeatedLevel,
       lowestTierDefeated:
         prev.lowestTierDefeated === null ? this.level : Math.min(prev.lowestTierDefeated, this.level),
       highestAltitudeMeters: Math.max(prev.highestAltitudeMeters, altMeters),
+      recentInteractions,
     };
     this.bestiaryRecords[beast.speciesId] = updated;
 
@@ -4357,7 +4471,14 @@ export class SnakeGameController {
     beast.hitFlash = 0.24;
     this.lastEngagedBeastId = beast.id;
     this.lastEngagedTimer = 5.5;
-    this.recordBeastEncounter(beast.speciesId);
+    const weatherLabel = WEATHER_LABELS[this.weather];
+    this.recordBeastEncounter(beast.speciesId, {
+      beast,
+      outcome: 'engaged',
+      circumstance: opts?.critLabel
+        ? `Struck by ${opts.critLabel.toLowerCase()} Dou Qi counter during ${weatherLabel}.`
+        : `Engaged with serpent Dou Qi magic during ${weatherLabel}.`,
+    });
 
     const isCritHit = Boolean(opts?.isCrit) || (beast.hp <= 0 && beast.isBoss);
     this.world.spawnCombatText({
@@ -4416,7 +4537,12 @@ export class SnakeGameController {
         scaleMultiplier: beast.isBoss ? 1.18 : 1.0,
       });
 
-      const discovery = this.recordBeastDefeat(beast);
+      const defeatCircumstance = opts?.critLabel
+        ? `Vanquished via ${opts.critLabel.toLowerCase()} finishing blow at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`
+        : beast.isBoss
+          ? `Defeated apex boss in duel at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`
+          : `Vanquished in combat at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`;
+      const discovery = this.recordBeastDefeat(beast, defeatCircumstance);
       const pts = beast.isBoss ? 520 : beast.faction === 'ghost_clan' ? 240 : 180;
       this.addScore(pts);
 
@@ -4648,11 +4774,18 @@ export class SnakeGameController {
       const dist = Math.hypot(dx, dz);
       const angleToPlayer = Math.atan2(dx, dz);
 
-      // Register first visual discovery whenever the serpent spots a new beast in the world
+      // Register visual discovery & interaction location whenever the serpent spots a beast in the world
       if (this.mode === 'playing' && b.state !== 'emerging') {
         const sightRadius = Math.max(b.aggroRadius + 10, BEAST_DISCOVERY_SIGHT_RADIUS);
         if (dist <= sightRadius) {
-          this.recordBeastEncounter(b.speciesId);
+          const weatherLabel = WEATHER_LABELS[this.weather];
+          this.recordBeastEncounter(b.speciesId, {
+            beast: b,
+            outcome: 'sighted',
+            circumstance: b.landmarkId
+              ? `Sighted guarding shrine approach during ${weatherLabel}.`
+              : `Spotted prowling territory during ${weatherLabel}.`,
+          });
         }
       }
 
@@ -4678,7 +4811,12 @@ export class SnakeGameController {
           b.state = 'chase';
           this.lastEngagedBeastId = b.id;
           this.lastEngagedTimer = 5.0;
-          this.recordBeastEncounter(b.speciesId);
+          const weatherLabel = WEATHER_LABELS[this.weather];
+          this.recordBeastEncounter(b.speciesId, {
+            beast: b,
+            outcome: 'ambush',
+            circumstance: `Emerged from subterranean Soul Clan ambush during ${weatherLabel}.`,
+          });
           this.sound.playBeastGrowl(b.kind);
           if (this.combatTauntCooldown <= 0) {
             this.triggerCombatTaunt(b, 'engage', 'normal');
@@ -4694,7 +4832,14 @@ export class SnakeGameController {
           b.state = 'chase';
           this.lastEngagedBeastId = b.id;
           this.lastEngagedTimer = 4.5;
-          this.recordBeastEncounter(b.speciesId);
+          const weatherLabel = WEATHER_LABELS[this.weather];
+          this.recordBeastEncounter(b.speciesId, {
+            beast: b,
+            outcome: 'engaged',
+            circumstance: b.isBoss
+              ? `Challenged guardian on approach during ${weatherLabel}.`
+              : `Charged serpent on sight from patrol during ${weatherLabel}.`,
+          });
           this.sound.playBeastGrowl(b.kind);
           if (this.combatTauntCooldown <= 0) {
             this.triggerCombatTaunt(b, 'engage', 'normal');

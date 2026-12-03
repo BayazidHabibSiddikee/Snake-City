@@ -79,6 +79,23 @@ export type BestiaryEntryId =
   | 'nether_earth_wraith'
   | 'soul_hall_reaper';
 
+export type BestiaryInteractionOutcome =
+  | 'sighted'
+  | 'ambush'
+  | 'engaged'
+  | 'vanquished';
+
+export interface BestiaryInteractionEntry {
+  timestamp: number;
+  location: string;
+  altitudeMeters: number;
+  weather: WeatherMode;
+  weatherLabel: string;
+  circumstance: string;
+  outcome: BestiaryInteractionOutcome;
+  playerLevel: number;
+}
+
 export interface BestiaryRecord {
   encountered: boolean;
   inspected: boolean;
@@ -87,6 +104,7 @@ export interface BestiaryRecord {
   firstDefeatedLevel: number;
   lowestTierDefeated: number | null;
   highestAltitudeMeters: number;
+  recentInteractions?: BestiaryInteractionEntry[];
 }
 
 export type BeastState =

@@ -1,4 +1,5 @@
 import {
+  BestiaryDossierTab,
   BestiaryEntrySnapshot,
   BestiaryFilter,
   BestiarySnapshot,
@@ -529,6 +530,7 @@ export class GameUI {
   private bestiaryFilter: BestiaryFilter = 'all';
   private bestiaryQuery = '';
   private selectedBestiaryId: BestiaryEntryId = 'dire_ridge_wolf';
+  private bestiaryDossierTab: BestiaryDossierTab = 'dossier';
 
   // Soul Clan Sentry stealth indicator & Soul Clan Archives lore gallery
   private sentryStealthBannerEl!: HTMLElement;
@@ -2393,7 +2395,18 @@ export class GameUI {
       if (!playedLegendary) this.game.sound.playClick();
     });
     this.bestiaryDossierEl.addEventListener('click', (e) => {
-      const resetBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('#bestiaryEmptyResetBtn');
+      const target = e.target as HTMLElement;
+      const tabBtn = target.closest<HTMLButtonElement>('[data-bdossier-tab]');
+      if (tabBtn) {
+        const nextTab = tabBtn.dataset.bdossierTab as BestiaryDossierTab | undefined;
+        if (nextTab && nextTab !== this.bestiaryDossierTab) {
+          this.bestiaryDossierTab = nextTab;
+          this.game.sound.playClick();
+          this.renderBestiary(false);
+        }
+        return;
+      }
+      const resetBtn = target.closest<HTMLButtonElement>('#bestiaryEmptyResetBtn');
       if (!resetBtn) return;
       this.bestiaryQuery = '';
       this.bestiarySearchInput.value = '';
@@ -3408,6 +3421,7 @@ export class GameUI {
       this.bestiarySearchInput.value = '';
       this.bestiarySearchClearBtn.classList.add('hidden');
       this.selectedBestiaryId = focusSpecies;
+      this.bestiaryDossierTab = 'dossier';
     } else {
       const snap = this.game.getBestiarySnapshot();
       const currentEntry = snap.entries.find((e) => e.def.id === this.selectedBestiaryId);
@@ -4573,6 +4587,7 @@ export class GameUI {
       selected,
       snap.playerLevel,
       isLegendaryFirstReveal,
+      this.bestiaryDossierTab,
     );
 
     // Attach resilient image fallback handlers (Zero-Broken-Image Policy)
