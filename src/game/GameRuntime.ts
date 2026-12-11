@@ -197,9 +197,86 @@ export function mountGameRuntime(
       return;
     }
 
+    if (e.key === 'F2' && !e.repeat) {
+      e.preventDefault();
+      ui?.toggleSoulEchoArenaModal();
+      return;
+    }
+
+    if (e.key === 'F6' && !e.repeat) {
+      e.preventDefault();
+      if (ui && ui.isModalOpen()) {
+        ui.closeOpenInfoModals();
+      }
+      game.togglePhotoMode();
+      return;
+    }
+
     if (ui && ui.isModalOpen()) {
       if (e.key === 'Escape') {
         ui.closeOpenInfoModals();
+      }
+      return;
+    }
+
+    if (game.isPhotoModeActive()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        game.exitPhotoMode();
+        return;
+      }
+      if (e.code === 'KeyH' && !e.repeat) {
+        e.preventDefault();
+        game.togglePhotoModeUiHidden();
+        return;
+      }
+      if (e.code === 'KeyM' && !e.repeat) {
+        game.sound.toggleMute();
+        game.emitHud();
+        return;
+      }
+      if (e.key === 'Enter' && !e.repeat) {
+        e.preventDefault();
+        ui?.triggerPhotoModeCapture();
+        return;
+      }
+      switch (e.code) {
+        case 'KeyW':
+        case 'ArrowUp':
+          e.preventDefault();
+          game.setPhotoFlightInput('forward', true);
+          break;
+        case 'KeyS':
+        case 'ArrowDown':
+          e.preventDefault();
+          game.setPhotoFlightInput('backward', true);
+          break;
+        case 'KeyA':
+        case 'ArrowLeft':
+          e.preventDefault();
+          game.setPhotoFlightInput('left', true);
+          break;
+        case 'KeyD':
+        case 'ArrowRight':
+          e.preventDefault();
+          game.setPhotoFlightInput('right', true);
+          break;
+        case 'KeyE':
+        case 'Space':
+          e.preventDefault();
+          game.setPhotoFlightInput('up', true);
+          break;
+        case 'KeyQ':
+        case 'KeyC':
+        case 'ControlLeft':
+        case 'ControlRight':
+          e.preventDefault();
+          game.setPhotoFlightInput('down', true);
+          break;
+        case 'ShiftLeft':
+        case 'ShiftRight':
+          game.setPhotoFlightInput('fast', true);
+          break;
       }
       return;
     }
@@ -378,23 +455,40 @@ export function mountGameRuntime(
       case 'ArrowLeft':
       case 'KeyA':
         game.setSteerLeft(false);
+        game.setPhotoFlightInput('left', false);
         break;
       case 'ArrowRight':
       case 'KeyD':
         game.setSteerRight(false);
+        game.setPhotoFlightInput('right', false);
         break;
       case 'ArrowUp':
       case 'KeyW':
+        game.setBoostHeld(false);
+        game.setPhotoFlightInput('forward', false);
+        break;
       case 'Space':
         game.setBoostHeld(false);
+        game.setPhotoFlightInput('up', false);
         break;
       case 'ArrowDown':
       case 'KeyS':
         game.setBrakeHeld(false);
+        game.setPhotoFlightInput('backward', false);
+        break;
+      case 'KeyE':
+        game.setPhotoFlightInput('up', false);
+        break;
+      case 'KeyQ':
+      case 'KeyC':
+      case 'ControlLeft':
+      case 'ControlRight':
+        game.setPhotoFlightInput('down', false);
         break;
       case 'ShiftLeft':
       case 'ShiftRight':
         game.setStealthHeld(false);
+        game.setPhotoFlightInput('fast', false);
         break;
       case 'KeyH':
         game.foundry.setBlocking(false);
@@ -410,21 +504,32 @@ export function mountGameRuntime(
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
 
-  // 3D Mountain Raycasting Controls for Course Builder & Playing Attacks
+  // 3D Mountain Raycasting Controls for Course Builder, Playing Attacks & Photo Mode
   const canvas = game.world.renderer.domElement;
   let isOrbiting = false;
+  let photoLookActive = false;
+  let photoMovedPx = 0;
   let lastPtrX = 0;
   let lastPtrY = 0;
   let lastHoverTs = 0;
 
   canvas.addEventListener('contextmenu', (e) => {
     const mode = game.getMode();
-    if (mode === 'builder' || mode === 'playing') {
+    if (mode === 'builder' || mode === 'playing' || game.isPhotoModeActive()) {
       e.preventDefault();
     }
   });
 
   canvas.addEventListener('pointerdown', (e) => {
+    if (game.isPhotoModeActive()) {
+      canvas.setPointerCapture(e.pointerId);
+      photoLookActive = true;
+      photoMovedPx = 0;
+      lastPtrX = e.clientX;
+      lastPtrY = e.clientY;
+      return;
+    }
+
     const mode = game.getMode();
     if (mode === 'playing') {
       if (e.button === 0) {
@@ -455,6 +560,17 @@ export function mountGameRuntime(
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (game.isPhotoModeActive()) {
+      if (!photoLookActive) return;
+      const dx = e.clientX - lastPtrX;
+      const dy = e.clientY - lastPtrY;
+      photoMovedPx += Math.hypot(dx, dy);
+      lastPtrX = e.clientX;
+      lastPtrY = e.clientY;
+      game.adjustPhotoLookDelta(dx, dy);
+      return;
+    }
+
     if (game.getMode() !== 'builder') return;
 
     if (isOrbiting) {
@@ -472,12 +588,23 @@ export function mountGameRuntime(
     game.world.pickMountainPoint(e.clientX, e.clientY);
   });
 
-  const endPointer = () => {
+  const endPointer = (e: PointerEvent) => {
+    if (game.isPhotoModeActive() && photoLookActive) {
+      if (e.type === 'pointerup' && photoMovedPx < 5 && e.button === 0) {
+        const dist = game.focusPhotoAtScreenPoint(e.clientX, e.clientY);
+        if (dist !== null) {
+          ui?.flashPhotoFocusReticle(e.clientX, e.clientY, dist);
+        }
+      }
+      photoLookActive = false;
+      photoMovedPx = 0;
+    }
     isOrbiting = false;
   };
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
   canvas.addEventListener('pointerleave', () => {
+    photoLookActive = false;
     if (game.getMode() === 'builder') {
       game.world.hideHoverGhost();
     }
@@ -486,6 +613,11 @@ export function mountGameRuntime(
   canvas.addEventListener(
     'wheel',
     (e) => {
+      if (game.isPhotoModeActive()) {
+        e.preventDefault();
+        game.adjustPhotoFov(e.deltaY * 0.04);
+        return;
+      }
       if (game.getMode() !== 'builder') return;
       e.preventDefault();
       game.world.adjustBuilderZoom(e.deltaY);

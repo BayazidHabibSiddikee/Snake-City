@@ -80,6 +80,16 @@ import {
 } from './types';
 import { WeatherAudioCueEvent } from './audio';
 import { CameraShake, type CultivationShakeMove } from './game/engine/CameraShake';
+import {
+  SOUL_ECHO_ARENA_RADIUS,
+  SOUL_ECHO_TRAIL_SEGMENTS,
+  type SoulEchoArenaState,
+} from './soulEchoArena';
+import {
+  computeDofShaderParams,
+  computeFilterShaderParams,
+  type PhotoModeState,
+} from './photoMode';
 
 export interface WeatherVfxIntensity {
   rainSplash: number;
@@ -937,6 +947,14 @@ export class WorldEngine {
   private portalRippleColorAScratch = new THREE.Color(0x58e1ff);
   private portalRippleColorBScratch = new THREE.Color(0x3de095);
 
+  // Cinematic Photo Mode: Depth of Field (DepthTexture) + Color Grading Shader Pass
+  private photoModeState: PhotoModeState | null = null;
+  private photoPostScene!: THREE.Scene;
+  private photoPostMesh!: THREE.Mesh;
+  private photoPostMat!: THREE.ShaderMaterial;
+  private photoRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private photoTargetSize = new THREE.Vector2(0, 0);
+
   // Soul Clan Skill VFX: temporary purple screen-space distortion + 3D vortex particle burst
   private soulSkillPulse = 0;
   private soulSkillPhase = 0;
@@ -1079,6 +1097,40 @@ export class WorldEngine {
   private globalRankingCanvas: HTMLCanvasElement | null = null;
   private globalRankingTex: THREE.CanvasTexture | null = null;
   private globalRankingTexAccum = 0;
+
+  // Spectral Soul Echo Arena Coliseum + Translucent Ghost Serpent Visual Rig
+  private soulEchoArenaRig: {
+    root: THREE.Group;
+    arenaGroup: THREE.Group;
+    floorDisc: THREE.Mesh;
+    floorMat: THREE.MeshBasicMaterial;
+    outerRing: THREE.Mesh;
+    outerRingMat: THREE.MeshBasicMaterial;
+    innerSigilRing: THREE.Mesh;
+    innerSigilMat: THREE.MeshBasicMaterial;
+    barrierWall: THREE.Mesh;
+    barrierWallMat: THREE.MeshBasicMaterial;
+    pylons: Array<{
+      group: THREE.Group;
+      angle: number;
+      crystal: THREE.Mesh;
+      crystalMat: THREE.MeshStandardMaterial;
+      beam: THREE.Mesh;
+      beamMat: THREE.MeshBasicMaterial;
+    }>;
+    ghostHeadGroup: THREE.Group;
+    ghostHeadMat: THREE.MeshStandardMaterial;
+    ghostHornMat: THREE.MeshStandardMaterial;
+    ghostEyeMat: THREE.MeshBasicMaterial;
+    ghostCrownRing: THREE.Mesh;
+    ghostCrownMat: THREE.MeshBasicMaterial;
+    ghostLight: THREE.PointLight;
+    trailMeshes: THREE.Mesh[];
+    trailMats: THREE.MeshStandardMaterial[];
+    cachedCenterX: number;
+    cachedCenterZ: number;
+    cachedBiome: BiomeId | null;
+  } | null = null;
 
   // Builder hover ghost & raycaster
   private hoverGhost!: THREE.Group;
@@ -1461,9 +1513,9 @@ export class WorldEngine {
 
     const res = this.getModelResources();
     const counts: Record<BeastKind, number> = {
-      wolf: 7,
-      boar: 6,
-      eagle: 6,
+      wolf: 9,
+      boar: 8,
+      eagle: 8,
       guardian: 4,
       wraith: 8,
       soul_elder: 3,
@@ -2734,6 +2786,194 @@ export class WorldEngine {
     this.portalRippleOverlayMesh = new THREE.Mesh(portalRippleGeo, this.portalRippleOverlayMat);
     this.portalRippleOverlayMesh.frustumCulled = false;
     this.portalRippleOverlayScene.add(this.portalRippleOverlayMesh);
+
+    // 8. Cinematic Photo Mode Post-Processing Pass (True Z-Buffer DOF + Film Color Grading + Scope Bars)
+    this.photoPostScene = new THREE.Scene();
+    this.photoPostMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tScene: { value: null },
+        tDepth: { value: null },
+        uHasDepth: { value: 0 },
+        uIsLinearHdr: { value: 0 },
+        uTime: { value: 0 },
+        uAspect: { value: w / h },
+        uTexelSize: { value: new THREE.Vector2(1 / Math.max(1, w), 1 / Math.max(1, h)) },
+        uNear: { value: 0.2 },
+        uFar: { value: 1500.0 },
+        uDofEnabled: { value: 0 },
+        uFocusDist: { value: 12.0 },
+        uFocalRange: { value: 8.5 },
+        uMaxBlurPx: { value: 0.0 },
+        uTintRgb: { value: new THREE.Vector3(1, 1, 1) },
+        uTintStrength: { value: 0 },
+        uContrast: { value: 1.0 },
+        uSaturation: { value: 1.0 },
+        uWarmth: { value: 0.0 },
+        uShadowsTint: { value: new THREE.Vector3(1, 1, 1) },
+        uHighlightsTint: { value: new THREE.Vector3(1, 1, 1) },
+        uExposure: { value: 1.04 },
+        uVignette: { value: 0.2 },
+        uGrain: { value: 0.03 },
+        uLetterbox: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tScene;
+        uniform sampler2D tDepth;
+        uniform float uHasDepth;
+        uniform float uIsLinearHdr;
+        uniform float uTime;
+        uniform float uAspect;
+        uniform vec2 uTexelSize;
+        uniform float uNear;
+        uniform float uFar;
+        uniform float uDofEnabled;
+        uniform float uFocusDist;
+        uniform float uFocalRange;
+        uniform float uMaxBlurPx;
+        uniform vec3 uTintRgb;
+        uniform float uTintStrength;
+        uniform float uContrast;
+        uniform float uSaturation;
+        uniform float uWarmth;
+        uniform vec3 uShadowsTint;
+        uniform vec3 uHighlightsTint;
+        uniform float uExposure;
+        uniform float uVignette;
+        uniform float uGrain;
+        uniform float uLetterbox;
+
+        varying vec2 vUv;
+
+        float photoHash(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float getLinearViewZ(vec2 uv) {
+          float d = texture2D(tDepth, uv).x;
+          float zNdc = d * 2.0 - 1.0;
+          return (2.0 * uNear * uFar) / max(0.001, (uFar + uNear - zNdc * (uFar - uNear)));
+        }
+
+        float computeCoc(float viewZ, vec2 uv) {
+          if (uHasDepth > 0.5) {
+            float dist = abs(viewZ - uFocusDist);
+            float deadband = uFocalRange * 0.5;
+            float ramp = max(2.2, uFocusDist * 0.52 + uFocalRange * 0.65);
+            return smoothstep(0.0, 1.0, clamp((dist - deadband) / ramp, 0.0, 1.0));
+          }
+          float radial = length((uv - 0.5) * vec2(uAspect, 1.0));
+          return smoothstep(0.22, 0.68, radial);
+        }
+
+        vec3 sampleLinearScene(vec2 uv) {
+          vec3 c = texture2D(tScene, uv).rgb;
+          return uIsLinearHdr > 0.5 ? c : pow(max(c, vec3(0.0)), vec3(2.2));
+        }
+
+        void main() {
+          // 2.39:1 Anamorphic Cinematic Letterbox Bars
+          if (uLetterbox > 0.5) {
+            float barH = 0.115;
+            if (vUv.y < barH || vUv.y > 1.0 - barH) {
+              gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+              return;
+            }
+          }
+
+          float centerZ = uHasDepth > 0.5 ? getLinearViewZ(vUv) : uFocusDist;
+          float centerCoc = computeCoc(centerZ, vUv);
+          vec3 col = sampleLinearScene(vUv);
+
+          if (uDofEnabled > 0.5 && uMaxBlurPx > 0.25) {
+            float blurScale = uMaxBlurPx * mix(0.14, 1.0, centerCoc);
+            if (blurScale > 0.3) {
+              vec2 stepSize = uTexelSize * blurScale;
+              vec3 accum = col * 0.65;
+              float weightSum = 0.65;
+              const float GOLDEN_ANGLE = 2.39996323;
+              float spin = photoHash(vUv * 512.0 + fract(uTime * 0.13)) * 0.4;
+
+              for (int i = 0; i < 16; i++) {
+                float fi = float(i);
+                float r = sqrt((fi + 0.5) / 16.0);
+                float theta = fi * GOLDEN_ANGLE + spin;
+                vec2 tapUv = clamp(vUv + vec2(cos(theta), sin(theta)) * r * stepSize, vec2(0.002), vec2(0.998));
+
+                float tapZ = uHasDepth > 0.5 ? getLinearViewZ(tapUv) : uFocusDist;
+                float tapCoc = computeCoc(tapZ, tapUv);
+
+                // Suppress crisp foreground silhouette bleed when blurring distant sky/peaks
+                float w = 0.4 + 0.6 * tapCoc;
+                if (uHasDepth > 0.5 && tapZ < centerZ - 1.2 && tapCoc < centerCoc * 0.55) {
+                  w *= 0.22;
+                }
+
+                vec3 tapCol = sampleLinearScene(tapUv);
+                accum += tapCol * w;
+                weightSum += w;
+              }
+              col = mix(col, accum / max(0.001, weightSum), smoothstep(0.02, 0.24, centerCoc));
+            }
+          }
+
+          // Linear HDR Exposure + Color Grading Filters
+          col *= uExposure;
+          col.r *= (1.0 + uWarmth * 0.18);
+          col.b *= (1.0 - uWarmth * 0.18);
+
+          float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          float shadowMask = 1.0 - smoothstep(0.02, 0.35, lum);
+          float highMask = smoothstep(0.28, 0.95, lum);
+          col *= mix(vec3(1.0), uShadowsTint, shadowMask * 0.72);
+          col *= mix(vec3(1.0), uHighlightsTint, highMask * 0.72);
+
+          col = mix(col, col * uTintRgb, uTintStrength);
+
+          float gradedLum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          col = mix(vec3(gradedLum), col, uSaturation);
+          col = max(vec3(0.0), (col - 0.18) * uContrast + 0.18);
+
+          // Apply ACES Filmic Tone Mapping for GPU HDR render target (software GL already tone-mapped)
+          if (uIsLinearHdr > 0.5) {
+            #if defined( TONE_MAPPING )
+              col = toneMapping(col);
+            #endif
+          }
+
+          // Optical Lens Vignette & Film Grain
+          if (uVignette > 0.005) {
+            vec2 p = (vUv - 0.5) * vec2(uAspect * 0.85, 1.0);
+            float vig = smoothstep(0.32, 0.96, length(p));
+            col *= (1.0 - vig * uVignette * 0.68);
+          }
+
+          if (uGrain > 0.002) {
+            float n = (photoHash(vUv * 947.0 + vec2(fract(uTime * 7.1), fract(uTime * 3.7))) - 0.5);
+            col = max(vec3(0.0), col + n * uGrain * 0.14);
+          }
+
+          gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
+        }
+      `,
+      toneMapped: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const photoPostGeo = new THREE.PlaneGeometry(2, 2);
+    this.photoPostMesh = new THREE.Mesh(photoPostGeo, this.photoPostMat);
+    this.photoPostMesh.frustumCulled = false;
+    this.photoPostScene.add(this.photoPostMesh);
   }
 
   private ensureFrostFrameTexture(): THREE.FramebufferTexture {
@@ -3997,6 +4237,7 @@ export class WorldEngine {
     nextLandmarkId: string | null = null,
     fissures: GroundFissure[] = [],
     globalRankingPortal: GlobalRankingPortalState | null = null,
+    soulEchoArena: SoulEchoArenaState | null = null,
   ): void {
     this.elapsed += dt;
     this.activeEvolutionLevel = evolutionLevel;
@@ -4018,7 +4259,8 @@ export class WorldEngine {
     const isAshTraversal =
       (snake.traversalClimate ?? this.weather) === 'ashstorm';
 
-    const isFpvActive = cameraMode === 'fpv' && gameMode === 'playing';
+    const isFpvActive =
+      cameraMode === 'fpv' && gameMode === 'playing' && !this.photoModeState?.active;
     const showSerpentHead = !isFpvActive && stage.humanFaceBlend < 0.85 && stage.serpentScale > 0.05;
     this.snakeHeadGroup.visible = showSerpentHead;
     if (showSerpentHead) {
@@ -4174,9 +4416,11 @@ export class WorldEngine {
       _basisMat.makeBasis(_right, _up, _fwd);
       rig.group.quaternion.setFromRotationMatrix(_basisMat);
 
-      // Advance running gait phase proportional to speed (slightly heavier cadence against blizzard/ashstorm drag)
+      // Advance running gait phase proportional to speed (held still when Photo Mode freezes time)
       const gaitDrag = 1 - traversalStrain * 0.14;
-      this.gaitPhase += dt * (4.2 + snake.speedRatio * 4.8) * gaitDrag;
+      if (!this.photoModeState?.active) {
+        this.gaitPhase += dt * (4.2 + snake.speedRatio * 4.8) * gaitDrag;
+      }
       const stride = Math.sin(this.gaitPhase);
 
       // Scale whole human rig cleanly (1.05 height at Ascended Human so mountains still feel monumental!)
@@ -4519,6 +4763,28 @@ export class WorldEngine {
         }
       }
 
+      if (rig.miniBossGroup) {
+        rig.miniBossGroup.visible = Boolean(beast.isMiniBoss);
+        if (beast.isMiniBoss) {
+          rig.miniBossGroup.rotation.y = t * 1.45;
+          rig.miniBossGroup.position.y =
+            (beast.kind === 'eagle' ? 2.55 : beast.kind === 'boar' ? 1.82 : 1.72) +
+            Math.sin(t * 3.1 + beast.id) * 0.08;
+        }
+      }
+      if (rig.miniBossAuraRing && rig.miniBossAuraMat) {
+        rig.miniBossAuraRing.visible = Boolean(beast.isMiniBoss);
+        if (beast.isMiniBoss) {
+          rig.miniBossAuraMat.color.setHex(beast.auraColorHex ?? 0x38bdf8);
+          rig.miniBossAuraMat.opacity =
+            beast.state === 'windup' ? 0.92 : 0.56 + Math.sin(t * 4.2 + beast.id) * 0.16;
+          const auraPulse = 1 + Math.sin(t * 3.4 + beast.id) * 0.08;
+          rig.miniBossAuraRing.scale.setScalar(auraPulse);
+          rig.miniBossAuraRing.rotation.z = t * 0.9;
+        }
+      }
+      rig.hpFillMat.color.setHex(beast.isMiniBoss ? 0xf2c14e : rig.defaultHpFillColor);
+
       // Hit-flash white emissive, posture-break gold stagger, or clear crimson/violet attack windup telegraph
       if (beast.hitFlash > 0) {
         rig.primaryMat.emissive.setHex(0xffffff);
@@ -4535,18 +4801,27 @@ export class WorldEngine {
             ? 0x3ef5b8
             : beast.kind === 'guardian'
               ? 0xc084fc
-              : 0xff3b2f,
+              : beast.isMiniBoss
+                ? 0x38bdf8
+                : 0xff3b2f,
         );
         rig.primaryMat.emissiveIntensity = 0.85 + Math.sin(t * 28) * 0.42;
+      } else if (beast.isMiniBoss) {
+        rig.primaryMat.emissive.setHex(beast.auraColorHex ?? 0x38bdf8);
+        rig.primaryMat.emissiveIntensity = 0.14 + Math.sin(t * 2.6 + beast.id) * 0.05;
       } else {
         rig.primaryMat.emissive.setHex(0x000000);
         rig.primaryMat.emissiveIntensity = 0;
       }
       rig.glowMat.emissiveIntensity =
-        beast.state === 'windup' || beast.state === 'emerging' || beast.state === 'stagger' ? 3.0 : 1.6;
+        beast.state === 'windup' || beast.state === 'emerging' || beast.state === 'stagger'
+          ? 3.0
+          : beast.isMiniBoss
+            ? 2.2
+            : 1.6;
 
-      // Overhead billboarded HP bar when damaged or actively aggroed
-      const showHp = beast.hp < beast.maxHp || beast.state !== 'patrol';
+      // Overhead billboarded HP bar when damaged or actively aggroed (or nearby mini-boss)
+      const showHp = beast.hp < beast.maxHp || beast.state !== 'patrol' || Boolean(beast.isMiniBoss);
       rig.hpBarGroup.visible = showHp;
       if (showHp) {
         rig.hpBarGroup.lookAt(this.camera.position);
@@ -4811,6 +5086,9 @@ export class WorldEngine {
     // 6b. Animate Periodic Sovereign "Global Ranking" Portal (emergence, rotation, golden PointLight, stele timer)
     this.updateGlobalRankingPortalVisual(globalRankingPortal, dt, t, snake.head.x, snake.head.z);
 
+    // 6c. Animate Spectral Soul Echo Arena Coliseum & Ghost Serpent
+    this.updateSoulEchoArenaVisual(soulEchoArena, dt, t);
+
     // 7. Animate Alpine Lakes & Floating Snow / Fireflies (wrapping smoothly around the player)
     for (const wm of this.waterMeshes) {
       wm.position.y = WATER_LEVEL + Math.sin(t * 1.3) * 0.06;
@@ -4882,15 +5160,32 @@ export class WorldEngine {
     this.updateSoulSkillEffect(dt);
     this.updateEvolutionExplosion(dt);
 
-    // 9. Smooth Terrain-Aware GTA / Ant Camera + Cascaded Shadow Map Update
+    // 9. Photo Mode Free-Roaming Camera OR Smooth Terrain-Aware GTA / Ant Camera + CSM Update
+    const photo = this.photoModeState?.active ? this.photoModeState : null;
     if (!this.xrActive) {
-      this.updateCamera(dt, snake, gameMode, cameraMode);
+      if (photo) {
+        this.applyPhotoModeCameraPose(photo);
+      } else {
+        this.updateCamera(dt, snake, gameMode, cameraMode);
+      }
     }
 
     // 10. Procedural Mountain Weather (mist/fog billows, slanted light rain, splashes, atmospheric damping)
-    const weatherFocusX = gameMode === 'playing' || gameMode === 'paused' ? snake.head.x : this.currentLookAt.x;
-    const weatherFocusY = gameMode === 'playing' || gameMode === 'paused' ? snake.head.y : this.currentLookAt.y;
-    const weatherFocusZ = gameMode === 'playing' || gameMode === 'paused' ? snake.head.z : this.currentLookAt.z;
+    const weatherFocusX = photo
+      ? photo.pos.x
+      : gameMode === 'playing' || gameMode === 'paused'
+        ? snake.head.x
+        : this.currentLookAt.x;
+    const weatherFocusY = photo
+      ? photo.pos.y
+      : gameMode === 'playing' || gameMode === 'paused'
+        ? snake.head.y
+        : this.currentLookAt.y;
+    const weatherFocusZ = photo
+      ? photo.pos.z
+      : gameMode === 'playing' || gameMode === 'paused'
+        ? snake.head.z
+        : this.currentLookAt.z;
     this.updateWeather(dt, weatherFocusX, weatherFocusY, weatherFocusZ);
 
     if (this.csm) {
@@ -4900,6 +5195,191 @@ export class WorldEngine {
         this.csm.updateFrustums();
       }
       this.csm.update();
+    }
+  }
+
+  private ensurePhotoRenderTarget(): THREE.WebGLRenderTarget {
+    this.renderer.getDrawingBufferSize(this.frostSizeScratch);
+    const w = Math.max(1, Math.floor(this.frostSizeScratch.x));
+    const h = Math.max(1, Math.floor(this.frostSizeScratch.y));
+    if (!this.photoRenderTarget || this.photoTargetSize.x !== w || this.photoTargetSize.y !== h) {
+      this.photoRenderTarget?.dispose();
+      const supportsHalfFloat =
+        this.renderer.capabilities.isWebGL2 &&
+        (this.renderer.extensions.has('EXT_color_buffer_half_float') ||
+          this.renderer.extensions.has('EXT_color_buffer_float'));
+      const rt = new THREE.WebGLRenderTarget(w, h, {
+        type: supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: true,
+      });
+      const depthTex = new THREE.DepthTexture(w, h);
+      depthTex.type = THREE.UnsignedIntType;
+      rt.depthTexture = depthTex;
+      this.photoRenderTarget = rt;
+      this.photoTargetSize.set(w, h);
+      if (this.photoPostMat) {
+        (this.photoPostMat.uniforms.uTexelSize.value as THREE.Vector2).set(1 / w, 1 / h);
+      }
+    }
+    return this.photoRenderTarget;
+  }
+
+  private applyPhotoModeCameraPose(photo: PhotoModeState): void {
+    this.cameraShake.revertFromCamera(this.camera);
+    this.camera.position.set(photo.pos.x, photo.pos.y, photo.pos.z);
+    this.camera.rotation.set(photo.pitch, photo.yaw, photo.roll, 'YXZ');
+    if (Math.abs(this.camera.fov - photo.fov) > 0.05) {
+      this.camera.fov = photo.fov;
+      this.camera.updateProjectionMatrix();
+    }
+    const cosPitch = Math.cos(photo.pitch);
+    const fx = -Math.sin(photo.yaw) * cosPitch;
+    const fy = Math.sin(photo.pitch);
+    const fz = -Math.cos(photo.yaw) * cosPitch;
+    this.currentLookAt.set(
+      photo.pos.x + fx * 18,
+      photo.pos.y + fy * 18,
+      photo.pos.z + fz * 18,
+    );
+    this.camera.updateMatrixWorld();
+  }
+
+  public setPhotoModeState(state: PhotoModeState | null): void {
+    this.photoModeState = state && state.active ? state : null;
+    if (!this.photoPostMat) return;
+    if (!this.photoModeState) {
+      this.photoPostMat.uniforms.uDofEnabled.value = 0;
+      this.photoPostMat.uniforms.uMaxBlurPx.value = 0;
+      return;
+    }
+
+    const dof = computeDofShaderParams(this.photoModeState);
+    const filt = computeFilterShaderParams(this.photoModeState);
+    const u = this.photoPostMat.uniforms;
+    u.uNear.value = this.camera.near;
+    u.uFar.value = this.camera.far;
+    u.uDofEnabled.value = dof.enabled ? 1.0 : 0.0;
+    u.uFocusDist.value = dof.focusDistance;
+    u.uFocalRange.value = dof.focalRange;
+    u.uMaxBlurPx.value = dof.maxBlurPx;
+    (u.uTintRgb.value as THREE.Vector3).set(filt.tintRgb[0], filt.tintRgb[1], filt.tintRgb[2]);
+    u.uTintStrength.value = filt.tintStrength;
+    u.uContrast.value = filt.contrast;
+    u.uSaturation.value = filt.saturation;
+    u.uWarmth.value = filt.warmth;
+    (u.uShadowsTint.value as THREE.Vector3).set(
+      filt.shadowsTintRgb[0],
+      filt.shadowsTintRgb[1],
+      filt.shadowsTintRgb[2],
+    );
+    (u.uHighlightsTint.value as THREE.Vector3).set(
+      filt.highlightsTintRgb[0],
+      filt.highlightsTintRgb[1],
+      filt.highlightsTintRgb[2],
+    );
+    u.uExposure.value = filt.exposure;
+    u.uVignette.value = filt.vignette;
+    u.uGrain.value = filt.grain;
+    u.uLetterbox.value = filt.letterbox;
+  }
+
+  public getCurrentCameraPose(): {
+    pos: { x: number; y: number; z: number };
+    lookAt: { x: number; y: number; z: number };
+    fov: number;
+  } {
+    return {
+      pos: {
+        x: this.camera.position.x,
+        y: this.camera.position.y,
+        z: this.camera.position.z,
+      },
+      lookAt: {
+        x: this.currentLookAt.x,
+        y: this.currentLookAt.y,
+        z: this.currentLookAt.z,
+      },
+      fov: this.camera.fov,
+    };
+  }
+
+  /**
+   * Raycasts against terrain, cultivator, shrines, beasts, and props to return exact
+   * focus distance in meters when the user clicks in Photo Mode.
+   */
+  public pickPhotoFocusDistance(clientX: number, clientY: number): number | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.pointerNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hits = this.raycaster.intersectObjects(
+      [
+        this.snakeGroup,
+        this.beastsGroup,
+        this.landmarksGroup,
+        this.propsGroup,
+        this.collectiblesGroup,
+        this.bouldersGroup,
+        this.envGroup,
+      ],
+      true,
+    );
+    if (hits.length === 0) return null;
+    return Number(Math.max(1.5, Math.min(140, hits[0].distance)).toFixed(2));
+  }
+
+  /**
+   * Synchronously renders the current Photo Mode frame (including DOF + Filters) and
+   * captures a crisp PNG data URL with an optional cultivation telemetry stamp.
+   */
+  public capturePhotoDataUrl(
+    stamp?: { titleLine: string; detailLine: string } | null,
+    letterbox = false,
+  ): string | null {
+    try {
+      this.renderFrame();
+      const srcCanvas = this.renderer.domElement;
+      if (!srcCanvas || srcCanvas.width === 0 || srcCanvas.height === 0) return null;
+      const maxW = 1920;
+      const scale = srcCanvas.width > maxW ? maxW / srcCanvas.width : 1;
+      const outW = Math.max(320, Math.round(srcCanvas.width * scale));
+      const outH = Math.max(240, Math.round(srcCanvas.height * scale));
+      const snap = document.createElement('canvas');
+      snap.width = outW;
+      snap.height = outH;
+      const ctx = snap.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(srcCanvas, 0, 0, outW, outH);
+
+      if (stamp) {
+        const bottomInset = letterbox ? Math.round(outH * 0.115) : 0;
+        const textBottom = outH - bottomInset - Math.round(outH * 0.032);
+        const leftPad = Math.round(outW * 0.028);
+        const scrimGrad = ctx.createLinearGradient(0, textBottom - 64, 0, outH - bottomInset);
+        scrimGrad.addColorStop(0, 'rgba(6, 10, 16, 0)');
+        scrimGrad.addColorStop(1, 'rgba(6, 10, 16, 0.56)');
+        ctx.fillStyle = scrimGrad;
+        ctx.fillRect(0, textBottom - 64, outW, 64 + Math.round(outH * 0.032));
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = 'rgba(242, 193, 78, 0.94)';
+        ctx.font = `700 ${Math.max(12, Math.round(outW * 0.012))}px 'Cinzel', Georgia, serif`;
+        ctx.fillText(stamp.titleLine, leftPad, textBottom - Math.round(outW * 0.015));
+
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
+        ctx.font = `600 ${Math.max(10, Math.round(outW * 0.0092))}px 'Plus Jakarta Sans', sans-serif`;
+        ctx.fillText(stamp.detailLine, leftPad, textBottom);
+      }
+
+      return snap.toDataURL('image/png');
+    } catch {
+      return null;
     }
   }
 
@@ -5177,6 +5657,47 @@ export class WorldEngine {
       this.renderer.render(this.scene, this.camera);
       return;
     }
+
+    const photo = this.photoModeState?.active ? this.photoModeState : null;
+    if (photo && this.photoPostMat) {
+      this.photoPostMat.uniforms.uTime.value = this.elapsed;
+      if (!this.isSoftwareGl) {
+        const rt = this.ensurePhotoRenderTarget();
+        const prevTarget = this.renderer.getRenderTarget();
+        this.renderer.setRenderTarget(rt);
+        this.renderer.autoClear = false;
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.camera);
+        this.renderer.clearDepth();
+        this.renderer.render(this.overlayScene, this.overlayCamera);
+        this.renderer.setRenderTarget(prevTarget);
+
+        this.renderer.clear();
+        this.photoPostMat.uniforms.tScene.value = rt.texture;
+        this.photoPostMat.uniforms.tDepth.value = rt.depthTexture;
+        this.photoPostMat.uniforms.uHasDepth.value = 1.0;
+        this.photoPostMat.uniforms.uIsLinearHdr.value = 1.0;
+        this.renderer.render(this.photoPostScene, this.overlayCamera);
+        return;
+      }
+
+      // Software WebGL fallback: copy framebuffer and apply radial tilt-shift DOF + full color grading
+      this.renderer.autoClear = false;
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.clearDepth();
+      this.renderer.render(this.overlayScene, this.overlayCamera);
+
+      const sceneTex = this.ensureFrostFrameTexture();
+      this.renderer.copyFramebufferToTexture(sceneTex);
+      this.photoPostMat.uniforms.tScene.value = sceneTex;
+      this.photoPostMat.uniforms.tDepth.value = null;
+      this.photoPostMat.uniforms.uHasDepth.value = 0.0;
+      this.photoPostMat.uniforms.uIsLinearHdr.value = 0.0;
+      this.renderer.render(this.photoPostScene, this.overlayCamera);
+      return;
+    }
+
     this.renderer.autoClear = false;
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
@@ -5353,6 +5874,9 @@ export class WorldEngine {
     if (this.portalRippleOverlayMat) {
       this.portalRippleOverlayMat.uniforms.uAspect.value = w / h;
     }
+    if (this.photoPostMat) {
+      this.photoPostMat.uniforms.uAspect.value = w / h;
+    }
     this.csm?.updateFrustums();
   };
 
@@ -5496,6 +6020,9 @@ export class WorldEngine {
     this.frostOverlayMat?.dispose();
     this.portalRippleOverlayMesh?.geometry.dispose();
     this.portalRippleOverlayMat?.dispose();
+    this.photoPostMesh?.geometry.dispose();
+    this.photoPostMat?.dispose();
+    this.photoRenderTarget?.dispose();
     this.frostFrameTexture?.dispose();
     this.soulVortexPoints?.geometry.dispose();
     this.soulVortexMat?.dispose();
@@ -5847,5 +6374,393 @@ export class WorldEngine {
         rig.searchRingMesh.visible = false;
       }
     }
+  }
+
+  private ensureSoulEchoArenaVisual(): void {
+    if (this.soulEchoArenaRig) return;
+
+    const root = new THREE.Group();
+    root.visible = false;
+
+    const arenaGroup = new THREE.Group();
+    root.add(arenaGroup);
+
+    const floorGeo = new THREE.CircleGeometry(SOUL_ECHO_ARENA_RADIUS, 64);
+    floorGeo.rotateX(-Math.PI / 2);
+    const floorMat = new THREE.MeshBasicMaterial({
+      color: 0x0d2b3e,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const floorDisc = new THREE.Mesh(floorGeo, floorMat);
+    arenaGroup.add(floorDisc);
+
+    const outerRingGeo = new THREE.RingGeometry(
+      SOUL_ECHO_ARENA_RADIUS - 0.65,
+      SOUL_ECHO_ARENA_RADIUS + 0.15,
+      64,
+    );
+    outerRingGeo.rotateX(-Math.PI / 2);
+    const outerRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38f2a8,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
+    outerRing.position.y = 0.08;
+    arenaGroup.add(outerRing);
+
+    const innerSigilGeo = new THREE.RingGeometry(
+      SOUL_ECHO_ARENA_RADIUS * 0.52,
+      SOUL_ECHO_ARENA_RADIUS * 0.56,
+      48,
+    );
+    innerSigilGeo.rotateX(-Math.PI / 2);
+    const innerSigilMat = new THREE.MeshBasicMaterial({
+      color: 0xc084fc,
+      transparent: true,
+      opacity: 0.48,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const innerSigilRing = new THREE.Mesh(innerSigilGeo, innerSigilMat);
+    innerSigilRing.position.y = 0.06;
+    arenaGroup.add(innerSigilRing);
+
+    const barrierGeo = new THREE.CylinderGeometry(
+      SOUL_ECHO_ARENA_RADIUS,
+      SOUL_ECHO_ARENA_RADIUS,
+      3.8,
+      64,
+      1,
+      true,
+    );
+    const barrierWallMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.12,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const barrierWall = new THREE.Mesh(barrierGeo, barrierWallMat);
+    barrierWall.position.y = 1.9;
+    arenaGroup.add(barrierWall);
+
+    // 8 Spectral Perimeter Monolith Pylons
+    const pylonBaseGeo = new THREE.BoxGeometry(0.95, 4.8, 0.95);
+    const pylonBaseMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.65,
+      metalness: 0.35,
+    });
+    const crystalGeo = new THREE.OctahedronGeometry(0.72, 0);
+    const beamGeo = new THREE.CylinderGeometry(0.24, 0.68, 17, 10, 1, true);
+    const pylons: Array<{
+      group: THREE.Group;
+      angle: number;
+      crystal: THREE.Mesh;
+      crystalMat: THREE.MeshStandardMaterial;
+      beam: THREE.Mesh;
+      beamMat: THREE.MeshBasicMaterial;
+    }> = [];
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      const pGroup = new THREE.Group();
+      const baseMesh = new THREE.Mesh(pylonBaseGeo, pylonBaseMat);
+      baseMesh.position.y = 2.4;
+      pGroup.add(baseMesh);
+
+      const crystalMat = new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 1.6,
+        roughness: 0.2,
+        metalness: 0.4,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const crystal = new THREE.Mesh(crystalGeo, crystalMat);
+      crystal.position.y = 5.65;
+      pGroup.add(crystal);
+
+      const beamMat = new THREE.MeshBasicMaterial({
+        color: 0x38f2a8,
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.y = 13.8;
+      pGroup.add(beam);
+
+      pGroup.position.set(
+        Math.sin(angle) * SOUL_ECHO_ARENA_RADIUS,
+        0,
+        Math.cos(angle) * SOUL_ECHO_ARENA_RADIUS,
+      );
+      arenaGroup.add(pGroup);
+      pylons.push({ group: pGroup, angle, crystal, crystalMat, beam, beamMat });
+    }
+
+    // Translucent Spectral Ghost Serpent Opponent Rig
+    const ghostHeadGroup = new THREE.Group();
+    const ghostHeadMat = new THREE.MeshStandardMaterial({
+      color: 0x38f2a8,
+      emissive: 0x22d3ee,
+      emissiveIntensity: 1.1,
+      roughness: 0.22,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const craniumGeo = new THREE.OctahedronGeometry(0.95, 1);
+    const cranium = new THREE.Mesh(craniumGeo, ghostHeadMat);
+    cranium.scale.set(0.96, 0.74, 1.48);
+    ghostHeadGroup.add(cranium);
+
+    const snoutGeo = new THREE.ConeGeometry(0.66, 1.15, 6);
+    snoutGeo.rotateX(Math.PI / 2);
+    const snout = new THREE.Mesh(snoutGeo, ghostHeadMat);
+    snout.position.set(0, -0.05, 1.18);
+    ghostHeadGroup.add(snout);
+
+    const ghostHornMat = new THREE.MeshStandardMaterial({
+      color: 0xc084fc,
+      emissive: 0xa855f7,
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
+      metalness: 0.5,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const hornGeo = new THREE.ConeGeometry(0.18, 1.35, 6);
+    const hornL = new THREE.Mesh(hornGeo, ghostHornMat);
+    hornL.position.set(-0.46, 0.64, -0.25);
+    hornL.rotation.set(-0.62, 0, 0.34);
+    const hornR = new THREE.Mesh(hornGeo, ghostHornMat);
+    hornR.position.set(0.46, 0.64, -0.25);
+    hornR.rotation.set(-0.62, 0, -0.34);
+    ghostHeadGroup.add(hornL, hornR);
+
+    const ghostEyeMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    const eyeGeo = new THREE.BoxGeometry(0.24, 0.09, 0.16);
+    const eyeL = new THREE.Mesh(eyeGeo, ghostEyeMat);
+    eyeL.position.set(-0.4, 0.16, 0.85);
+    eyeL.rotation.y = -0.25;
+    const eyeR = new THREE.Mesh(eyeGeo, ghostEyeMat);
+    eyeR.position.set(0.4, 0.16, 0.85);
+    eyeR.rotation.y = 0.25;
+    ghostHeadGroup.add(eyeL, eyeR);
+
+    const crownGeo = new THREE.TorusGeometry(1.18, 0.07, 8, 28);
+    const ghostCrownMat = new THREE.MeshBasicMaterial({
+      color: 0x38f2a8,
+      transparent: true,
+      opacity: 0.68,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ghostCrownRing = new THREE.Mesh(crownGeo, ghostCrownMat);
+    ghostCrownRing.rotation.x = Math.PI / 2;
+    ghostCrownRing.position.y = 1.05;
+    ghostHeadGroup.add(ghostCrownRing);
+
+    const ghostLight = new THREE.PointLight(0x38f2a8, 10, 26);
+    ghostLight.position.set(0, 1.5, 0);
+    ghostHeadGroup.add(ghostLight);
+
+    root.add(ghostHeadGroup);
+
+    const segGeo = new THREE.SphereGeometry(0.68, 12, 10);
+    const trailMeshes: THREE.Mesh[] = [];
+    const trailMats: THREE.MeshStandardMaterial[] = [];
+    for (let i = 0; i < SOUL_ECHO_TRAIL_SEGMENTS; i++) {
+      const frac = i / Math.max(1, SOUL_ECHO_TRAIL_SEGMENTS - 1);
+      const segMat = new THREE.MeshStandardMaterial({
+        color: 0x38f2a8,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 0.9,
+        roughness: 0.26,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.68 - frac * 0.48,
+      });
+      const segMesh = new THREE.Mesh(segGeo, segMat);
+      root.add(segMesh);
+      trailMeshes.push(segMesh);
+      trailMats.push(segMat);
+    }
+
+    this.worldRoot.add(root);
+    this.soulEchoArenaRig = {
+      root,
+      arenaGroup,
+      floorDisc,
+      floorMat,
+      outerRing,
+      outerRingMat,
+      innerSigilRing,
+      innerSigilMat,
+      barrierWall,
+      barrierWallMat,
+      pylons,
+      ghostHeadGroup,
+      ghostHeadMat,
+      ghostHornMat,
+      ghostEyeMat,
+      ghostCrownRing,
+      ghostCrownMat,
+      ghostLight,
+      trailMeshes,
+      trailMats,
+      cachedCenterX: Number.NaN,
+      cachedCenterZ: Number.NaN,
+      cachedBiome: null,
+    };
+  }
+
+  private updateSoulEchoArenaVisual(
+    arena: SoulEchoArenaState | null,
+    dt: number,
+    t: number,
+  ): void {
+    const active = Boolean(arena?.active);
+    if (active && !this.soulEchoArenaRig) {
+      this.ensureSoulEchoArenaVisual();
+    }
+    const rig = this.soulEchoArenaRig;
+    if (!rig) return;
+
+    if (!active || !arena) {
+      rig.root.visible = false;
+      rig.ghostLight.intensity = 0;
+      return;
+    }
+
+    rig.root.visible = true;
+    const centerY = terrainHeightAt(arena.centerX, arena.centerZ, this.biome);
+    rig.arenaGroup.position.set(arena.centerX, centerY, arena.centerZ);
+
+    // Recompute perimeter pylon heights only when arena spot or biome changes
+    if (
+      rig.cachedCenterX !== arena.centerX ||
+      rig.cachedCenterZ !== arena.centerZ ||
+      rig.cachedBiome !== this.biome
+    ) {
+      rig.cachedCenterX = arena.centerX;
+      rig.cachedCenterZ = arena.centerZ;
+      rig.cachedBiome = this.biome;
+      for (let i = 0; i < rig.pylons.length; i++) {
+        const py = rig.pylons[i];
+        const px = arena.centerX + Math.sin(py.angle) * arena.arenaRadius;
+        const pz = arena.centerZ + Math.cos(py.angle) * arena.arenaRadius;
+        const pyY = terrainHeightAt(px, pz, this.biome) - centerY;
+        py.group.position.set(
+          Math.sin(py.angle) * arena.arenaRadius,
+          pyY - 0.3,
+          Math.cos(py.angle) * arena.arenaRadius,
+        );
+        py.group.rotation.y = py.angle + Math.PI;
+      }
+    }
+
+    const opp = arena.opponent;
+    const accentHex = opp.accentHex;
+    const isWindup = opp.aiMode === 'windup';
+    const isStagger = opp.aiMode === 'stagger';
+    const isFlash = opp.hitFlash > 0.02;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 4.2);
+
+    rig.outerRingMat.color.setHex(accentHex);
+    rig.outerRingMat.opacity = 0.65 + pulse * 0.25;
+    rig.innerSigilRing.rotation.z = t * 0.42;
+    rig.innerSigilMat.opacity = 0.36 + pulse * 0.2;
+    rig.barrierWallMat.color.setHex(accentHex);
+    rig.barrierWallMat.opacity = 0.09 + pulse * 0.06;
+
+    for (let i = 0; i < rig.pylons.length; i++) {
+      const py = rig.pylons[i];
+      py.crystal.rotation.y = t * 1.9 + i * 0.7;
+      py.crystal.position.y = 5.65 + Math.sin(t * 2.8 + i) * 0.22;
+      py.crystalMat.color.setHex(accentHex);
+      py.crystalMat.emissive.setHex(accentHex);
+      py.crystalMat.emissiveIntensity = 1.3 + pulse * 0.7;
+      py.beamMat.color.setHex(accentHex);
+      py.beamMat.opacity = 0.12 + pulse * 0.08;
+    }
+
+    const vanishFade =
+      arena.phase === 'victory'
+        ? Math.max(0.05, Math.min(1, arena.phaseTimer / 2.6))
+        : 1;
+
+    // Ghost Serpent Head Transform & Telegraph Color
+    const hoverY = 0.85 + Math.sin(opp.animPhase * 1.4) * 0.22;
+    rig.ghostHeadGroup.position.set(opp.x, opp.y + hoverY, opp.z);
+    rig.ghostHeadGroup.rotation.set(
+      isWindup ? -0.18 : 0,
+      opp.heading,
+      Math.sin(opp.animPhase * 1.1) * 0.14,
+    );
+    const headScale = opp.scale * (isWindup ? 1.14 + Math.sin(t * 28) * 0.06 : 1);
+    rig.ghostHeadGroup.scale.setScalar(headScale);
+
+    const bodyEmissiveHex = isFlash
+      ? 0xffffff
+      : isWindup
+        ? 0xf43f5e
+        : isStagger
+          ? 0xfbbf24
+          : accentHex;
+    rig.ghostHeadMat.color.setHex(isFlash ? 0xffffff : accentHex);
+    rig.ghostHeadMat.emissive.setHex(bodyEmissiveHex);
+    rig.ghostHeadMat.emissiveIntensity = isFlash
+      ? 2.6
+      : isWindup
+        ? 2.2 + Math.sin(t * 26) * 0.5
+        : 1.05 + pulse * 0.3;
+    rig.ghostHeadMat.opacity = (isStagger ? 0.52 : 0.8) * vanishFade;
+    rig.ghostHornMat.opacity = 0.9 * vanishFade;
+    rig.ghostEyeMat.color.setHex(isWindup ? 0xff4d6d : 0xfef08a);
+
+    rig.ghostCrownRing.rotation.z = t * (isWindup ? 5.8 : 2.1);
+    rig.ghostCrownMat.color.setHex(isWindup ? 0xf43f5e : accentHex);
+    rig.ghostCrownMat.opacity = (0.55 + pulse * 0.3) * vanishFade;
+
+    rig.ghostLight.color.setHex(bodyEmissiveHex);
+    rig.ghostLight.intensity = (isWindup ? 16 : 9.5) * vanishFade;
+
+    // Ghost Serpent Spectral Tail Trail
+    for (let i = 0; i < rig.trailMeshes.length; i++) {
+      const segMesh = rig.trailMeshes[i];
+      const segMat = rig.trailMats[i];
+      const node = opp.trail[i];
+      if (!node) {
+        segMesh.visible = false;
+        continue;
+      }
+      segMesh.visible = true;
+      const frac = i / Math.max(1, rig.trailMeshes.length - 1);
+      const waveOffset = Math.sin(opp.animPhase * 1.4 - i * 0.55) * 0.14;
+      segMesh.position.set(node.x, node.y + 0.72 + waveOffset, node.z);
+      const segScale = opp.scale * (1.02 - frac * 0.62);
+      segMesh.scale.set(segScale, segScale * 0.88, segScale * 1.18);
+      segMesh.rotation.y = node.heading;
+
+      segMat.color.setHex(isFlash ? 0xffffff : accentHex);
+      segMat.emissive.setHex(bodyEmissiveHex);
+      segMat.emissiveIntensity = isFlash ? 2.1 : isWindup ? 1.55 : 0.85;
+      segMat.opacity = Math.max(0.08, (0.68 - frac * 0.48) * vanishFade);
+    }
+    void dt;
   }
 }

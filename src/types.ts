@@ -150,6 +150,10 @@ export interface WildBeast {
   xpReward: number;
   baseXpReward: number;
   isBoss: boolean;
+  isMiniBoss?: boolean;
+  miniBossArchetypeId?: string;
+  miniBossTitle?: string;
+  auraColorHex?: number;
 }
 
 export interface GroundFissure {
@@ -300,7 +304,14 @@ export interface MinimapSnapshot {
   trail: Array<{ x: number; z: number }>;
   orbs: Array<{ x: number; z: number; golden: boolean }>;
   boulders: Array<{ x: number; z: number }>;
-  beasts: Array<{ x: number; z: number; kind: BeastKind; faction: EnemyFaction; aggro: boolean }>;
+  beasts: Array<{
+    x: number;
+    z: number;
+    kind: BeastKind;
+    faction: EnemyFaction;
+    aggro: boolean;
+    isMiniBoss?: boolean;
+  }>;
   fissures: Array<{ x: number; z: number; isBoss: boolean }>;
   projectiles: Array<{ x: number; z: number; fromPlayer: boolean }>;
   portals: Array<{
@@ -324,6 +335,17 @@ export interface MinimapSnapshot {
   soulStrongholds?: MinimapStrongholdMarker[];
   persistentMarker?: MinimapPersistentMarker | null;
   globalRankingPortal: { x: number; z: number; timeRemainingSec: number; wave: number } | null;
+  soulEchoArena?: {
+    active: boolean;
+    centerX: number;
+    centerZ: number;
+    arenaRadius: number;
+    echoX: number;
+    echoZ: number;
+    echoHeading: number;
+    echoAccentHex: string;
+    phase: 'intro' | 'fighting' | 'victory' | 'defeat';
+  } | null;
   visitedLandmarkIds: string[];
   nextLandmarkId: string | null;
 }
@@ -408,6 +430,8 @@ export interface HudSnapshot {
   nearbyHostileHp: number;
   nearbyHostileMaxHp: number;
   nearbyHostileBoss: boolean;
+  nearbyHostileMiniBoss?: boolean;
+  nearbyHostileTitle?: string | null;
   nearbyHostileIsHighTier: boolean;
   nearbyHostileHpMult: number;
   nearbyHostileFaction: EnemyFaction | null;
@@ -426,6 +450,46 @@ export interface HudSnapshot {
   rareMaterialCount: number;
   nearestPeakPortal: NearestPeakPortalHud | null;
   persistentMarker?: MinimapPersistentMarker | null;
+  soulEchoArena?: {
+    active: boolean;
+    phase: 'intro' | 'fighting' | 'victory' | 'defeat';
+    echoTitle: string;
+    echoOrigin: string;
+    echoLevel: number;
+    echoStyle: string;
+    elapsedSec: number;
+    hp: number;
+    maxHp: number;
+    accentHex: string;
+    lastDropSummary: string | null;
+  } | null;
+  soulEchoRosterCount?: number;
+  soulEchoVictoriesTotal?: number;
+  photoMode?: {
+    active: boolean;
+    uiHidden: boolean;
+    presetId: string;
+    fov: number;
+    rollDeg: number;
+    moveSpeed: number;
+    dofEnabled: boolean;
+    focusDistance: number;
+    aperture: number;
+    focalRange: number;
+    fStopLabel: string;
+    filterId: string;
+    filterIntensity: number;
+    exposure: number;
+    vignette: number;
+    grain: number;
+    letterbox: boolean;
+    ruleOfThirdsGrid: boolean;
+    stampTelemetry: boolean;
+    altitudeMeters: number;
+    stageTitle: string;
+    realmName: string;
+    zoneName: string;
+  } | null;
 }
 
 export const WORLD_PLAY_RADIUS = 360;

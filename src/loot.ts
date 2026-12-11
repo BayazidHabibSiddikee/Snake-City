@@ -25,6 +25,7 @@ export interface RareMaterialDef {
   name: string;
   rarity: LootRarity;
   minFloor: 1 | 2 | 3 | 4 | 5;
+  source?: 'portal' | 'miniboss' | 'nether_arena' | 'both';
   accentHex: string;
   origin: string;
   description: string;
@@ -176,6 +177,66 @@ export const RARE_MATERIALS_CATALOG: readonly RareMaterialDef[] = [
     origin: 'Floor 5 29-Card Sanctums',
     description: 'Sovereign ascension essence prized by Dou Sheng elders to multiply cultivation speed.',
   },
+  {
+    id: 'frostveil_essence_relic',
+    name: 'Frostveil Essence Relic',
+    rarity: 'rare',
+    minFloor: 2,
+    source: 'miniboss',
+    accentHex: '#38bdf8',
+    origin: 'Alpine Highland Mini-Bosses',
+    description: 'Condensed glacial lotus sigil carried by alpine sovereigns to accelerate Dou Qi circulation.',
+  },
+  {
+    id: 'highland_thunder_seal',
+    name: 'Highland Thunder-Jade Seal',
+    rarity: 'epic',
+    minFloor: 3,
+    source: 'miniboss',
+    accentHex: '#a78bfa',
+    origin: 'Glacial Ridge Juggernauts',
+    description: 'Storm-tempered jade talisman forged atop alpine ridges, radiating potent meridian resonance.',
+  },
+  {
+    id: 'alpine_sovereign_core',
+    name: 'Alpine Sovereign Core',
+    rarity: 'mythic',
+    minFloor: 5,
+    source: 'miniboss',
+    accentHex: '#ffe066',
+    origin: 'Apex Highland Mini-Bosses',
+    description: 'Radiant summit relic pulsing with ancient highland spirit power for supreme cultivation.',
+  },
+  {
+    id: 'netherveil_soul_prism',
+    name: 'Netherveil Soul Prism',
+    rarity: 'rare',
+    minFloor: 2,
+    source: 'nether_arena',
+    accentHex: '#22d3ee',
+    origin: 'Spectral Soul Echo Arena',
+    description: 'Translucent nether crystal distilled from vanquished ghost runs, sharpening spiritual perception.',
+  },
+  {
+    id: 'abyssal_echo_talisman',
+    name: 'Abyssal Echo Talisman',
+    rarity: 'epic',
+    minFloor: 3,
+    source: 'nether_arena',
+    accentHex: '#a855f7',
+    origin: 'High-Tier Soul Echo Duels',
+    description: 'Resonant Soul Hall seal etched with phantom serpent trails that amplifies Dou Qi circulation.',
+  },
+  {
+    id: 'sovereign_nether_crown',
+    name: 'Sovereign Void-Ghost Crown',
+    rarity: 'mythic',
+    minFloor: 5,
+    source: 'nether_arena',
+    accentHex: '#f43f5e',
+    origin: 'Apex Soul Echo Victories',
+    description: 'Peerless Nether artifact forged when an ascended cultivator shatters a sovereign Soul Echo.',
+  },
 ];
 
 export const CULTIVATION_ELIXIR_TIERS: Record<
@@ -300,7 +361,7 @@ export const REFINEMENT_RECIPES: readonly LootRefinementRecipe[] = [
   },
 ];
 
-export const PERMANENT_RESONANCE_PCT_PER_MATERIAL = 3; // +3% permanent XP per unique material discovered (max +24%)
+export const PERMANENT_RESONANCE_PCT_PER_MATERIAL = 3; // +3% permanent XP per unique material/artifact discovered
 
 export interface MissionDifficultyContext {
   floorNumber: 1 | 2 | 3 | 4 | 5;
@@ -420,17 +481,20 @@ export function rollPortalMissionLoot(
 
   // Roll 1: guaranteed material at or above difficulty.guaranteedMinRarity (eligible for this floor or unlocked by score)
   const minRank = LOOT_RARITY_META[difficulty.guaranteedMinRarity].rank;
-  const guaranteedPool = RARE_MATERIALS_CATALOG.filter(
+  const portalMaterials = RARE_MATERIALS_CATALOG.filter(
+    (m) => m.source !== 'miniboss' && m.source !== 'nether_arena',
+  );
+  const guaranteedPool = portalMaterials.filter(
     (m) =>
       LOOT_RARITY_META[m.rarity].rank >= minRank &&
       m.minFloor <= Math.min(5, mission.floorNumber + (difficulty.rank === 'cataclysm' ? 1 : 0)),
   );
-  const fallbackPool = RARE_MATERIALS_CATALOG.filter((m) => m.minFloor <= mission.floorNumber);
+  const fallbackPool = portalMaterials.filter((m) => m.minFloor <= mission.floorNumber);
   const primaryPool = guaranteedPool.length > 0 ? guaranteedPool : fallbackPool;
 
   for (let rollIdx = 0; rollIdx < difficulty.materialRolls; rollIdx++) {
     const pool = rollIdx === 0 ? primaryPool : fallbackPool;
-    const picked = pool[Math.floor(Math.max(0, Math.min(0.9999, rng())) * pool.length)] ?? RARE_MATERIALS_CATALOG[0];
+    const picked = pool[Math.floor(Math.max(0, Math.min(0.9999, rng())) * pool.length)] ?? portalMaterials[0];
     const qty = rollIdx === 0 && difficulty.score >= 2.4 ? 2 : 1;
     highest = highestLootRarity(highest, picked.rarity);
 
@@ -461,6 +525,227 @@ export function rollPortalMissionLoot(
     missionId: mission.id,
     missionTitle: mission.title,
     floorNumber: mission.floorNumber,
+    difficulty,
+    multiplierReward,
+    materials,
+    highestRarity: highest,
+    resonanceBonusPct: discoveredSet.size * PERMANENT_RESONANCE_PCT_PER_MATERIAL,
+  };
+}
+
+export interface MiniBossArtifactDropContext {
+  archetypeId: string;
+  miniBossName: string;
+  miniBossTitle: string;
+  zoneName: string;
+  minRarity: LootRarity;
+  level: number;
+  speedPreset?: SpeedPreset;
+  weather?: WeatherMode;
+  bonusMaterialRolls?: number;
+}
+
+/**
+ * Pure deterministic artifact drop roller for defeated Alpine Highland Mini-Bosses.
+ * Guarantees at least one rare-tier+ cultivation artifact (prioritizing signature
+ * highland artifacts) and an active cultivation resonance surge.
+ */
+export function rollMiniBossArtifactLoot(
+  ctx: MiniBossArtifactDropContext,
+  discoveredMaterialIds: readonly string[] = [],
+  rng: () => number = Math.random,
+): PortalLootDrop {
+  const baseFloor: 1 | 2 | 3 | 4 | 5 =
+    ctx.minRarity === 'mythic'
+      ? 5
+      : ctx.minRarity === 'epic'
+        ? 4
+        : ctx.level >= 7
+          ? 3
+          : 2;
+  const difficulty = computeMissionDifficultyTier({
+    floorNumber: baseFloor,
+    speedPreset: ctx.speedPreset,
+    weather: ctx.weather,
+    level: ctx.level,
+  });
+
+  const effectiveMinRank = Math.max(
+    LOOT_RARITY_META.rare.rank,
+    LOOT_RARITY_META[ctx.minRarity].rank,
+    LOOT_RARITY_META[difficulty.guaranteedMinRarity].rank,
+  );
+
+  const signaturePool = RARE_MATERIALS_CATALOG.filter(
+    (m) => m.source === 'miniboss' && LOOT_RARITY_META[m.rarity].rank >= effectiveMinRank,
+  );
+  const rarePlusPool = RARE_MATERIALS_CATALOG.filter(
+    (m) => LOOT_RARITY_META[m.rarity].rank >= LOOT_RARITY_META.rare.rank,
+  );
+  const primaryPool =
+    signaturePool.length > 0
+      ? signaturePool
+      : RARE_MATERIALS_CATALOG.filter((m) => m.source === 'miniboss');
+
+  const rollCount = Math.max(1, Math.min(3, 1 + (ctx.bonusMaterialRolls ?? 0) + (difficulty.score >= 2.2 ? 1 : 0)));
+  const discoveredSet = new Set(discoveredMaterialIds);
+  const droppedMap = new Map<string, DroppedMaterialEntry>();
+  let highest: LootRarity = ctx.minRarity;
+
+  for (let i = 0; i < rollCount; i++) {
+    const pool = i === 0 ? primaryPool : rarePlusPool;
+    const picked =
+      pool[Math.floor(Math.max(0, Math.min(0.9999, rng())) * pool.length)] ?? primaryPool[0];
+    highest = highestLootRarity(highest, picked.rarity);
+    const existing = droppedMap.get(picked.id);
+    if (existing) {
+      existing.quantity += 1;
+    } else {
+      const isNew = !discoveredSet.has(picked.id);
+      if (isNew) discoveredSet.add(picked.id);
+      droppedMap.set(picked.id, {
+        materialId: picked.id,
+        name: picked.name,
+        rarity: picked.rarity,
+        quantity: 1,
+        accentHex: picked.accentHex,
+        firstDiscovery: isNew,
+      });
+    }
+  }
+
+  const materials = Array.from(droppedMap.values()).sort(
+    (a, b) => LOOT_RARITY_META[b.rarity].rank - LOOT_RARITY_META[a.rarity].rank,
+  );
+
+  const baseElixir = CULTIVATION_ELIXIR_TIERS[difficulty.rank];
+  const resonanceBoost = highest === 'mythic' ? 0.15 : highest === 'epic' ? 0.1 : 0.05;
+  const finalMult = Number((baseElixir.multiplier + resonanceBoost).toFixed(2));
+  const multiplierReward: CultivationMultiplierReward = {
+    id: `artifact_surge_${ctx.archetypeId}`,
+    name: `${ctx.miniBossTitle} Resonance`,
+    rarity: highest,
+    multiplier: finalMult,
+    durationSec: baseElixir.durationSec,
+    accentHex: LOOT_RARITY_META[highest].accentHex,
+    description: `Highland artifact resonance boosts Essence XP & Qi flow by ${finalMult.toFixed(2)}× for ${Math.round(baseElixir.durationSec / 60)}m.`,
+  };
+
+  return {
+    id: `miniboss-loot-${Date.now().toString(36)}-${Math.floor(rng() * 1e5).toString(36)}`,
+    timestamp: Date.now(),
+    missionId: `miniboss:${ctx.archetypeId}`,
+    missionTitle: `Mini-Boss Spoils · ${ctx.miniBossName} (${ctx.zoneName})`,
+    floorNumber: baseFloor,
+    difficulty,
+    multiplierReward,
+    materials,
+    highestRarity: highest,
+    resonanceBonusPct: discoveredSet.size * PERMANENT_RESONANCE_PCT_PER_MATERIAL,
+  };
+}
+
+export interface NetherArenaArtifactDropContext {
+  echoId: string;
+  echoTitle: string;
+  echoLevel: number;
+  minRarity: LootRarity;
+  playerLevel: number;
+  speedPreset?: SpeedPreset;
+  weather?: WeatherMode;
+  clearTimeSec: number;
+}
+
+/**
+ * Pure deterministic loot roller for victories inside the Spectral Soul Echo Arena.
+ * Guarantees at least one Nether-tier Artifact (Rare / Epic / Mythic) plus a
+ * Nether Cultivation Resonance buff scaled to the defeated ghost run's strength.
+ */
+export function rollNetherArtifactLoot(
+  ctx: NetherArenaArtifactDropContext,
+  discoveredMaterialIds: readonly string[] = [],
+  rng: () => number = Math.random,
+): PortalLootDrop {
+  const baseFloor: 1 | 2 | 3 | 4 | 5 =
+    ctx.minRarity === 'mythic'
+      ? 5
+      : ctx.minRarity === 'epic'
+        ? 4
+        : ctx.echoLevel >= 5
+          ? 3
+          : 2;
+
+  const difficulty = computeMissionDifficultyTier({
+    floorNumber: baseFloor,
+    speedPreset: ctx.speedPreset,
+    weather: ctx.weather,
+    level: Math.max(ctx.playerLevel, ctx.echoLevel),
+  });
+
+  const effectiveMinRank = Math.max(
+    LOOT_RARITY_META.rare.rank,
+    LOOT_RARITY_META[ctx.minRarity].rank,
+  );
+
+  const netherAll = RARE_MATERIALS_CATALOG.filter((m) => m.source === 'nether_arena');
+  const netherMatching = netherAll.filter(
+    (m) => LOOT_RARITY_META[m.rarity].rank >= effectiveMinRank,
+  );
+  const primaryPool = netherMatching.length > 0 ? netherMatching : netherAll;
+  const secondaryPool = RARE_MATERIALS_CATALOG.filter(
+    (m) => m.source === 'nether_arena' || LOOT_RARITY_META[m.rarity].rank >= LOOT_RARITY_META.rare.rank,
+  );
+
+  const rollCount = ctx.minRarity === 'mythic' || ctx.clearTimeSec <= 24 ? 2 : 1;
+  const discoveredSet = new Set(discoveredMaterialIds);
+  const droppedMap = new Map<string, DroppedMaterialEntry>();
+  let highest: LootRarity = ctx.minRarity;
+
+  for (let i = 0; i < rollCount; i++) {
+    const pool = i === 0 ? primaryPool : secondaryPool;
+    const picked =
+      pool[Math.floor(Math.max(0, Math.min(0.9999, rng())) * pool.length)] ?? primaryPool[0];
+    highest = highestLootRarity(highest, picked.rarity);
+    const existing = droppedMap.get(picked.id);
+    if (existing) {
+      existing.quantity += 1;
+    } else {
+      const isNew = !discoveredSet.has(picked.id);
+      if (isNew) discoveredSet.add(picked.id);
+      droppedMap.set(picked.id, {
+        materialId: picked.id,
+        name: picked.name,
+        rarity: picked.rarity,
+        quantity: 1,
+        accentHex: picked.accentHex,
+        firstDiscovery: isNew,
+      });
+    }
+  }
+
+  const materials = Array.from(droppedMap.values()).sort(
+    (a, b) => LOOT_RARITY_META[b.rarity].rank - LOOT_RARITY_META[a.rarity].rank,
+  );
+
+  const baseElixir = CULTIVATION_ELIXIR_TIERS[difficulty.rank];
+  const netherSurge = highest === 'mythic' ? 0.2 : highest === 'epic' ? 0.14 : 0.08;
+  const finalMult = Number(Math.max(1.6, baseElixir.multiplier + netherSurge).toFixed(2));
+  const multiplierReward: CultivationMultiplierReward = {
+    id: `nether_resonance_${ctx.echoId}`,
+    name: `Nether Echo Resonance`,
+    rarity: highest,
+    multiplier: finalMult,
+    durationSec: baseElixir.durationSec,
+    accentHex: LOOT_RARITY_META[highest].accentHex,
+    description: `Absorbed ${ctx.echoTitle}'s spectral core, boosting Essence XP & Qi flow by ${finalMult.toFixed(2)}× for ${Math.round(baseElixir.durationSec / 60)}m.`,
+  };
+
+  return {
+    id: `nether-loot-${Date.now().toString(36)}-${Math.floor(rng() * 1e5).toString(36)}`,
+    timestamp: Date.now(),
+    missionId: `nether_arena:${ctx.echoId}`,
+    missionTitle: `Soul Echo Spoils · ${ctx.echoTitle}`,
+    floorNumber: baseFloor,
     difficulty,
     multiplierReward,
     materials,
@@ -677,6 +962,46 @@ export class PortalLootManager {
     rng: () => number = Math.random,
   ): PortalLootDrop {
     const drop = rollPortalMissionLoot(mission, ctx, this.state.discoveredMaterialIds, rng);
+
+    for (const mat of drop.materials) {
+      this.state.materials[mat.materialId] = (this.state.materials[mat.materialId] ?? 0) + mat.quantity;
+      if (!this.state.discoveredMaterialIds.includes(mat.materialId)) {
+        this.state.discoveredMaterialIds.push(mat.materialId);
+      }
+    }
+
+    this.activateMultiplierReward(drop.multiplierReward);
+    this.state.totalDropsClaimed += 1;
+    this.state.recentDrops = [drop, ...this.state.recentDrops].slice(0, 12);
+    this.save();
+    return drop;
+  }
+
+  public claimMiniBossArtifactDrop(
+    ctx: MiniBossArtifactDropContext,
+    rng: () => number = Math.random,
+  ): PortalLootDrop {
+    const drop = rollMiniBossArtifactLoot(ctx, this.state.discoveredMaterialIds, rng);
+
+    for (const mat of drop.materials) {
+      this.state.materials[mat.materialId] = (this.state.materials[mat.materialId] ?? 0) + mat.quantity;
+      if (!this.state.discoveredMaterialIds.includes(mat.materialId)) {
+        this.state.discoveredMaterialIds.push(mat.materialId);
+      }
+    }
+
+    this.activateMultiplierReward(drop.multiplierReward);
+    this.state.totalDropsClaimed += 1;
+    this.state.recentDrops = [drop, ...this.state.recentDrops].slice(0, 12);
+    this.save();
+    return drop;
+  }
+
+  public claimNetherArtifactDrop(
+    ctx: NetherArenaArtifactDropContext,
+    rng: () => number = Math.random,
+  ): PortalLootDrop {
+    const drop = rollNetherArtifactLoot(ctx, this.state.discoveredMaterialIds, rng);
 
     for (const mat of drop.materials) {
       this.state.materials[mat.materialId] = (this.state.materials[mat.materialId] ?? 0) + mat.quantity;

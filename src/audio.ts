@@ -4809,6 +4809,49 @@ export class SoundEngine {
     osc.stop(now + 0.9);
   }
 
+  /**
+   * Crisp two-stage mechanical camera shutter click & leaf-spring release for Photo Mode captures.
+   */
+  public playPhotoShutter(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted || this.tabHidden || !this.sfxBus) return;
+    const now = ctx.currentTime;
+    const bus = this.getSfxDest(ctx);
+
+    const noiseBuf = this.whiteNoiseBuffer ?? this.createWhiteNoiseBuffer(ctx, 0.35);
+
+    // Stage 1: sharp shutter curtain snap
+    const clickSrc = ctx.createBufferSource();
+    clickSrc.buffer = noiseBuf;
+    const clickHp = ctx.createBiquadFilter();
+    clickHp.type = 'bandpass';
+    clickHp.frequency.setValueAtTime(2800, now);
+    clickHp.Q.value = 1.6;
+    const clickGain = ctx.createGain();
+    clickGain.gain.setValueAtTime(0.0001, now);
+    clickGain.gain.linearRampToValueAtTime(0.16, now + 0.005);
+    clickGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.048);
+    clickSrc.connect(clickHp);
+    clickHp.connect(clickGain);
+    clickGain.connect(bus);
+    clickSrc.start(now, 0, 0.06);
+
+    // Stage 2: subtle mechanical mirror/leaf spring return
+    const retTime = now + 0.055;
+    const retOsc = ctx.createOscillator();
+    retOsc.type = 'triangle';
+    retOsc.frequency.setValueAtTime(640, retTime);
+    retOsc.frequency.exponentialRampToValueAtTime(220, retTime + 0.045);
+    const retGain = ctx.createGain();
+    retGain.gain.setValueAtTime(0.0001, retTime);
+    retGain.gain.linearRampToValueAtTime(0.075, retTime + 0.004);
+    retGain.gain.exponentialRampToValueAtTime(0.0001, retTime + 0.052);
+    retOsc.connect(retGain);
+    retGain.connect(bus);
+    retOsc.start(retTime);
+    retOsc.stop(retTime + 0.06);
+  }
+
   public dispose(): void {
     if (typeof window !== 'undefined') {
       window.clearTimeout(this.ambientTimer);

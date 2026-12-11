@@ -1,5 +1,7 @@
 import { PortalChromiumManager } from '../browser';
+import { getToolsRouteForId, parseToolsRoute } from '../browserTools';
 import { PortalOfflineCacheController, extractBookmarkCacheableUrls } from '../offlineCache';
+import { BrowserToolsWorkspace } from './BrowserToolsWorkspace';
 
 /**
  * Lightweight Standalone Portal Browser shell mounted when starting in `?mode=browser`.
@@ -15,8 +17,11 @@ export class StandaloneBrowserShell {
   private readonly tabStripEl: HTMLDivElement;
   private readonly omniboxEl: HTMLInputElement;
   private readonly bookmarkBtnEl: HTMLButtonElement;
+  private readonly toolsBtnEl: HTMLButtonElement;
   private readonly proxyBtnEl: HTMLButtonElement;
   private readonly iframeEl: HTMLIFrameElement;
+  private readonly toolsPanelEl: HTMLDivElement;
+  private readonly toolsWorkspace: BrowserToolsWorkspace;
   private readonly statusEl: HTMLSpanElement;
   private readonly messageHandler: (e: MessageEvent) => void;
   private lastFrameKey = '';
@@ -58,14 +63,16 @@ export class StandaloneBrowserShell {
             type="text"
             id="sbsOmnibox"
             class="sbs-omnibox"
-            placeholder="Search the web or enter URL (https://..., chrome://newtab, chrome://version)"
+            placeholder="Search the web or enter URL (https://..., chrome://newtab, chrome://tools)"
             autocomplete="off"
           />
         </form>
         <button type="button" class="sbs-nav-btn" id="sbsBookmarkBtn" title="Bookmark page">☆</button>
+        <button type="button" class="sbs-nav-btn" id="sbsToolsBtn" title="Image, ZIP, PDF &amp; Document Tools (chrome://tools)">Tools</button>
         <button type="button" class="sbs-nav-btn" id="sbsProxyBtn" title="Toggle Safe Proxy">Proxy: ON</button>
       </div>
       <main class="sbs-viewport-wrap">
+        <div id="sbsToolsPanel" class="sbs-tools-panel hidden"></div>
         <iframe
           id="sbsViewport"
           class="sbs-viewport"
@@ -86,9 +93,24 @@ export class StandaloneBrowserShell {
     this.tabStripEl = this.container.querySelector('#sbsTabStrip')!;
     this.omniboxEl = this.container.querySelector('#sbsOmnibox')!;
     this.bookmarkBtnEl = this.container.querySelector('#sbsBookmarkBtn')!;
+    this.toolsBtnEl = this.container.querySelector('#sbsToolsBtn')!;
     this.proxyBtnEl = this.container.querySelector('#sbsProxyBtn')!;
     this.iframeEl = this.container.querySelector('#sbsViewport')!;
+    this.toolsPanelEl = this.container.querySelector('#sbsToolsPanel')!;
     this.statusEl = this.container.querySelector('#sbsStatusText')!;
+
+    this.toolsWorkspace = new BrowserToolsWorkspace(this.toolsPanelEl, {
+      onStatus: (msg) => {
+        this.statusEl.textContent = msg;
+      },
+      onToolRouteChange: (toolId) => {
+        const targetRoute = getToolsRouteForId(toolId);
+        if (this.browser.getActiveTab().url !== targetRoute) {
+          this.browser.navigateActiveTab(targetRoute, false);
+          this.render(false);
+        }
+      },
+    });
 
     this.bindEvents();
 
@@ -177,6 +199,20 @@ export class StandaloneBrowserShell {
       this.render(false);
     });
 
+    this.toolsBtnEl.addEventListener('click', () => {
+      const active = this.browser.getActiveTab();
+      if (parseToolsRoute(active.url) !== null) {
+        if (this.browser.canGoBack()) {
+          this.browser.goBack();
+        } else {
+          this.browser.navigateActiveTab('chrome://newtab');
+        }
+      } else {
+        this.browser.navigateActiveTab('chrome://tools');
+      }
+      this.render(true);
+    });
+
     this.proxyBtnEl.addEventListener('click', () => {
       this.browser.toggleProxyMode();
       this.render(true);
@@ -191,6 +227,7 @@ export class StandaloneBrowserShell {
   private render(forceFrameReload: boolean): void {
     const tabs = this.browser.getTabs();
     const active = this.browser.getActiveTab();
+    const toolsRoute = parseToolsRoute(active.url);
 
     this.tabStripEl.innerHTML = tabs
       .slice(0, 8)
@@ -230,7 +267,19 @@ export class StandaloneBrowserShell {
     this.omniboxEl.value = active.url;
     const isSaved = this.browser.isBookmarked(active.url);
     this.bookmarkBtnEl.textContent = isSaved ? '★' : '☆';
+    this.toolsBtnEl.classList.toggle('is-active', toolsRoute !== null);
     this.proxyBtnEl.textContent = active.proxyMode ? 'Proxy: ON' : 'Direct';
+
+    if (toolsRoute !== null) {
+      this.toolsPanelEl.classList.remove('hidden');
+      this.iframeEl.classList.add('hidden');
+      this.toolsWorkspace.setActiveTool(toolsRoute, false);
+      this.statusEl.textContent = `Portal Tools Suite · ${active.title}`;
+      return;
+    }
+
+    this.toolsPanelEl.classList.add('hidden');
+    this.iframeEl.classList.remove('hidden');
 
     const frameTarget = this.browser.getIframeSrcForTab(active);
     const frameKey = `${active.id}|${active.url}|${active.proxyMode ? '1' : '0'}`;
@@ -277,6 +326,7 @@ export class StandaloneBrowserShell {
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.toolsWorkspace.destroy();
     window.removeEventListener('message', this.messageHandler);
     this.container.remove();
   }

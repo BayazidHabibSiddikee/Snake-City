@@ -36,6 +36,8 @@ import {
   extractHistoryHost,
   groupHistoryByTimeBucket,
 } from './browser';
+import { BrowserToolsWorkspace } from './browser/BrowserToolsWorkspace';
+import { getToolsRouteForId, parseToolsRoute } from './browserTools';
 import { ComplimentNotice, FloatingTauntNotice } from './compliments';
 import {
   CombatLogTracker,
@@ -123,6 +125,11 @@ import {
   getStrongholdThreatStyle,
 } from './strongholds';
 import {
+  computeSoulEchoArenaStats,
+  formatAccentCssHex,
+  type GhostRunSnapshot,
+} from './soulEchoArena';
+import {
   MINIMAP_MAP_ZOOM,
   PERSISTENT_MARKER_DEFAULT_LABEL,
   PERSISTENT_MARKER_MAX_LABEL_LENGTH,
@@ -156,6 +163,13 @@ import {
   WORLD_PLAY_RADIUS,
   WeatherMode,
 } from './types';
+import {
+  PHOTO_CAMERA_PRESETS,
+  PHOTO_FILTER_PRESETS,
+  type PhotoCameraPresetId,
+  type PhotoCapturedShot,
+  type PhotoFilterId,
+} from './photoMode';
 
 function formatElapsedTime(totalSeconds: number): string {
   const secs = Math.max(0, Math.floor(totalSeconds));
@@ -282,6 +296,9 @@ export class GameUI {
   private chromiumOrbitStageEl!: HTMLElement;
   private chromiumMissionPanelEl!: HTMLElement;
   private chromiumSettingsPanelEl!: HTMLElement;
+  private chromiumToolsBtn!: HTMLButtonElement;
+  private chromiumToolsPanelEl!: HTMLElement;
+  private portalToolsWorkspace: BrowserToolsWorkspace | null = null;
   private chromiumLoadingBarEl!: HTMLElement;
   private chromiumViewportFrame!: HTMLIFrameElement;
   private chromiumStatusTextEl!: HTMLElement;
@@ -570,6 +587,34 @@ export class GameUI {
   private pauseSoulArchivesBtn!: HTMLButtonElement;
   private soulArchivesFilter: 'all' | 'sentry' | 'chronicle' | 'unlocked' = 'all';
   private selectedSoulArchiveId = 'lantern_watcher';
+
+  // Spectral Soul Echo Arena Modal
+  private soulEchoArenaModal!: HTMLElement;
+  private soulEchoArenaStatsMetaEl!: HTMLElement;
+  private soulEchoRosterListEl!: HTMLElement;
+  private soulEchoDossierEl!: HTMLElement;
+  private pauseSoulEchoArenaBtn!: HTMLButtonElement;
+  private pauseExitArenaBtn!: HTMLButtonElement;
+  private soulEchoFilter: 'all' | 'player' | 'ancestral' = 'all';
+  private selectedSoulEchoId: string | null = null;
+
+  // Cinematic Photo Mode Dock & Capture Tray
+  private pausePhotoModeBtn!: HTMLButtonElement;
+  private photoModeOverlay!: HTMLElement;
+  private photoGridOverlayEl!: HTMLElement;
+  private photoFocusReticleEl!: HTMLElement;
+  private photoShutterFlashEl!: HTMLElement;
+  private photoRestoreUiBtn!: HTMLButtonElement;
+  private photoTopBarEl!: HTMLElement;
+  private photoMetaLineEl!: HTMLElement;
+  private photoDockWrapEl!: HTMLElement;
+  private photoDockBodyEl!: HTMLElement;
+  private photoCaptureTrayEl!: HTMLElement;
+  private photoActiveTab: 'lens' | 'dof' | 'filter' = 'lens';
+  private photoDockCollapsed = false;
+  private photoCaptures: PhotoCapturedShot[] = [];
+  private photoReticleTimer = 0;
+  private photoShutterTimer = 0;
 
   // Subtle interactive "New Lore Unlocked" toast notification
   private loreUnlockToastEl!: HTMLElement;
@@ -1330,6 +1375,9 @@ export class GameUI {
             <button type="button" class="secondary-cta" id="pauseFoundryConsoleBtn">Soul Foundry &amp; Disciplines (O)</button>
             <button type="button" class="secondary-cta" id="pausePortalBrowserBtn">Portal Browser (G)</button>
             <button type="button" class="secondary-cta" id="pauseLootReliquaryBtn">Loot Reliquary (I)</button>
+            <button type="button" class="secondary-cta" id="pauseSoulEchoArenaBtn">Soul Echo Arena (F2)</button>
+            <button type="button" class="ghost-btn hidden" id="pauseExitArenaBtn">Exit Spectral Arena</button>
+            <button type="button" class="secondary-cta" id="pausePhotoModeBtn">Cinematic Photo Mode (F6)</button>
             <button type="button" class="secondary-cta" id="pauseSoulArchivesBtn">Soul Clan Archives (N)</button>
             <button type="button" class="secondary-cta" id="pauseSettingsBtn">Settings</button>
             <button type="button" class="secondary-cta" id="pauseBestiaryBtn">Bestiary Catalog</button>
@@ -1397,6 +1445,46 @@ export class GameUI {
           <div class="archives-footer">
             <span class="archives-hotkey-note">Tip: Hold [Shift] or press [X] for Veil of Shadow · [Q] Shockwave banishes sentries · [N] Archives</span>
             <button type="button" class="primary-cta compact" id="closeSoulArchivesFooterBtn">Return to Mountain</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SPECTRAL SOUL ECHO ARENA MODAL -->
+      <div class="modal-backdrop hidden" id="soulEchoArenaModal" role="dialog" aria-modal="true" aria-label="Spectral Soul Echo Arena">
+        <div class="modal-card archives-modal-card echo-arena-modal-card">
+          <div class="archives-header">
+            <div class="archives-title-group">
+              <div class="archives-eyebrow echo-arena-eyebrow">NETHER SPECTRAL COLISEUM</div>
+              <h2 class="modal-title archives-title echo-arena-title">Soul Echo Arena</h2>
+            </div>
+            <div class="archives-header-right">
+              <span class="archives-count-readout echo-arena-meta-pill" id="soulEchoArenaStatsMeta">3 Echoes · 0 Vanquished</span>
+              <button type="button" class="ghost-btn compact" id="closeSoulEchoArenaBtn" aria-label="Close Soul Echo Arena">✕ Close</button>
+            </div>
+          </div>
+
+          <div class="archives-toolbar echo-arena-toolbar">
+            <p class="archives-subtitle">
+              Battle spectral phantoms forged from past expeditions and ancestral Dou Emperors. Defeat Echoes in 1v1 combat to unlock rare Nether Artifacts without risking your mountain progress.
+            </p>
+            <div class="echo-arena-toolbar-actions">
+              <div class="archives-filter-bar" role="tablist" aria-label="Filter Soul Echoes">
+                <button type="button" class="echo-filter-btn active" data-efilter="all" role="tab" aria-selected="true">All Echoes</button>
+                <button type="button" class="echo-filter-btn" data-efilter="player" role="tab" aria-selected="false">Your Runs</button>
+                <button type="button" class="echo-filter-btn" data-efilter="ancestral" role="tab" aria-selected="false">Ancestral</button>
+              </div>
+              <button type="button" class="secondary-cta compact" id="inscribeSoulEchoBtn">✦ Inscribe Current Run</button>
+            </div>
+          </div>
+
+          <div class="archives-columns">
+            <nav class="archives-index" id="soulEchoRosterList" aria-label="Soul Echo Roster"></nav>
+            <article class="archives-reader echo-arena-dossier" id="soulEchoDossier"></article>
+          </div>
+
+          <div class="archives-footer">
+            <span class="archives-hotkey-note">Tip: Use Boosted Fang Ram or [Q]/[E] during red wind-ups to Counter-Clash &amp; stagger Echoes · [F2] Soul Echo Arena</span>
+            <button type="button" class="ghost-btn compact" id="closeSoulEchoArenaFooterBtn">Return</button>
           </div>
         </div>
       </div>
@@ -1757,6 +1845,7 @@ export class GameUI {
               </div>
               <button type="button" class="chromium-mission-mode-btn" id="chromiumMissionToggleBtn" title="Open Portal Trial">Trial</button>
               <button type="button" class="chromium-orbit-mode-btn" id="chromiumOrbitToggleBtn" title="Toggle 3D Tab Overview">Tabs</button>
+              <button type="button" class="chromium-mission-mode-btn" id="chromiumToolsBtn" title="Image, ZIP, PDF &amp; Document Tools (chrome://tools)">Tools</button>
               <button type="button" class="chromium-proxy-btn is-on" id="chromiumProxyBtn" title="Toggle Web Proxy">Proxy</button>
               <button type="button" class="chromium-warp-btn" id="chromiumWarpBtn" title="Warp to next Portal">Warp</button>
               <button type="button" class="chromium-settings-btn" id="chromiumSettingsBtn" title="Settings &amp; History (chrome://settings)" aria-label="Browser Settings">
@@ -1777,6 +1866,9 @@ export class GameUI {
 
             <!-- INTEGRATED IN-BROWSER SETTINGS, PRIVACY, BOOKMARKS & HISTORY PANEL (chrome://settings) -->
             <div class="chromium-settings-panel hidden" id="chromiumSettingsPanel" role="region" aria-label="Portal Chromium Browser Settings"></div>
+
+            <!-- INTEGRATED FILE, IMAGE, ZIP, PDF & DOCUMENT TOOLS SUITE (chrome://tools) -->
+            <div class="chromium-tools-panel hidden" id="chromiumToolsPanel" role="region" aria-label="Browser File &amp; Document Tools"></div>
 
             <!-- OTHERWORLD 3D MIRROR-HOUSE TAB ROTUNDA ("LIKE A MIRROR HOUSE ALL AROUND INSIDE THE PORTAL") -->
             <div class="chromium-otherworld-cosmos" id="chromiumOtherworldCosmos">
@@ -2004,6 +2096,134 @@ export class GameUI {
           </div>
         </div>
       </div>
+
+      <!-- CINEMATIC PHOTO MODE OVERLAY & STUDIO DOCK -->
+      <div class="photo-mode-overlay hidden" id="photoModeOverlay" role="region" aria-label="Cinematic Photo Mode">
+        <div class="photo-grid-overlay" id="photoGridOverlay" aria-hidden="true">
+          <span class="photo-grid-v v1"></span>
+          <span class="photo-grid-v v2"></span>
+          <span class="photo-grid-h h1"></span>
+          <span class="photo-grid-h h2"></span>
+        </div>
+        <div class="photo-focus-reticle hidden" id="photoFocusReticle" aria-hidden="true">
+          <span class="photo-reticle-ring"></span>
+          <span class="photo-reticle-dist" id="photoReticleDist">12.0m</span>
+        </div>
+        <div class="photo-shutter-flash" id="photoShutterFlash" aria-hidden="true"></div>
+
+        <button type="button" class="photo-restore-ui-btn hidden" id="photoRestoreUiBtn">Show Controls (H)</button>
+
+        <header class="photo-top-bar" id="photoTopBar">
+          <div class="photo-top-left">
+            <span class="photo-studio-title">PHOTO STUDIO</span>
+            <span class="photo-meta-line" id="photoMetaLine">Lv 1 · 0m · Mountain</span>
+          </div>
+          <div class="photo-top-actions">
+            <button type="button" class="photo-chip-btn" id="photoHideUiBtn">Hide UI (H)</button>
+            <button type="button" class="photo-chip-btn is-exit" id="photoExitBtn">Exit (Esc)</button>
+          </div>
+        </header>
+
+        <aside class="photo-dock-wrap" id="photoDockWrap">
+          <div class="photo-capture-tray hidden" id="photoCaptureTray" aria-label="Captured photos"></div>
+
+          <div class="photo-dock-bar">
+            <div class="photo-tab-group" role="tablist" aria-label="Photo studio controls">
+              <button type="button" class="photo-tab-btn active" data-photo-tab="lens" role="tab" aria-selected="true">Lens &amp; Angle</button>
+              <button type="button" class="photo-tab-btn" data-photo-tab="dof" role="tab" aria-selected="false">Depth of Field</button>
+              <button type="button" class="photo-tab-btn" data-photo-tab="filter" role="tab" aria-selected="false">Filters &amp; Frame</button>
+            </div>
+            <div class="photo-bar-right">
+              <button type="button" class="photo-chip-btn" id="photoDockCollapseBtn">Hide Panel</button>
+              <button type="button" class="photo-shutter-cta" id="photoCaptureBtn">Capture (Enter)</button>
+            </div>
+          </div>
+
+          <div class="photo-dock-body" id="photoDockBody">
+            <div class="photo-panel" data-photo-panel="lens">
+              <div class="photo-preset-row">
+                ${PHOTO_CAMERA_PRESETS.map(
+                  (p) =>
+                    `<button type="button" class="photo-preset-btn" data-photo-preset="${p.id}">${p.label}</button>`,
+                ).join('')}
+              </div>
+              <div class="photo-sliders-grid">
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Field of View</span><strong id="photoFovVal">50°</strong></span>
+                  <input type="range" id="photoFovInput" min="24" max="90" step="1" value="50" />
+                </label>
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Horizon Tilt</span><strong id="photoRollVal">0°</strong></span>
+                  <input type="range" id="photoRollInput" min="-25" max="25" step="1" value="0" />
+                </label>
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Flight Speed</span><strong id="photoSpeedVal">20 m/s</strong></span>
+                  <input type="range" id="photoSpeedInput" min="6" max="48" step="1" value="20" />
+                </label>
+              </div>
+              <div class="photo-hint-line">Drag canvas to look · WASD / E / Q fly · Shift fast · Wheel zoom · Click subject to focus</div>
+            </div>
+
+            <div class="photo-panel hidden" data-photo-panel="dof">
+              <div class="photo-dof-top">
+                <button type="button" class="photo-toggle-btn is-on" id="photoDofToggleBtn">Bokeh DOF: On</button>
+                <button type="button" class="photo-chip-btn" id="photoFocusHeroBtn">Focus Cultivator</button>
+                <span class="photo-fstop-readout" id="photoFStopVal">f/8.9</span>
+              </div>
+              <div class="photo-sliders-grid">
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Focus Distance</span><strong id="photoFocusDistVal">12.0m</strong></span>
+                  <input type="range" id="photoFocusDistInput" min="1.5" max="140" step="0.5" value="12" />
+                </label>
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Aperture Blur</span><strong id="photoApertureVal">48%</strong></span>
+                  <input type="range" id="photoApertureInput" min="0" max="1" step="0.02" value="0.48" />
+                </label>
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Sharp Zone</span><strong id="photoFocalRangeVal">8.5m</strong></span>
+                  <input type="range" id="photoFocalRangeInput" min="2" max="36" step="0.5" value="8.5" />
+                </label>
+              </div>
+            </div>
+
+            <div class="photo-panel hidden" data-photo-panel="filter">
+              <div class="photo-filter-row">
+                ${PHOTO_FILTER_PRESETS.map(
+                  (f) => `
+                    <button type="button" class="photo-filter-chip" data-photo-filter="${f.id}" title="${f.subtitle}">
+                      <span class="photo-filter-swatch" style="background:${f.swatchCss}"></span>
+                      <span class="photo-filter-name">${f.name}</span>
+                    </button>
+                  `,
+                ).join('')}
+              </div>
+              <div class="photo-sliders-grid is-four">
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Filter Mix</span><strong id="photoFilterMixVal">85%</strong></span>
+                  <input type="range" id="photoFilterMixInput" min="0" max="1" step="0.02" value="0.85" />
+                </label>
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Exposure</span><strong id="photoExposureVal">1.04</strong></span>
+                  <input type="range" id="photoExposureInput" min="0.65" max="1.55" step="0.02" value="1.04" />
+                </label>
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Vignette</span><strong id="photoVignetteVal">20%</strong></span>
+                  <input type="range" id="photoVignetteInput" min="0" max="1" step="0.02" value="0.2" />
+                </label>
+                <label class="photo-slider-field">
+                  <span class="photo-slider-head"><span>Film Grain</span><strong id="photoGrainVal">3%</strong></span>
+                  <input type="range" id="photoGrainInput" min="0" max="0.45" step="0.01" value="0.03" />
+                </label>
+              </div>
+              <div class="photo-toggle-row">
+                <button type="button" class="photo-toggle-btn" id="photoLetterboxBtn">2.39:1 Scope: Off</button>
+                <button type="button" class="photo-toggle-btn is-on" id="photoGridToggleBtn">Thirds Grid: On</button>
+                <button type="button" class="photo-toggle-btn is-on" id="photoStampToggleBtn">Altitude Stamp: On</button>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
     `;
 
     this.root.appendChild(uiLayer);
@@ -2064,9 +2284,27 @@ export class GameUI {
     this.chromiumOrbitStageEl = uiLayer.querySelector('#chromiumOrbitStage')!;
     this.chromiumMissionPanelEl = uiLayer.querySelector('#chromiumMissionPanel')!;
     this.chromiumSettingsPanelEl = uiLayer.querySelector('#chromiumSettingsPanel')!;
+    this.chromiumToolsBtn = uiLayer.querySelector('#chromiumToolsBtn')!;
+    this.chromiumToolsPanelEl = uiLayer.querySelector('#chromiumToolsPanel')!;
     this.chromiumLoadingBarEl = uiLayer.querySelector('#chromiumLoadingBar')!;
     this.chromiumViewportFrame = uiLayer.querySelector('#chromiumViewportFrame')!;
     this.chromiumStatusTextEl = uiLayer.querySelector('#chromiumStatusText')!;
+
+    this.portalToolsWorkspace?.destroy();
+    this.portalToolsWorkspace = new BrowserToolsWorkspace(this.chromiumToolsPanelEl, {
+      onStatus: (msg) => {
+        if (!this.portalBrowserModal.classList.contains('hidden')) {
+          this.chromiumStatusTextEl.textContent = msg;
+        }
+      },
+      onToolRouteChange: (toolId) => {
+        const targetRoute = getToolsRouteForId(toolId);
+        if (this.game.portalBrowser.getActiveTab().url !== targetRoute) {
+          this.game.portalBrowser.navigateActiveTab(targetRoute, false);
+          this.renderPortalChromiumBrowser(false);
+        }
+      },
+    });
     this.chromiumOfflineTagEl = uiLayer.querySelector('#chromiumOfflineTag')!;
     this.offlineStatusBannerEl = uiLayer.querySelector('#offlineStatusBanner')!;
     this.iosInstallModalEl = uiLayer.querySelector('#iosInstallModal')!;
@@ -2263,6 +2501,25 @@ export class GameUI {
     this.soulArchivesListEl = uiLayer.querySelector('#soulArchivesList')!;
     this.soulArchivesReaderEl = uiLayer.querySelector('#soulArchivesReader')!;
     this.pauseSoulArchivesBtn = uiLayer.querySelector('#pauseSoulArchivesBtn')!;
+
+    this.soulEchoArenaModal = uiLayer.querySelector('#soulEchoArenaModal')!;
+    this.soulEchoArenaStatsMetaEl = uiLayer.querySelector('#soulEchoArenaStatsMeta')!;
+    this.soulEchoRosterListEl = uiLayer.querySelector('#soulEchoRosterList')!;
+    this.soulEchoDossierEl = uiLayer.querySelector('#soulEchoDossier')!;
+    this.pauseSoulEchoArenaBtn = uiLayer.querySelector('#pauseSoulEchoArenaBtn')!;
+    this.pauseExitArenaBtn = uiLayer.querySelector('#pauseExitArenaBtn')!;
+
+    this.pausePhotoModeBtn = uiLayer.querySelector('#pausePhotoModeBtn')!;
+    this.photoModeOverlay = uiLayer.querySelector('#photoModeOverlay')!;
+    this.photoGridOverlayEl = uiLayer.querySelector('#photoGridOverlay')!;
+    this.photoFocusReticleEl = uiLayer.querySelector('#photoFocusReticle')!;
+    this.photoShutterFlashEl = uiLayer.querySelector('#photoShutterFlash')!;
+    this.photoRestoreUiBtn = uiLayer.querySelector('#photoRestoreUiBtn')!;
+    this.photoTopBarEl = uiLayer.querySelector('#photoTopBar')!;
+    this.photoMetaLineEl = uiLayer.querySelector('#photoMetaLine')!;
+    this.photoDockWrapEl = uiLayer.querySelector('#photoDockWrap')!;
+    this.photoDockBodyEl = uiLayer.querySelector('#photoDockBody')!;
+    this.photoCaptureTrayEl = uiLayer.querySelector('#photoCaptureTray')!;
 
     this.loreUnlockToastEl = uiLayer.querySelector('#loreUnlockToast')!;
     this.loreToastOpenBtn = uiLayer.querySelector('#loreToastOpenBtn')!;
@@ -2637,6 +2894,19 @@ export class GameUI {
       this.pauseModal.classList.add('hidden');
       this.openSoulArchivesModal();
     });
+    this.pauseSoulEchoArenaBtn.addEventListener('click', () => {
+      this.pauseModal.classList.add('hidden');
+      this.openSoulEchoArenaModal();
+    });
+    this.pauseExitArenaBtn.addEventListener('click', () => {
+      this.pauseModal.classList.add('hidden');
+      this.game.exitSoulEchoArena('Returned to the mountain.');
+    });
+    this.pausePhotoModeBtn.addEventListener('click', () => {
+      this.pauseModal.classList.add('hidden');
+      this.game.enterPhotoMode();
+    });
+    this.bindPhotoModeEvents();
 
     // Portal Memory World callbacks & UI bindings
     this.game.setPortalMemoryCallbacks({
@@ -2843,6 +3113,56 @@ export class GameUI {
       this.selectedSoulArchiveId = row.dataset.entryId;
       this.game.sound.playClick();
       this.renderSoulArchivesModal();
+    });
+
+    // Spectral Soul Echo Arena Modal events
+    this.root.querySelector('#closeSoulEchoArenaBtn')!.addEventListener('click', () => {
+      this.closeSoulEchoArenaModal();
+    });
+    this.root.querySelector('#closeSoulEchoArenaFooterBtn')!.addEventListener('click', () => {
+      this.closeSoulEchoArenaModal();
+    });
+    this.soulEchoArenaModal.addEventListener('click', (e) => {
+      if (e.target === this.soulEchoArenaModal) {
+        this.closeSoulEchoArenaModal();
+      }
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('.echo-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.efilter as 'all' | 'player' | 'ancestral';
+        if (!next) return;
+        this.soulEchoFilter = next;
+        this.game.sound.playClick();
+        this.renderSoulEchoArenaModal();
+      });
+    });
+    this.root.querySelector('#inscribeSoulEchoBtn')?.addEventListener('click', () => {
+      const snap = this.game.inscribeCurrentGhostRun();
+      this.selectedSoulEchoId = snap.id;
+      this.soulEchoFilter = 'all';
+      this.renderSoulEchoArenaModal();
+    });
+    this.soulEchoRosterListEl.addEventListener('click', (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLButtonElement>('.echo-roster-row');
+      if (!row || !row.dataset.echoId) return;
+      this.selectedSoulEchoId = row.dataset.echoId;
+      this.game.sound.playClick();
+      this.renderSoulEchoArenaModal();
+    });
+    this.soulEchoDossierEl.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement;
+      const enterBtn = target.closest<HTMLButtonElement>('#enterSoulEchoArenaBtn');
+      if (enterBtn) {
+        if (this.game.getSoulEchoArenaState()?.active) {
+          this.closeSoulEchoArenaModal();
+          this.game.exitSoulEchoArena('Returned to the mountain.');
+        } else if (enterBtn.dataset.echoId) {
+          const ok = this.game.enterSoulEchoArena(enterBtn.dataset.echoId);
+          if (ok) {
+            this.closeSoulEchoArenaModal();
+          }
+        }
+      }
     });
 
     // Subtle "New Lore Unlocked" toast direct link to Soul Clan Archives
@@ -3914,12 +4234,186 @@ export class GameUI {
     }
   }
 
+  public openSoulEchoArenaModal(): void {
+    this.journeyModal.classList.add('hidden');
+    this.evolutionSummaryModal.classList.add('hidden');
+    this.shareModal.classList.add('hidden');
+    this.bestiaryModal.classList.add('hidden');
+    this.soulArchivesModal.classList.add('hidden');
+    this.lootReliquaryModal.classList.add('hidden');
+    this.globalRankingModal.classList.add('hidden');
+    this.portalBrowserModal.classList.add('hidden');
+    this.pauseModal.classList.add('hidden');
+    this.soulEchoArenaModal.classList.remove('hidden');
+    this.renderSoulEchoArenaModal();
+    this.syncModalFreeze();
+    this.game.sound.playClick();
+  }
+
+  public closeSoulEchoArenaModal(): void {
+    if (this.soulEchoArenaModal.classList.contains('hidden')) return;
+    this.soulEchoArenaModal.classList.add('hidden');
+    this.syncModalFreeze();
+    this.game.sound.playClick();
+  }
+
+  public toggleSoulEchoArenaModal(): void {
+    if (this.soulEchoArenaModal.classList.contains('hidden')) {
+      this.openSoulEchoArenaModal();
+    } else {
+      this.closeSoulEchoArenaModal();
+    }
+  }
+
+  private renderSoulEchoArenaModal(): void {
+    const allRuns = this.game.getSoulEchoRuns();
+    const totalVictories = allRuns.reduce((sum, r) => sum + r.defeatedCount, 0);
+    this.soulEchoArenaStatsMetaEl.textContent = `${allRuns.length} Echo${allRuns.length === 1 ? '' : 'es'} · ${totalVictories} Vanquished`;
+
+    this.root.querySelectorAll<HTMLButtonElement>('.echo-filter-btn').forEach((btn) => {
+      const act = btn.dataset.efilter === this.soulEchoFilter;
+      btn.classList.toggle('active', act);
+      btn.setAttribute('aria-selected', act ? 'true' : 'false');
+    });
+
+    const filtered = allRuns.filter((run) => {
+      if (this.soulEchoFilter === 'player') return !run.isAncestralBaseline;
+      if (this.soulEchoFilter === 'ancestral') return Boolean(run.isAncestralBaseline);
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      this.soulEchoRosterListEl.innerHTML = `
+        <div class="echo-roster-empty">
+          No recorded player expeditions yet. Click <strong>Inscribe Current Run</strong> above or push deeper into the peaks — breakthroughs and fallen runs are inscribed automatically.
+        </div>
+      `;
+      this.soulEchoDossierEl.innerHTML = '';
+      return;
+    }
+
+    let selected: GhostRunSnapshot =
+      filtered.find((r) => r.id === this.selectedSoulEchoId) ?? filtered[0];
+    this.selectedSoulEchoId = selected.id;
+
+    this.soulEchoRosterListEl.innerHTML = filtered
+      .map((r) => {
+        const active = r.id === selected.id;
+        const accent = formatAccentCssHex(r.primaryColorHex);
+        const clearLabel =
+          r.defeatedCount > 0
+            ? `★ ${r.defeatedCount}× Cleared${r.bestClearTimeSec ? ` · ${r.bestClearTimeSec}s` : ''}`
+            : 'Unconquered';
+        return `
+          <button
+            type="button"
+            class="archives-row echo-roster-row ${active ? 'active' : ''}"
+            data-echo-id="${this.escapeHtmlText(r.id)}"
+            style="--echo-accent:${accent}"
+          >
+            <div class="echo-roster-top">
+              <span class="echo-roster-name">${this.escapeHtmlText(r.title)}</span>
+              <span class="echo-style-pill style-${r.combatStyle}">${r.combatStyle}</span>
+            </div>
+            <div class="echo-roster-meta">
+              Lv ${r.level} ${this.escapeHtmlText(r.realmName)} · ${r.score.toLocaleString()} pts
+            </div>
+            <div class="echo-roster-sub">
+              <span>${this.escapeHtmlText(r.originLabel)}</span>
+              <span class="echo-clear-tag ${r.defeatedCount > 0 ? 'is-cleared' : ''}">${clearLabel}</span>
+            </div>
+          </button>
+        `;
+      })
+      .join('');
+
+    const playerLevel = this.lastHudSnap?.level ?? 1;
+    const speedPreset = this.lastHudSnap?.speedPreset ?? 'classic';
+    const arenaStats = computeSoulEchoArenaStats(selected, playerLevel, speedPreset);
+    const activeArena = this.game.getSoulEchoArenaState();
+    const inArena = Boolean(activeArena?.active);
+
+    const lootState = this.game.portalLoot.getState();
+    const netherMaterials = RARE_MATERIALS_CATALOG.filter((m) => m.source === 'nether_arena');
+    const netherHtml = netherMaterials
+      .map((def) => {
+        const qty = lootState.materials[def.id] ?? 0;
+        const unlocked = lootState.discoveredMaterialIds.includes(def.id);
+        return `
+          <div class="echo-artifact-chip ${unlocked ? 'is-unlocked' : ''}" style="--loot-accent:${def.accentHex}">
+            <div class="echo-artifact-icon">${renderLootIconSvg('material', def.accentHex, def.rarity)}</div>
+            <div class="echo-artifact-copy">
+              <div class="echo-artifact-name">${this.escapeHtmlText(def.name)}</div>
+              <div class="echo-artifact-meta">${LOOT_RARITY_META[def.rarity].label} · ${unlocked ? `Owned ×${qty}` : 'Undiscovered'}</div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const minRarityMeta = LOOT_RARITY_META[arenaStats.minDropRarity];
+    this.soulEchoDossierEl.innerHTML = `
+      <div class="echo-dossier-head" style="--echo-accent:${arenaStats.accentCssHex}">
+        <div>
+          <div class="echo-dossier-kicker">${this.escapeHtmlText(selected.originLabel)} · ${this.escapeHtmlText(selected.stageTitle)}</div>
+          <h3 class="echo-dossier-title">${this.escapeHtmlText(selected.title)}</h3>
+        </div>
+        <span class="echo-rarity-badge" style="--loot-accent:${minRarityMeta.accentHex}">
+          Guaranteed ${minRarityMeta.label}+ Nether Drop
+        </span>
+      </div>
+
+      <div class="echo-stats-grid">
+        <div class="echo-stat-box">
+          <span class="echo-stat-label">Echo Vitality</span>
+          <strong class="echo-stat-val">${arenaStats.maxHp.toLocaleString()} HP</strong>
+        </div>
+        <div class="echo-stat-box">
+          <span class="echo-stat-label">Combat Style</span>
+          <strong class="echo-stat-val">${selected.combatStyle.toUpperCase()}</strong>
+        </div>
+        <div class="echo-stat-box">
+          <span class="echo-stat-label">Peak Score / Alt</span>
+          <strong class="echo-stat-val">${selected.score.toLocaleString()} · ${selected.altitudeMeters}m</strong>
+        </div>
+        <div class="echo-stat-box">
+          <span class="echo-stat-label">Arena Bounty</span>
+          <strong class="echo-stat-val">+${arenaStats.xpReward} XP · +${arenaStats.scoreReward} pts</strong>
+        </div>
+      </div>
+
+      <div class="echo-maneuver-note">
+        <strong>Spectral Footprint:</strong> Replays ${selected.wayPoints.length} recorded serpentine waypoints from a ${selected.durationSec}s ${selected.biome} run (${selected.maxCombo}× combo, ${selected.ghostsDefeated} ghosts slain), weaving between Ghost Hound volleys, Soul Shockwaves, and Lunges. Defeating this Echo grants a timed <em>Nether Echo Resonance</em> elixir and +3% permanent XP resonance per newly discovered artifact.
+      </div>
+
+      <div class="echo-artifacts-block">
+        <div class="echo-artifacts-head">
+          <span>Unlockable Nether Artifacts</span>
+          <span>Reliquary Stockpile (${this.game.portalLoot.getPermanentResonancePct()}% Perm Resonance)</span>
+        </div>
+        <div class="echo-artifacts-grid">${netherHtml}</div>
+      </div>
+
+      <div class="echo-dossier-actions">
+        <button
+          type="button"
+          class="${inArena ? 'ghost-btn' : 'primary-cta'}"
+          id="enterSoulEchoArenaBtn"
+          data-echo-id="${this.escapeHtmlText(selected.id)}"
+        >
+          ${inArena ? 'Exit Active Spectral Arena' : `Enter Spectral Arena vs ${this.escapeHtmlText(selected.title)}`}
+        </button>
+      </div>
+    `;
+  }
+
   public openLootReliquaryModal(): void {
     this.journeyModal.classList.add('hidden');
     this.evolutionSummaryModal.classList.add('hidden');
     this.shareModal.classList.add('hidden');
     this.bestiaryModal.classList.add('hidden');
     this.soulArchivesModal.classList.add('hidden');
+    this.soulEchoArenaModal.classList.add('hidden');
     this.globalRankingModal.classList.add('hidden');
     this.portalBrowserModal.classList.add('hidden');
     this.pauseModal.classList.add('hidden');
@@ -3971,7 +4465,7 @@ export class GameUI {
           <div class="reliquary-buff-copy">
             <div class="reliquary-kicker">No Active Timed Elixir</div>
             <div class="reliquary-buff-name">Base Cultivation Speed · <strong>${effectiveMult.toFixed(2)}×</strong></div>
-            <div class="reliquary-buff-sub">Complete any Portal Mission or refine rare materials below to activate a timed 1.35×–2.65× multiplier.</div>
+            <div class="reliquary-buff-sub">Complete any Portal Mission, defeat Alpine Highland Mini-Bosses, vanquish Echoes in the Soul Echo Arena [F2], or refine rare materials below to activate a timed 1.35×–2.65× multiplier.</div>
           </div>
         </div>
       `;
@@ -4022,7 +4516,7 @@ export class GameUI {
               `;
             })
             .join('')
-        : `<p class="reliquary-empty">No portal spoils claimed yet. Enter any 3D mountain portal and clear its trial to earn unique rewards scaled to its difficulty.</p>`;
+        : `<p class="reliquary-empty">No spoils claimed yet. Clear mountain portals, vanquish Soul Echoes [F2], or defeat roaming Alpine Highland Mini-Bosses to earn rare cultivation artifacts.</p>`;
 
     this.lootReliquaryBodyEl.innerHTML = `
       ${buffCardHtml}
@@ -4035,14 +4529,14 @@ export class GameUI {
       </div>
       <div class="reliquary-section">
         <div class="reliquary-section-head">
-          <h3>Rare Materials Stockpile</h3>
-          <span class="reliquary-section-note">Higher Floors &amp; Storm Climates unlock Mythic drops</span>
+          <h3>Rare Materials &amp; Artifacts Stockpile</h3>
+          <span class="reliquary-section-note">Highland Mini-Bosses &amp; Soul Echo Arena unlock Mythic relics</span>
         </div>
         <div class="reliquary-materials-grid">${materialsHtml}</div>
       </div>
       <div class="reliquary-section">
         <div class="reliquary-section-head">
-          <h3>Recent Portal Spoils</h3>
+          <h3>Recent Artifact &amp; Portal Spoils</h3>
           <span class="reliquary-section-note">${state.totalDropsClaimed} total claimed</span>
         </div>
         <div class="reliquary-drops-list">${recentHtml}</div>
@@ -4297,6 +4791,7 @@ export class GameUI {
       !this.globalRankingModal.classList.contains('hidden') ||
       !this.bestiaryModal.classList.contains('hidden') ||
       !this.soulArchivesModal.classList.contains('hidden') ||
+      !this.soulEchoArenaModal.classList.contains('hidden') ||
       !this.lootReliquaryModal.classList.contains('hidden') ||
       !this.portalAtlasModal.classList.contains('hidden') ||
       !this.foundryConsoleModal.classList.contains('hidden') ||
@@ -4330,6 +4825,8 @@ export class GameUI {
   public destroy(): void {
     this.mobileController?.destroy();
     this.mobileController = null;
+    this.portalToolsWorkspace?.destroy();
+    this.portalToolsWorkspace = null;
     if (this.onDocMarkerPointerDown) {
       window.removeEventListener('pointerdown', this.onDocMarkerPointerDown);
       this.onDocMarkerPointerDown = undefined;
@@ -4342,6 +4839,253 @@ export class GameUI {
     window.clearTimeout(this.loreToastLeaveTimer);
     window.clearTimeout(this.beastDiscoveryTimer);
     window.clearTimeout(this.beastDiscoveryLeaveTimer);
+    window.clearTimeout(this.photoReticleTimer);
+    window.clearTimeout(this.photoShutterTimer);
+  }
+
+  private bindPhotoModeEvents(): void {
+    this.root.querySelector('#photoExitBtn')?.addEventListener('click', () => {
+      this.game.exitPhotoMode();
+    });
+    this.root.querySelector('#photoHideUiBtn')?.addEventListener('click', () => {
+      this.game.togglePhotoModeUiHidden();
+    });
+    this.photoRestoreUiBtn.addEventListener('click', () => {
+      this.game.togglePhotoModeUiHidden();
+    });
+    this.root.querySelector('#photoCaptureBtn')?.addEventListener('click', () => {
+      this.triggerPhotoModeCapture();
+    });
+    const collapseBtn = this.root.querySelector<HTMLButtonElement>('#photoDockCollapseBtn');
+    collapseBtn?.addEventListener('click', () => {
+      this.photoDockCollapsed = !this.photoDockCollapsed;
+      this.photoDockBodyEl.classList.toggle('hidden', this.photoDockCollapsed);
+      collapseBtn.textContent = this.photoDockCollapsed ? 'Show Panel' : 'Hide Panel';
+      this.game.sound.playClick();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-photo-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.dataset.photoTab as 'lens' | 'dof' | 'filter' | undefined;
+        if (!nextTab) return;
+        this.photoActiveTab = nextTab;
+        if (this.photoDockCollapsed) {
+          this.photoDockCollapsed = false;
+          this.photoDockBodyEl.classList.remove('hidden');
+          if (collapseBtn) collapseBtn.textContent = 'Hide Panel';
+        }
+        this.root.querySelectorAll<HTMLButtonElement>('[data-photo-tab]').forEach((b) => {
+          const active = b.dataset.photoTab === nextTab;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        this.root.querySelectorAll<HTMLElement>('[data-photo-panel]').forEach((panel) => {
+          panel.classList.toggle('hidden', panel.dataset.photoPanel !== nextTab);
+        });
+        this.game.sound.playClick();
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-photo-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const presetId = btn.dataset.photoPreset as PhotoCameraPresetId | undefined;
+        if (!presetId) return;
+        this.game.applyPhotoPreset(presetId);
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-photo-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const filterId = btn.dataset.photoFilter as PhotoFilterId | undefined;
+        if (!filterId) return;
+        this.game.updatePhotoSettings({ filterId });
+        this.game.sound.playClick();
+      });
+    });
+
+    const bindRange = (
+      id: string,
+      apply: (val: number) => void,
+    ) => {
+      const inp = this.root.querySelector<HTMLInputElement>(id);
+      inp?.addEventListener('input', () => {
+        const val = Number(inp.value);
+        if (Number.isFinite(val)) apply(val);
+      });
+    };
+
+    bindRange('#photoFovInput', (v) => this.game.updatePhotoSettings({ fov: v }));
+    bindRange('#photoRollInput', (v) => this.game.updatePhotoSettings({ rollDeg: v }));
+    bindRange('#photoSpeedInput', (v) => this.game.updatePhotoSettings({ moveSpeed: v }));
+    bindRange('#photoFocusDistInput', (v) => this.game.updatePhotoSettings({ focusDistance: v }));
+    bindRange('#photoApertureInput', (v) => this.game.updatePhotoSettings({ aperture: v }));
+    bindRange('#photoFocalRangeInput', (v) => this.game.updatePhotoSettings({ focalRange: v }));
+    bindRange('#photoFilterMixInput', (v) => this.game.updatePhotoSettings({ filterIntensity: v }));
+    bindRange('#photoExposureInput', (v) => this.game.updatePhotoSettings({ exposure: v }));
+    bindRange('#photoVignetteInput', (v) => this.game.updatePhotoSettings({ vignette: v }));
+    bindRange('#photoGrainInput', (v) => this.game.updatePhotoSettings({ grain: v }));
+
+    this.root.querySelector('#photoDofToggleBtn')?.addEventListener('click', () => {
+      const cur = this.game.getPhotoModeState().dofEnabled;
+      this.game.updatePhotoSettings({ dofEnabled: !cur });
+      this.game.sound.playClick();
+    });
+    this.root.querySelector('#photoFocusHeroBtn')?.addEventListener('click', () => {
+      this.game.focusPhotoOnCultivator();
+    });
+    this.root.querySelector('#photoLetterboxBtn')?.addEventListener('click', () => {
+      const cur = this.game.getPhotoModeState().letterbox;
+      this.game.updatePhotoSettings({ letterbox: !cur });
+      this.game.sound.playClick();
+    });
+    this.root.querySelector('#photoGridToggleBtn')?.addEventListener('click', () => {
+      const cur = this.game.getPhotoModeState().ruleOfThirdsGrid;
+      this.game.updatePhotoSettings({ ruleOfThirdsGrid: !cur });
+      this.game.sound.playClick();
+    });
+    this.root.querySelector('#photoStampToggleBtn')?.addEventListener('click', () => {
+      const cur = this.game.getPhotoModeState().stampTelemetry;
+      this.game.updatePhotoSettings({ stampTelemetry: !cur });
+      this.game.sound.playClick();
+    });
+
+    this.photoCaptureTrayEl.addEventListener('click', (e) => {
+      const dlBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-photo-download]');
+      if (!dlBtn?.dataset.photoDownload) return;
+      const shot = this.photoCaptures.find((s) => s.id === dlBtn.dataset.photoDownload);
+      if (shot) {
+        this.downloadCapturedShot(shot);
+      }
+    });
+  }
+
+  public flashPhotoFocusReticle(clientX: number, clientY: number, distanceMeters: number): void {
+    const distEl = this.root.querySelector<HTMLElement>('#photoReticleDist');
+    if (distEl) {
+      distEl.textContent = `${distanceMeters.toFixed(1)}m`;
+    }
+    this.photoFocusReticleEl.style.left = `${clientX}px`;
+    this.photoFocusReticleEl.style.top = `${clientY}px`;
+    this.photoFocusReticleEl.classList.remove('hidden');
+    window.clearTimeout(this.photoReticleTimer);
+    this.photoReticleTimer = window.setTimeout(() => {
+      this.photoFocusReticleEl.classList.add('hidden');
+    }, 1100);
+  }
+
+  public triggerPhotoModeCapture(): void {
+    if (!this.game.isPhotoModeActive()) return;
+    const wasHidden = this.photoModeOverlay.classList.contains('hidden');
+    if (wasHidden) return;
+    const shot = this.game.capturePhotoSnapshot();
+    if (!shot) return;
+
+    this.photoShutterFlashEl.classList.remove('is-flashing');
+    void this.photoShutterFlashEl.offsetWidth;
+    this.photoShutterFlashEl.classList.add('is-flashing');
+    window.clearTimeout(this.photoShutterTimer);
+    this.photoShutterTimer = window.setTimeout(() => {
+      this.photoShutterFlashEl.classList.remove('is-flashing');
+    }, 260);
+
+    this.photoCaptures = [shot, ...this.photoCaptures].slice(0, 4);
+    this.renderPhotoCaptureTray();
+    this.downloadCapturedShot(shot);
+    this.showToast(`Captured ${shot.zoneName} (${shot.altitudeMeters}m · ${shot.filterName})`);
+  }
+
+  private downloadCapturedShot(shot: PhotoCapturedShot): void {
+    const link = document.createElement('a');
+    link.href = shot.dataUrl;
+    link.download = shot.filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  private renderPhotoCaptureTray(): void {
+    if (this.photoCaptures.length === 0) {
+      this.photoCaptureTrayEl.classList.add('hidden');
+      this.photoCaptureTrayEl.innerHTML = '';
+      return;
+    }
+    this.photoCaptureTrayEl.classList.remove('hidden');
+    this.photoCaptureTrayEl.innerHTML = this.photoCaptures
+      .map(
+        (shot) => `
+          <button
+            type="button"
+            class="photo-shot-thumb"
+            data-photo-download="${shot.id}"
+            title="Download ${shot.filename}"
+          >
+            <img src="${shot.dataUrl}" alt="${shot.zoneName} photo" />
+            <span class="photo-shot-meta">${shot.altitudeMeters}m · PNG</span>
+          </button>
+        `,
+      )
+      .join('');
+  }
+
+  private renderPhotoModeHud(pm: NonNullable<HudSnapshot['photoMode']>): void {
+    this.photoModeOverlay.classList.remove('hidden');
+    this.photoTopBarEl.classList.toggle('hidden', pm.uiHidden);
+    this.photoDockWrapEl.classList.toggle('hidden', pm.uiHidden);
+    this.photoRestoreUiBtn.classList.toggle('hidden', !pm.uiHidden);
+    this.photoGridOverlayEl.classList.toggle('hidden', pm.uiHidden || !pm.ruleOfThirdsGrid);
+
+    this.photoMetaLineEl.textContent = `${pm.stageTitle} · ${pm.realmName} · ${pm.altitudeMeters}m · ${pm.zoneName}`;
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-photo-preset]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.photoPreset === pm.presetId);
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-photo-filter]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.photoFilter === pm.filterId);
+    });
+
+    const syncSlider = (inputId: string, valId: string, rawVal: number, text: string) => {
+      const inp = this.root.querySelector<HTMLInputElement>(inputId);
+      if (inp && document.activeElement !== inp) {
+        inp.value = String(rawVal);
+      }
+      const valEl = this.root.querySelector<HTMLElement>(valId);
+      if (valEl) valEl.textContent = text;
+    };
+
+    syncSlider('#photoFovInput', '#photoFovVal', pm.fov, `${pm.fov}°`);
+    syncSlider('#photoRollInput', '#photoRollVal', pm.rollDeg, `${pm.rollDeg}°`);
+    syncSlider('#photoSpeedInput', '#photoSpeedVal', pm.moveSpeed, `${pm.moveSpeed} m/s`);
+    syncSlider('#photoFocusDistInput', '#photoFocusDistVal', pm.focusDistance, `${pm.focusDistance.toFixed(1)}m`);
+    syncSlider('#photoApertureInput', '#photoApertureVal', pm.aperture, `${Math.round(pm.aperture * 100)}%`);
+    syncSlider('#photoFocalRangeInput', '#photoFocalRangeVal', pm.focalRange, `${pm.focalRange.toFixed(1)}m`);
+    syncSlider('#photoFilterMixInput', '#photoFilterMixVal', pm.filterIntensity, `${Math.round(pm.filterIntensity * 100)}%`);
+    syncSlider('#photoExposureInput', '#photoExposureVal', pm.exposure, pm.exposure.toFixed(2));
+    syncSlider('#photoVignetteInput', '#photoVignetteVal', pm.vignette, `${Math.round(pm.vignette * 100)}%`);
+    syncSlider('#photoGrainInput', '#photoGrainVal', pm.grain, `${Math.round(pm.grain * 100)}%`);
+
+    const fstopEl = this.root.querySelector<HTMLElement>('#photoFStopVal');
+    if (fstopEl) fstopEl.textContent = pm.fStopLabel;
+
+    const dofBtn = this.root.querySelector<HTMLButtonElement>('#photoDofToggleBtn');
+    if (dofBtn) {
+      dofBtn.classList.toggle('is-on', pm.dofEnabled);
+      dofBtn.textContent = pm.dofEnabled ? 'Bokeh DOF: On' : 'Bokeh DOF: Off';
+    }
+    const letterBtn = this.root.querySelector<HTMLButtonElement>('#photoLetterboxBtn');
+    if (letterBtn) {
+      letterBtn.classList.toggle('is-on', pm.letterbox);
+      letterBtn.textContent = pm.letterbox ? '2.39:1 Scope: On' : '2.39:1 Scope: Off';
+    }
+    const gridBtn = this.root.querySelector<HTMLButtonElement>('#photoGridToggleBtn');
+    if (gridBtn) {
+      gridBtn.classList.toggle('is-on', pm.ruleOfThirdsGrid);
+      gridBtn.textContent = pm.ruleOfThirdsGrid ? 'Thirds Grid: On' : 'Thirds Grid: Off';
+    }
+    const stampBtn = this.root.querySelector<HTMLButtonElement>('#photoStampToggleBtn');
+    if (stampBtn) {
+      stampBtn.classList.toggle('is-on', pm.stampTelemetry);
+      stampBtn.textContent = pm.stampTelemetry ? 'Altitude Stamp: On' : 'Altitude Stamp: Off';
+    }
   }
 
   public isModalOpen(): boolean {
@@ -4355,6 +5099,7 @@ export class GameUI {
       !this.evolutionSummaryModal.classList.contains('hidden') ||
       !this.bestiaryModal.classList.contains('hidden') ||
       !this.soulArchivesModal.classList.contains('hidden') ||
+      !this.soulEchoArenaModal.classList.contains('hidden') ||
       !this.lootReliquaryModal.classList.contains('hidden') ||
       !this.portalAtlasModal.classList.contains('hidden') ||
       !this.foundryConsoleModal.classList.contains('hidden') ||
@@ -4387,6 +5132,7 @@ export class GameUI {
     this.journeyModal.classList.add('hidden');
     this.bestiaryModal.classList.add('hidden');
     this.soulArchivesModal.classList.add('hidden');
+    this.soulEchoArenaModal.classList.add('hidden');
     this.lootReliquaryModal.classList.add('hidden');
     this.portalAtlasModal.classList.add('hidden');
     this.foundryConsoleModal.classList.add('hidden');
@@ -5166,15 +5912,27 @@ export class GameUI {
   public renderHud(snap: HudSnapshot): void {
     this.lastHudSnap = snap;
 
-    this.titleOverlay.classList.toggle('hidden', snap.mode !== 'title');
-    this.playingHud.classList.toggle('hidden', snap.mode === 'title');
+    const inPhotoMode = Boolean(snap.photoMode?.active);
+
+    this.titleOverlay.classList.toggle('hidden', snap.mode !== 'title' || inPhotoMode);
+    this.playingHud.classList.toggle('hidden', snap.mode === 'title' || inPhotoMode);
     this.playBottomHud.classList.toggle(
       'hidden',
-      snap.mode !== 'playing' && snap.mode !== 'paused',
+      inPhotoMode || (snap.mode !== 'playing' && snap.mode !== 'paused'),
     );
-    this.builderDockWrap.classList.toggle('hidden', snap.mode !== 'builder');
-    this.pauseModal.classList.toggle('hidden', snap.mode !== 'paused');
-    this.gameOverModal.classList.toggle('hidden', snap.mode !== 'gameover');
+    this.builderDockWrap.classList.toggle('hidden', snap.mode !== 'builder' || inPhotoMode);
+    this.pauseModal.classList.toggle('hidden', snap.mode !== 'paused' || inPhotoMode);
+    this.gameOverModal.classList.toggle('hidden', snap.mode !== 'gameover' || inPhotoMode);
+    if (inPhotoMode && snap.photoMode) {
+      this.closeMinimapMarkerPopover();
+      this.clearCombatTaunt();
+      this.sentryStealthBannerEl.classList.add('hidden');
+      this.fpvReticleEl.classList.add('hidden');
+      this.renderPhotoModeHud(snap.photoMode);
+      return;
+    }
+    this.photoModeOverlay.classList.add('hidden');
+
     if (snap.mode !== 'playing') {
       this.closeMinimapMarkerPopover();
       this.clearCombatTaunt();
@@ -5222,11 +5980,19 @@ export class GameUI {
     this.scoreValEl.textContent = String(snap.score);
     this.peaksValEl.textContent = `${snap.visitedCount}/${snap.totalLandmarks}`;
     this.altValEl.textContent = `${snap.altitude}m`;
-    this.zoneBadgeEl.textContent = snap.mode === 'builder' ? snap.formationName : snap.zoneName;
+    const arenaHud = snap.soulEchoArena?.active ? snap.soulEchoArena : null;
+    this.pauseExitArenaBtn.classList.toggle('hidden', !arenaHud);
+    this.zoneBadgeEl.textContent = arenaHud
+      ? `Spectral Coliseum · ${arenaHud.echoTitle}`
+      : snap.mode === 'builder'
+        ? snap.formationName
+        : snap.zoneName;
 
     // Realm Environment Climate Hazard readout
     this.envHazardEl.className = `env-hazard-line ${snap.isSheltered ? 'is-sheltered' : `severity-${snap.envHazardSeverity}`}`;
-    if (snap.isSheltered) {
+    if (arenaHud) {
+      this.envHazardEl.textContent = `Soul Echo Arena · 1v1 Spectral Duel · [Esc] Pause/Exit`;
+    } else if (snap.isSheltered) {
       this.envHazardEl.textContent = `${snap.weatherLabel} · Shrine Shelter (Restoring HP & Qi)`;
     } else if (snap.envHpDrainPerSec > 0) {
       this.envHazardEl.textContent = `${snap.weatherLabel} · ${snap.envHazardName} · -${snap.envHpDrainPerSec.toFixed(1)} HP/s`;
@@ -5241,7 +6007,7 @@ export class GameUI {
     });
 
     // Dynamic Top-HUD 'Portal Distance' indicator for the 12 Trial Peak portals
-    const portal = snap.mode === 'builder' ? null : snap.nearestPeakPortal;
+    const portal = snap.mode === 'builder' || arenaHud ? null : snap.nearestPeakPortal;
     this.portalDistEl.classList.toggle('hidden', !portal);
     if (portal) {
       const accentHex = `#${portal.accentHex.toString(16).padStart(6, '0')}`;
@@ -5342,8 +6108,9 @@ export class GameUI {
     );
     this.combatVignetteEl.style.setProperty('--hurt-alpha', snap.mode === 'playing' ? snap.recentHurtPulse.toFixed(2) : '0');
 
-    // Engaged hostile / Boss Mode health bar (top-center)
-    const showHostile = snap.mode === 'playing' && snap.nearbyHostileName !== null;
+    // Engaged hostile / Soul Echo Arena / Boss Mode health bar (top-center)
+    const activeArena = snap.mode === 'playing' && snap.soulEchoArena?.active ? snap.soulEchoArena : null;
+    const showHostile = Boolean(activeArena) || (snap.mode === 'playing' && snap.nearbyHostileName !== null);
     this.hostileBarWrap.classList.toggle('hidden', !showHostile);
 
     // Keep upper-center climate log, side combat log, & compliment whisper clean outside gameplay
@@ -5361,14 +6128,71 @@ export class GameUI {
         this.syncCombatLogVisibility(false, false);
       }
     } else {
-      const isBossOverlay = showHostile && (snap.nearbyHostileIsHighTier || snap.nearbyHostileBoss);
+      const isBossOverlay = showHostile && (Boolean(activeArena) || snap.nearbyHostileIsHighTier || snap.nearbyHostileBoss);
       this.climateLogStackEl.classList.toggle('has-ambush', showAmbush && !showHostile);
       this.climateLogStackEl.classList.toggle('has-hostile', showHostile && !isBossOverlay);
       this.climateLogStackEl.classList.toggle('has-boss', isBossOverlay);
       this.syncCombatLogVisibility(snap.mode === 'playing', showHostile);
     }
 
-    if (showHostile && snap.nearbyHostileName) {
+    if (activeArena) {
+      const curHp = Math.max(0, Math.ceil(activeArena.hp));
+      const maxHp = Math.max(1, Math.ceil(activeArena.maxHp));
+      const hpPct = Math.max(0, Math.min(100, (curHp / maxHp) * 100));
+
+      this.hostileBarWrap.classList.add('is-boss', 'is-ghost', 'is-boss-mode', 'boss-theme-purple');
+      this.hostileBarWrap.classList.remove('is-mini-boss', 'boss-theme-gold');
+      this.hostileBarWrap.classList.toggle('is-critical', hpPct <= 25);
+
+      this.hostileBossHeaderEl.classList.remove('hidden');
+      this.hostileHpTrackEl.classList.add('hidden');
+      this.bossSegmentShellEl.classList.remove('hidden');
+      this.bossSegmentMetaEl.classList.remove('hidden');
+
+      if (this.lastBossTargetId !== -9999) {
+        this.lastBossTargetId = -9999;
+        this.bossLagPct = hpPct;
+      } else {
+        this.bossLagPct = hpPct > this.bossLagPct ? hpPct : this.bossLagPct + (hpPct - this.bossLagPct) * 0.22;
+      }
+      this.bossHpLagFillEl.style.width = `${this.bossLagPct.toFixed(1)}%`;
+
+      this.hostileBossBadgeEl.textContent =
+        activeArena.phase === 'victory'
+          ? 'SOUL ECHO VANQUISHED'
+          : activeArena.phase === 'defeat'
+            ? 'ARENA RETREAT'
+            : 'SOUL ECHO ARENA · 1v1 DUEL';
+      this.hostileBossTierEl.textContent = `LV ${activeArena.echoLevel} · ${activeArena.echoStyle.toUpperCase()} · ${activeArena.elapsedSec.toFixed(1)}s`;
+      this.hostileNameEl.textContent = activeArena.echoTitle;
+      this.hostileHpTextEl.textContent = `${curHp.toLocaleString()} / ${maxHp.toLocaleString()} HP`;
+
+      const segs = computeBossBarSegments(maxHp, curHp, 1.5, true);
+      if (this.bossSegmentFills.length !== segs.segmentCount) {
+        this.bossSegmentTrackEl.innerHTML = '';
+        this.bossSegmentFills = [];
+        this.bossSegmentTrackEl.style.setProperty('--boss-seg-count', String(segs.segmentCount));
+        for (let i = 0; i < segs.segmentCount; i++) {
+          const cell = document.createElement('div');
+          cell.className = 'boss-hp-seg';
+          const fill = document.createElement('div');
+          fill.className = 'boss-hp-seg-fill';
+          cell.appendChild(fill);
+          this.bossSegmentTrackEl.appendChild(cell);
+          this.bossSegmentFills.push(fill);
+        }
+      }
+      for (let i = 0; i < segs.segmentCount; i++) {
+        const pct = Math.round(segs.segmentFills[i] * 1000) / 10;
+        const fillEl = this.bossSegmentFills[i];
+        fillEl.style.width = `${pct}%`;
+        fillEl.parentElement?.classList.toggle('is-empty', pct <= 0.1);
+        fillEl.parentElement?.classList.toggle('is-active-edge', pct > 0.1 && pct < 99.9);
+      }
+      this.bossSegmentMetaEl.textContent = activeArena.lastDropSummary
+        ? `UNLOCKED: ${activeArena.lastDropSummary}`
+        : `${segs.activeSegments} / ${segs.segmentCount} ECHO BARS · ${activeArena.echoOrigin}`;
+    } else if (showHostile && snap.nearbyHostileName) {
       const isGhost = snap.nearbyHostileFaction === 'ghost_clan';
       const isBossMode = snap.nearbyHostileIsHighTier || snap.nearbyHostileBoss;
       // Purple glow for Soul Clan bosses/wraiths & arcane elders; Gold glow for Peak Guardians & Apex wild beasts
@@ -5378,6 +6202,7 @@ export class GameUI {
       const hpPct = Math.max(0, Math.min(100, (snap.nearbyHostileHp / maxHp) * 100));
 
       this.hostileBarWrap.classList.toggle('is-boss', snap.nearbyHostileBoss);
+      this.hostileBarWrap.classList.toggle('is-mini-boss', Boolean(snap.nearbyHostileMiniBoss));
       this.hostileBarWrap.classList.toggle('is-ghost', isGhost);
       this.hostileBarWrap.classList.toggle('is-boss-mode', isBossMode);
       this.hostileBarWrap.classList.toggle('boss-theme-purple', isBossMode && usePurpleGlow);
@@ -5402,9 +6227,11 @@ export class GameUI {
           ? isGhost
             ? 'BOSS MODE · SOUL HALL'
             : 'BOSS MODE · GUARDIAN'
-          : isGhost
-            ? 'HIGH-TIER · SOUL CLAN'
-            : 'HIGH-TIER · APEX FOE';
+          : snap.nearbyHostileMiniBoss
+            ? `MINI-BOSS · ${snap.nearbyHostileTitle || 'HIGHLAND ELITE'}`
+            : isGhost
+              ? 'HIGH-TIER · SOUL CLAN'
+              : 'HIGH-TIER · APEX FOE';
         this.hostileBossTierEl.textContent = `${snap.difficultyTierLabel} · ${snap.nearbyHostileHpMult.toFixed(1)}× HP · ${snap.difficultyDamageMult.toFixed(1)}× ATK`;
 
         this.hostileNameEl.textContent = snap.nearbyHostileName;
@@ -6519,12 +7346,47 @@ export class GameUI {
       );
     }
 
-    // Wild Mountain Beasts, Peak Guardians & Soul Clan Ghosts
+    // Wild Mountain Beasts, Roaming Alpine Mini-Bosses, Peak Guardians & Soul Clan Ghosts
     for (const bst of snap.beasts) {
       const bx = (bst.x - snap.headX) * mapZoom;
       const bz = (bst.z - snap.headZ) * mapZoom;
       if (bx * bx + bz * bz > radius * radius) continue;
-      if (bst.kind === 'soul_elder' || bst.kind === 'guardian') {
+      if (bst.isMiniBoss) {
+        const s = bst.aggro ? 5.6 : 5.0;
+        const pulse = 0.5 + 0.5 * Math.sin(nowSec * 4.5 + bx);
+        ctx.save();
+        ctx.translate(bx, bz);
+        ctx.rotate(-rot);
+
+        // Soft frost-gold beacon ring so roaming alpine mini-bosses stand out clearly on radar
+        ctx.strokeStyle = bst.aggro
+          ? `rgba(242, 193, 78, ${(0.45 + pulse * 0.45).toFixed(2)})`
+          : `rgba(56, 189, 248, ${(0.35 + pulse * 0.35).toFixed(2)})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, s + 2.2 + pulse * 1.4, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Crowned gold/frost-cyan diamond crest
+        ctx.fillStyle = bst.aggro ? '#f2c14e' : '#38bdf8';
+        ctx.strokeStyle = '#07111a';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(0, -s);
+        ctx.lineTo(s * 0.85, 0);
+        ctx.lineTo(0, s);
+        ctx.lineTo(-s * 0.85, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Inner radiant jewel
+        ctx.fillStyle = bst.aggro ? '#fff4c2' : '#f2c14e';
+        ctx.beginPath();
+        ctx.arc(0, 0, 1.75, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (bst.kind === 'soul_elder' || bst.kind === 'guardian') {
         const s = 4.8;
         ctx.fillStyle = bst.kind === 'soul_elder' ? '#e879f9' : bst.aggro ? '#ff5ef5' : '#c06bff';
         ctx.strokeStyle = bst.kind === 'soul_elder' ? '#38f2a8' : '#ffe066';
@@ -6725,6 +7587,40 @@ export class GameUI {
       ctx.restore();
     }
 
+    // Spectral Soul Echo Arena circular perimeter + pulsing Ghost Echo icon
+    if (snap.soulEchoArena?.active) {
+      const a = snap.soulEchoArena;
+      const acx = (a.centerX - snap.headX) * mapZoom;
+      const acz = (a.centerZ - snap.headZ) * mapZoom;
+      const arPx = a.arenaRadius * mapZoom;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.08)';
+      ctx.strokeStyle = a.echoAccentHex || '#38f2a8';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(acx, acz, arPx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const ex = (a.echoX - snap.headX) * mapZoom;
+      const ez = (a.echoZ - snap.headZ) * mapZoom;
+      ctx.translate(ex, ez);
+      ctx.fillStyle = a.echoAccentHex || '#c084fc';
+      ctx.strokeStyle = '#071014';
+      ctx.lineWidth = 1.4;
+      const pulseR = 4.6 + Math.sin(nowSec * 6.5) * 1.1;
+      ctx.beginPath();
+      ctx.moveTo(0, -pulseR);
+      ctx.lineTo(pulseR * 0.8, 0);
+      ctx.lineTo(0, pulseR);
+      ctx.lineTo(-pulseR * 0.8, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Player-placed Persistent Marker pin (always rendered above radar features)
     if (persistentMarker) {
       this.drawPersistentMarkerPin(
@@ -6738,7 +7634,11 @@ export class GameUI {
       );
     }
 
-    if (snap.globalRankingPortal) {
+    if (snap.soulEchoArena?.active) {
+      this.minimapCaptionEl.textContent = '⚔ SOUL ECHO ARENA · 1v1 DUEL';
+      this.minimapCaptionEl.classList.add('is-ranking-active');
+      this.minimapCaptionEl.classList.remove('is-stronghold-nearby', 'is-stronghold-danger', 'is-marker-active');
+    } else if (snap.globalRankingPortal) {
       const secLeft = Math.max(0, Math.ceil(snap.globalRankingPortal.timeRemainingSec));
       this.minimapCaptionEl.textContent = `★ RANKING PORTAL · ${secLeft}s`;
       this.minimapCaptionEl.classList.add('is-ranking-active');
@@ -7256,6 +8156,24 @@ export class GameUI {
       this.portalMissionViewMode = false;
       this.portalWorldOrbitMode = !this.portalWorldOrbitMode;
       this.renderPortalChromiumBrowser(false);
+    });
+
+    this.chromiumToolsBtn.addEventListener('click', () => {
+      this.game.sound.playClick();
+      this.portalBrowserSettingsMode = false;
+      this.portalMissionViewMode = false;
+      this.portalWorldOrbitMode = false;
+      const active = this.game.portalBrowser.getActiveTab();
+      if (parseToolsRoute(active.url) !== null) {
+        if (this.game.portalBrowser.canGoBack()) {
+          this.game.portalBrowser.goBack();
+        } else {
+          this.game.portalBrowser.navigateActiveTab('chrome://newtab');
+        }
+      } else {
+        this.game.portalBrowser.navigateActiveTab('chrome://tools');
+      }
+      this.renderPortalChromiumBrowser(true);
     });
 
     this.chromiumBookmarkBtn.addEventListener('click', (e) => {
@@ -9715,8 +10633,18 @@ export class GameUI {
     this.chromiumSettingsBtn.classList.toggle('is-active', this.portalBrowserSettingsMode);
     this.chromiumStandaloneBtn.textContent = this.portalBrowserStandalone ? 'Windowed' : 'Fullscreen';
 
+    const toolsRoute = parseToolsRoute(activeTab.url);
+    const showToolsPanel =
+      toolsRoute !== null &&
+      !this.portalMissionViewMode &&
+      !this.portalBrowserSettingsMode &&
+      !this.portalWorldOrbitMode;
+    this.chromiumToolsBtn.classList.toggle('is-active', showToolsPanel);
+
     this.chromiumMissionPanelEl.classList.toggle('hidden', !this.portalMissionViewMode);
     this.chromiumSettingsPanelEl.classList.toggle('hidden', !this.portalBrowserSettingsMode);
+    this.chromiumToolsPanelEl.classList.toggle('hidden', !showToolsPanel);
+    this.chromiumViewportFrame.classList.toggle('hidden', showToolsPanel);
     this.chromiumOtherworldEl.classList.toggle(
       'hidden',
       this.portalMissionViewMode || this.portalBrowserSettingsMode || !this.portalWorldOrbitMode,
@@ -9727,6 +10655,9 @@ export class GameUI {
     }
     if (this.portalBrowserSettingsMode) {
       this.renderBrowserSettingsPanel();
+    }
+    if (showToolsPanel && toolsRoute) {
+      this.portalToolsWorkspace?.setActiveTool(toolsRoute, false);
     }
 
     this.chromiumTabListEl.innerHTML = allTabs
@@ -9826,6 +10757,12 @@ export class GameUI {
         : this.portalWorldOrbitMode
           ? `Tab Overview · ${allTabs.length} open tabs`
           : `${activeTab.title} · ${engineName} · ${settings.zoomPercent}%`;
+
+    if (showToolsPanel) {
+      this.chromiumLoadingBarEl.classList.add('hidden');
+      this.chromiumStatusTextEl.textContent = `File & Document Tools · ${activeTab.title}`;
+      return;
+    }
 
     const newTabCtx =
       activeTab.url === 'chrome://newtab' ? this.game.getNewTabCultivationSnapshot() : undefined;

@@ -1672,6 +1672,11 @@ export interface BeastRig {
   glowMat: THREE.MeshStandardMaterial;
   hpBarGroup: THREE.Group;
   hpFillMesh: THREE.Mesh;
+  hpFillMat: THREE.MeshBasicMaterial;
+  defaultHpFillColor: number;
+  miniBossGroup: THREE.Group | null;
+  miniBossAuraRing: THREE.Mesh | null;
+  miniBossAuraMat: THREE.MeshBasicMaterial | null;
 }
 
 /**
@@ -2238,18 +2243,80 @@ export function createBeastModel(res: ModelResources, kind: BeastKind): BeastRig
         : kind === 'guardian'
           ? 0xc084fc
           : 0xff5a45;
-  const hpFillMesh = new THREE.Mesh(
-    hpFillGeo,
-    new THREE.MeshBasicMaterial({
-      color: hpFillColor,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
+  const hpFillMat = new THREE.MeshBasicMaterial({
+    color: hpFillColor,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const hpFillMesh = new THREE.Mesh(hpFillGeo, hpFillMat);
   hpFillMesh.position.set(-barWidth / 2, 0, 0.01);
   hpBarGroup.add(barBg, hpFillMesh);
   hpBarGroup.visible = false;
   group.add(hpBarGroup);
+
+  // Alpine Highland Mini-Boss elite crown + ground runic sigil (toggled visible per pooled instance)
+  let miniBossGroup: THREE.Group | null = null;
+  let miniBossAuraRing: THREE.Mesh | null = null;
+  let miniBossAuraMat: THREE.MeshBasicMaterial | null = null;
+  if (kind === 'wolf' || kind === 'boar' || kind === 'eagle') {
+    miniBossGroup = new THREE.Group();
+    miniBossGroup.position.set(0, kind === 'eagle' ? 2.55 : kind === 'boar' ? 1.82 : 1.72, kind === 'eagle' ? 0.35 : 0.48);
+
+    const crownGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xf2c14e,
+      emissive: 0xb45309,
+      emissiveIntensity: 0.45,
+      roughness: 0.22,
+      metalness: 0.86,
+    });
+    const crownGemMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 1.8,
+      roughness: 0.14,
+      metalness: 0.32,
+    });
+
+    const crownBand = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.042, 6, 18), crownGoldMat);
+    crownBand.rotation.x = Math.PI / 2;
+    miniBossGroup.add(crownBand);
+
+    const spireGeo = new THREE.ConeGeometry(0.065, 0.28, 4);
+    for (let i = 0; i < 4; i++) {
+      const ang = (i * Math.PI) / 2;
+      const spire = new THREE.Mesh(spireGeo, crownGoldMat);
+      spire.position.set(Math.cos(ang) * 0.28, 0.16, Math.sin(ang) * 0.28);
+      miniBossGroup.add(spire);
+    }
+
+    const crownGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), crownGemMat);
+    crownGem.position.set(0, 0.24, 0);
+    miniBossGroup.add(crownGem);
+
+    const orbitalHalo = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.028, 6, 24), crownGemMat);
+    orbitalHalo.rotation.x = Math.PI * 0.38;
+    miniBossGroup.add(orbitalHalo);
+
+    miniBossGroup.visible = false;
+    bodyGroup.add(miniBossGroup);
+
+    miniBossAuraMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const auraGeo = new THREE.RingGeometry(1.18, 1.48, 28);
+    auraGeo.rotateX(-Math.PI / 2);
+    miniBossAuraRing = new THREE.Mesh(auraGeo, miniBossAuraMat);
+    miniBossAuraRing.position.set(0, 0.07, 0);
+    miniBossAuraRing.visible = false;
+    miniBossAuraRing.castShadow = false;
+    miniBossAuraRing.receiveShadow = false;
+    group.add(miniBossAuraRing);
+  }
 
   enableShadows(bodyGroup, res.castShadows);
   shadow.castShadow = false;
@@ -2260,6 +2327,14 @@ export function createBeastModel(res: ModelResources, kind: BeastKind): BeastRig
       o.receiveShadow = false;
     }
   });
+  if (miniBossGroup) {
+    miniBossGroup.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        o.castShadow = false;
+        o.receiveShadow = false;
+      }
+    });
+  }
 
   return {
     kind,
@@ -2272,6 +2347,11 @@ export function createBeastModel(res: ModelResources, kind: BeastKind): BeastRig
     glowMat,
     hpBarGroup,
     hpFillMesh,
+    hpFillMat,
+    defaultHpFillColor: hpFillColor,
+    miniBossGroup,
+    miniBossAuraRing,
+    miniBossAuraMat,
   };
 }
 

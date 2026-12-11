@@ -84,6 +84,12 @@ export const PORTAL_BOOKMARKS: PortalBookmark[] = [
     accentHex: '#a78bfa',
   },
   {
+    title: 'File Tools',
+    url: 'chrome://tools',
+    badge: '⚒',
+    accentHex: '#38bdf8',
+  },
+  {
     title: 'chrome://version',
     url: 'chrome://version',
     badge: '⚙',
@@ -314,10 +320,22 @@ export function isTrackableHistoryUrl(rawUrl: string): boolean {
     lower === 'chrome://settings' ||
     lower === 'chrome://history' ||
     lower === 'chrome://bookmarks' ||
+    lower === 'chrome://tools' ||
+    lower === 'chrome://image-tools' ||
+    lower === 'chrome://zip-tools' ||
+    lower === 'chrome://pdf-tools' ||
+    lower === 'chrome://pdf-reader' ||
+    lower === 'chrome://doc-reader' ||
     lower === 'serpent://newtab' ||
     lower === 'serpent://settings' ||
     lower === 'serpent://history' ||
-    lower === 'serpent://bookmarks'
+    lower === 'serpent://bookmarks' ||
+    lower === 'serpent://tools' ||
+    lower === 'serpent://image-tools' ||
+    lower === 'serpent://zip-tools' ||
+    lower === 'serpent://pdf-tools' ||
+    lower === 'serpent://pdf-reader' ||
+    lower === 'serpent://doc-reader'
   ) {
     return false;
   }
@@ -644,6 +662,12 @@ export function resolveOmniboxInput(
       history: 'Browsing History — chrome://history',
       'peaks-atlas': 'Serpent Peaks Continental Atlas',
       bookmarks: 'Portal Bookmarks',
+      tools: 'File & Document Tools',
+      'image-tools': 'Image Converter & Studio',
+      'zip-tools': 'ZIP Archive Studio',
+      'pdf-tools': 'PDF Toolkit',
+      'pdf-reader': 'PDF Reader',
+      'doc-reader': 'Document Reader & Converter',
     };
     return {
       url: `chrome://${slug}`,
@@ -2779,6 +2803,7 @@ export class PortalChromiumManager {
     <header class="topbar">
       <span class="brand-wordmark">${escapeHtml(activeProfile.name)}</span>
       <nav class="top-nav" aria-label="Browser Shortcuts">
+        <button type="button" class="nav-link" data-url="chrome://tools">File Tools</button>
         <button type="button" class="nav-link" data-url="chrome://history">History</button>
         <button type="button" class="nav-link" data-url="chrome://bookmarks">Bookmarks</button>
         <button type="button" class="nav-link" data-url="chrome://peaks-atlas">Peaks Atlas</button>

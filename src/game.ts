@@ -85,6 +85,17 @@ import {
   shiftPortalsAfterMission,
 } from './formations';
 import { PortalLootDrop, PortalLootManager, RARE_MATERIALS_CATALOG } from './loot';
+import {
+  HIGHLAND_MINI_BOSS_RECYCLE_DISTANCE,
+  HighlandMiniBossArchetype,
+  computeMiniBossPatrolHeading,
+  computeMiniBossStats,
+  findAlpineHighlandSpawnSpot,
+  getHighlandMiniBossArchetypeById,
+  getTargetHighlandMiniBossCount,
+  pickHighlandMiniBossArchetype,
+  resolveMiniBossArtifactRarity,
+} from './highlandMiniBoss';
 import { PortalMissionDef, PortalMissionManager, SOUL_TARGET_COUNT } from './missions';
 import {
   MountainLandmark,
@@ -164,6 +175,38 @@ import {
   unlockSoulArchiveEntry,
 } from './sentries';
 import { RenderSnakeState, SnakePose3D, WorldEngine } from './world';
+import {
+  GhostRunSnapshot,
+  SoulEchoArenaState,
+  applyDamageToSoulEcho,
+  createGhostRunSnapshot,
+  createSoulEchoArenaState,
+  findSoulEchoArenaSpot,
+  loadSoulEchoRuns,
+  mapSoulEchoAiModeToBeastState,
+  recordSoulEchoVictory,
+  resolveNetherArenaArtifactRarity,
+  saveSoulEchoRun,
+  stepSoulEchoArena,
+} from './soulEchoArena';
+import {
+  type PhotoCameraPresetId,
+  type PhotoCapturedShot,
+  type PhotoFlightInput,
+  type PhotoModeState,
+  type PhotoSubjectPose,
+  applyPhotoCameraPreset,
+  applyPhotoLookDelta,
+  clampPhotoFov,
+  clampPhotoRoll,
+  computeDistanceToSubject,
+  computeDofShaderParams,
+  createDefaultPhotoModeState,
+  formatPhotoCaptureStamp,
+  getPhotoFilterPreset,
+  initializePhotoCameraFromPose,
+  stepPhotoFreeCamera,
+} from './photoMode';
 
 interface PathSample {
   x: number;
@@ -655,6 +698,53 @@ export class SnakeGameController {
   private hudEmitAccum = 0;
   private minimapEmitAccum = 0;
   private persistentMarker: PersistentMarkerPin | null = null;
+
+  // Spectral Soul Echo Arena & Past Ghost Run Roster
+  private soulEchoRuns: GhostRunSnapshot[] = loadSoulEchoRuns();
+  private soulEchoArena: SoulEchoArenaState | null = null;
+  private soulEchoSavedWorldState: {
+    headX: number;
+    headY: number;
+    headZ: number;
+    heading: number;
+    hp: number;
+    maxHp: number;
+    qi: number;
+    maxQi: number;
+    stamina: number;
+    currentSpeed: number;
+    beasts: WildBeast[];
+    rollingBoulders: RollingBoulder[];
+    orbs: CollectibleOrb[];
+    fissures: GroundFissure[];
+    projectiles: MagicProjectile[];
+    shockwaves: ShockwaveEffect[];
+    pathHistory: PathSample[];
+    totalTravelDist: number;
+    clanHeatValue: number;
+    ghostAmbushTimer: number;
+  } | null = null;
+  private recentRunTrailSamples: Array<{
+    x: number;
+    z: number;
+    heading: number;
+    boost?: boolean;
+  }> = [];
+  private trailSampleAccum = 0;
+  private runStartTimeSec = 0;
+
+  // Cinematic Photo Mode state
+  private photoMode: PhotoModeState = createDefaultPhotoModeState();
+  private photoReturnMode: GameMode = 'playing';
+  private photoFlightInput: PhotoFlightInput = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    fast: false,
+  };
 
   constructor(
     container: HTMLElement,
@@ -1176,6 +1266,7 @@ export class SnakeGameController {
   // ==================== GAME FLOW & JOURNEY ====================
 
   public startGame(): void {
+    this.exitPhotoModeQuietly();
     this.sound.unlock();
     this.sound.setPausedDuck(false);
     this.sound.playClick();
@@ -1228,6 +1319,7 @@ export class SnakeGameController {
   }
 
   public resetJourney(): void {
+    this.exitPhotoModeQuietly();
     this.sound.unlock();
     this.sound.setPausedDuck(false);
     this.sound.playClick();
@@ -1257,6 +1349,7 @@ export class SnakeGameController {
   }
 
   public enterBuilder(): void {
+    this.exitPhotoModeQuietly();
     this.sound.unlock();
     this.sound.setPausedDuck(false);
     this.sound.playClick();
@@ -1270,6 +1363,7 @@ export class SnakeGameController {
   }
 
   public returnToTitle(): void {
+    this.exitPhotoModeQuietly();
     this.sound.setPausedDuck(false);
     this.sound.playClick();
     this.pendingEvolutionSummary = null;
@@ -1282,6 +1376,10 @@ export class SnakeGameController {
   }
 
   public togglePause(): void {
+    if (this.photoMode.active) {
+      this.exitPhotoMode();
+      return;
+    }
     if (this.mode === 'playing') {
       this.mode = 'paused';
       this.clearHeldInputs();
@@ -1294,6 +1392,245 @@ export class SnakeGameController {
       this.sound.playClick();
       this.emitHud();
     }
+  }
+
+  // ==================== CINEMATIC PHOTO MODE ====================
+
+  private exitPhotoModeQuietly(): void {
+    if (!this.photoMode.active) return;
+    this.photoMode = { ...this.photoMode, active: false, uiHidden: false };
+    this.clearPhotoFlightInput();
+    this.world.setPhotoModeState(null);
+  }
+
+  private clearPhotoFlightInput(): void {
+    this.photoFlightInput.forward = false;
+    this.photoFlightInput.backward = false;
+    this.photoFlightInput.left = false;
+    this.photoFlightInput.right = false;
+    this.photoFlightInput.up = false;
+    this.photoFlightInput.down = false;
+    this.photoFlightInput.fast = false;
+  }
+
+  private getPhotoSubjectPose(): PhotoSubjectPose {
+    const stage = getStageForLevel(this.level);
+    const magic = getMagicTierForLevel(this.level);
+    return {
+      x: this.headX,
+      y: this.headY,
+      z: this.headZ,
+      heading: this.heading,
+      isHuman: this.level >= MAX_EVOLUTION_LEVEL,
+      altitudeMeters: Math.max(0, Math.round((this.headY - WATER_LEVEL) * 14)),
+      level: this.level,
+      stageTitle: stage.title,
+      realmName: magic.realmName,
+      zoneName: getZoneNameAt(this.headX, this.headZ, this.formation.biome),
+      biome: this.formation.biome,
+    };
+  }
+
+  public isPhotoModeActive(): boolean {
+    return this.photoMode.active;
+  }
+
+  public getPhotoModeState(): PhotoModeState {
+    return { ...this.photoMode, pos: { ...this.photoMode.pos } };
+  }
+
+  public enterPhotoMode(): boolean {
+    if (this.photoMode.active) return true;
+    if (this.mode !== 'playing' && this.mode !== 'paused') {
+      this.onToast('Photo Mode is available during a mountain cultivation run.');
+      return false;
+    }
+
+    this.photoReturnMode = this.mode;
+    this.clearHeldInputs();
+    this.clearPhotoFlightInput();
+    const camPose = this.world.getCurrentCameraPose();
+    const subject = this.getPhotoSubjectPose();
+    this.photoMode = initializePhotoCameraFromPose(
+      this.photoMode,
+      camPose.pos,
+      camPose.lookAt,
+      camPose.fov,
+      subject,
+    );
+    this.world.setPhotoModeState(this.photoMode);
+    this.sound.unlock();
+    this.sound.playClick();
+    this.emitHud();
+    this.onToast('Photo Mode active — Drag to look, WASD/E/Q to fly, click subject to focus.');
+    return true;
+  }
+
+  public exitPhotoMode(): void {
+    if (!this.photoMode.active) return;
+    this.photoMode = { ...this.photoMode, active: false, uiHidden: false };
+    this.clearPhotoFlightInput();
+    this.world.setPhotoModeState(null);
+    this.mode = this.photoReturnMode === 'paused' ? 'paused' : 'playing';
+    this.sound.setPausedDuck(this.mode === 'paused');
+    this.sound.playClick();
+    this.emitHud();
+  }
+
+  public togglePhotoMode(): void {
+    if (this.photoMode.active) {
+      this.exitPhotoMode();
+    } else {
+      this.enterPhotoMode();
+    }
+  }
+
+  public togglePhotoModeUiHidden(): void {
+    if (!this.photoMode.active) return;
+    this.photoMode = { ...this.photoMode, uiHidden: !this.photoMode.uiHidden };
+    this.sound.playClick();
+    this.emitHud();
+  }
+
+  public setPhotoFlightInput(key: keyof PhotoFlightInput, held: boolean): void {
+    this.photoFlightInput[key] = held;
+  }
+
+  public adjustPhotoLookDelta(dx: number, dy: number): void {
+    if (!this.photoMode.active) return;
+    this.photoMode = applyPhotoLookDelta(this.photoMode, dx, dy);
+    this.world.setPhotoModeState(this.photoMode);
+  }
+
+  public adjustPhotoFov(deltaDeg: number): void {
+    if (!this.photoMode.active) return;
+    this.photoMode = {
+      ...this.photoMode,
+      fov: Math.round(clampPhotoFov(this.photoMode.fov + deltaDeg)),
+    };
+    this.world.setPhotoModeState(this.photoMode);
+    this.emitHud();
+  }
+
+  public applyPhotoPreset(presetId: PhotoCameraPresetId): void {
+    if (!this.photoMode.active) return;
+    const subject = this.getPhotoSubjectPose();
+    this.photoMode = applyPhotoCameraPreset(
+      this.photoMode,
+      presetId,
+      subject,
+      (x, z) => terrainHeightAt(x, z, this.formation.biome),
+    );
+    this.world.setPhotoModeState(this.photoMode);
+    this.sound.playClick();
+    this.emitHud();
+  }
+
+  public focusPhotoOnCultivator(): void {
+    if (!this.photoMode.active) return;
+    const subject = this.getPhotoSubjectPose();
+    const dist = computeDistanceToSubject(this.photoMode.pos, subject);
+    this.photoMode = {
+      ...this.photoMode,
+      dofEnabled: true,
+      focusDistance: dist,
+    };
+    this.world.setPhotoModeState(this.photoMode);
+    this.sound.playClick();
+    this.emitHud();
+    this.onToast(`Focused on cultivator (${dist.toFixed(1)}m)`);
+  }
+
+  public focusPhotoAtScreenPoint(clientX: number, clientY: number): number | null {
+    if (!this.photoMode.active) return null;
+    const dist = this.world.pickPhotoFocusDistance(clientX, clientY);
+    if (dist === null) return null;
+    this.photoMode = {
+      ...this.photoMode,
+      dofEnabled: true,
+      focusDistance: dist,
+    };
+    this.world.setPhotoModeState(this.photoMode);
+    this.emitHud();
+    return dist;
+  }
+
+  public updatePhotoSettings(
+    patch: Partial<{
+      fov: number;
+      rollDeg: number;
+      moveSpeed: number;
+      dofEnabled: boolean;
+      focusDistance: number;
+      aperture: number;
+      focalRange: number;
+      filterId: PhotoModeState['filterId'];
+      filterIntensity: number;
+      exposure: number;
+      vignette: number;
+      grain: number;
+      letterbox: boolean;
+      ruleOfThirdsGrid: boolean;
+      stampTelemetry: boolean;
+    }>,
+  ): void {
+    if (!this.photoMode.active) return;
+    let next = { ...this.photoMode };
+    if (patch.fov !== undefined) next.fov = clampPhotoFov(patch.fov);
+    if (patch.rollDeg !== undefined) next.roll = clampPhotoRoll((patch.rollDeg * Math.PI) / 180);
+    if (patch.moveSpeed !== undefined) next.moveSpeed = Math.max(6, Math.min(48, patch.moveSpeed));
+    if (patch.dofEnabled !== undefined) next.dofEnabled = patch.dofEnabled;
+    if (patch.focusDistance !== undefined) {
+      next.focusDistance = Math.max(1.5, Math.min(140, patch.focusDistance));
+    }
+    if (patch.aperture !== undefined) next.aperture = Math.max(0, Math.min(1, patch.aperture));
+    if (patch.focalRange !== undefined) next.focalRange = Math.max(2, Math.min(36, patch.focalRange));
+    if (patch.filterId !== undefined) {
+      next.filterId = patch.filterId;
+      const preset = getPhotoFilterPreset(patch.filterId);
+      if (patch.vignette === undefined) next.vignette = preset.defaultVignette;
+      if (patch.grain === undefined) next.grain = preset.defaultGrain;
+    }
+    if (patch.filterIntensity !== undefined) {
+      next.filterIntensity = Math.max(0, Math.min(1, patch.filterIntensity));
+    }
+    if (patch.exposure !== undefined) next.exposure = Math.max(0.65, Math.min(1.55, patch.exposure));
+    if (patch.vignette !== undefined) next.vignette = Math.max(0, Math.min(1, patch.vignette));
+    if (patch.grain !== undefined) next.grain = Math.max(0, Math.min(0.45, patch.grain));
+    if (patch.letterbox !== undefined) next.letterbox = patch.letterbox;
+    if (patch.ruleOfThirdsGrid !== undefined) next.ruleOfThirdsGrid = patch.ruleOfThirdsGrid;
+    if (patch.stampTelemetry !== undefined) next.stampTelemetry = patch.stampTelemetry;
+
+    this.photoMode = next;
+    this.world.setPhotoModeState(this.photoMode);
+    this.emitHud();
+  }
+
+  public capturePhotoSnapshot(): PhotoCapturedShot | null {
+    if (!this.photoMode.active) return null;
+    const subject = this.getPhotoSubjectPose();
+    const filter = getPhotoFilterPreset(this.photoMode.filterId);
+    const stampInfo = formatPhotoCaptureStamp(subject, this.photoMode.filterId);
+    const dataUrl = this.world.capturePhotoDataUrl(
+      this.photoMode.stampTelemetry
+        ? { titleLine: stampInfo.titleLine, detailLine: stampInfo.detailLine }
+        : null,
+      this.photoMode.letterbox,
+    );
+    if (!dataUrl) {
+      this.onToast('Could not capture viewport frame.');
+      return null;
+    }
+    this.sound.playPhotoShutter();
+    return {
+      id: `shot-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      dataUrl,
+      capturedAt: Date.now(),
+      filename: stampInfo.filename,
+      altitudeMeters: subject.altitudeMeters,
+      filterName: filter.name,
+      zoneName: subject.zoneName,
+    };
   }
 
   private ensureOriginMilestone(): void {
@@ -1609,6 +1946,7 @@ export class SnakeGameController {
     this.stealthHeld = false;
     this.touchSteerAxis = 0;
     this.foundry.setBlocking(false);
+    this.clearPhotoFlightInput();
   }
 
   public isStealthActive(): boolean {
@@ -1697,7 +2035,7 @@ export class SnakeGameController {
     this.primarySpellMaxCd = magic.boltCooldown;
     this.primarySpellCd = magic.boltCooldown;
 
-    // Gentle forward-cone auto-aim toward the closest threatening beast ahead
+    // Gentle forward-cone auto-aim toward the closest threatening beast or Soul Echo ahead
     let aimHeading = this.heading;
     let bestScore = Infinity;
     for (const beast of this.beasts) {
@@ -1712,6 +2050,19 @@ export class SnakeGameController {
         if (weighted < bestScore) {
           bestScore = weighted;
           aimHeading = angleToBeast;
+        }
+      }
+    }
+    if (this.soulEchoArena?.active && this.soulEchoArena.phase === 'fighting') {
+      const op = this.soulEchoArena.opponent;
+      const dx = op.x - this.headX;
+      const dz = op.z - this.headZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 46 && dist >= 1.2) {
+        const angleToOp = Math.atan2(dx, dz);
+        const diff = Math.abs(((angleToOp - this.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+        if (diff <= 0.85) {
+          aimHeading = angleToOp;
         }
       }
     }
@@ -1776,6 +2127,21 @@ export class SnakeGameController {
           const nx = bDist > 0.01 ? bdx / bDist : Math.sin(this.heading);
           const nz = bDist > 0.01 ? bdz / bDist : Math.cos(this.heading);
           this.applyDuelHitToBeast(b, magic.boltDamage * 0.92, nx, nz, b.isBoss ? 4.2 : 7.5, true);
+        }
+      }
+    }
+    if (this.soulEchoArena?.active && this.soulEchoArena.phase === 'fighting') {
+      const op = this.soulEchoArena.opponent;
+      const bdx = op.x - this.headX;
+      const bdz = op.z - this.headZ;
+      const bDist = Math.hypot(bdx, bdz);
+      if (bDist <= op.radius + 4.5) {
+        const angToOp = Math.atan2(bdx, bdz);
+        const angDiff = Math.abs(((angToOp - this.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+        if (angDiff <= 1.18) {
+          const nx = bDist > 0.01 ? bdx / bDist : Math.sin(this.heading);
+          const nz = bDist > 0.01 ? bdz / bDist : Math.cos(this.heading);
+          this.damageSoulEchoOpponent(magic.boltDamage * 0.92, nx, nz, 7.0, true);
         }
       }
     }
@@ -1846,6 +2212,17 @@ export class SnakeGameController {
         const nz = dist > 0.01 ? dz / dist : Math.cos(this.heading);
         const push = b.isBoss ? 5.8 : 10.2;
         this.applyDuelHitToBeast(b, magic.shockwaveDamage, nx, nz, push, true);
+      }
+    }
+    if (this.soulEchoArena?.active && this.soulEchoArena.phase === 'fighting') {
+      const op = this.soulEchoArena.opponent;
+      const dx = op.x - this.headX;
+      const dz = op.z - this.headZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= magic.shockwaveRadius + op.radius) {
+        const nx = dist > 0.01 ? dx / dist : Math.sin(this.heading);
+        const nz = dist > 0.01 ? dz / dist : Math.cos(this.heading);
+        this.damageSoulEchoOpponent(magic.shockwaveDamage, nx, nz, 8.2, true);
       }
     }
 
@@ -2040,6 +2417,17 @@ export class SnakeGameController {
         b.state = 'recover';
         b.stateTimer = 1.25;
         this.damageBeast(b, magic.ultimateDamage, { isCrit: true, critLabel: 'FLAME LOTUS' });
+      }
+    }
+    if (this.soulEchoArena?.active && this.soulEchoArena.phase === 'fighting') {
+      const op = this.soulEchoArena.opponent;
+      const dx = op.x - this.headX;
+      const dz = op.z - this.headZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= magic.ultimateRadius + op.radius) {
+        const nx = dist > 0.01 ? dx / dist : Math.sin(this.heading);
+        const nz = dist > 0.01 ? dz / dist : Math.cos(this.heading);
+        this.damageSoulEchoOpponent(magic.ultimateDamage, nx, nz, 12.0, false, 'FLAME LOTUS');
       }
     }
 
@@ -2563,6 +2951,11 @@ export class SnakeGameController {
     this.deathReason = '';
     this.xpLostOnCrash = 0;
     this.isNewBest = false;
+    this.soulEchoArena = null;
+    this.soulEchoSavedWorldState = null;
+    this.recentRunTrailSamples = [];
+    this.trailSampleAccum = 0;
+    this.runStartTimeSec = this.lifetimeStats.timePlayedSeconds;
 
     this.world.clearCombatText();
     this.haptics.cancel();
@@ -3127,6 +3520,10 @@ export class SnakeGameController {
       this.evolutionModalDelay = isHuman ? 1.75 : 1.25;
     }
 
+    if ((this.level === 4 || this.level === 7 || this.level === 10 || this.level === 12) && this.score >= 300) {
+      this.recordPastGhostRun(`Realm Breakthrough · Lv ${this.level}`);
+    }
+
     this.emitHud();
   }
 
@@ -3176,7 +3573,18 @@ export class SnakeGameController {
   // ==================== MAIN TICK LOOP ====================
 
   private tick(dt: number): void {
-    if (this.mode === 'playing' && !this.modalFreeze) {
+    if (this.photoMode.active) {
+      const movedPhoto = stepPhotoFreeCamera(
+        this.photoMode,
+        this.photoFlightInput,
+        dt,
+        (x, z) => terrainHeightAt(x, z, this.formation.biome),
+      );
+      if (movedPhoto !== this.photoMode) {
+        this.photoMode = movedPhoto;
+      }
+      this.world.setPhotoModeState(this.photoMode);
+    } else if (this.mode === 'playing' && !this.modalFreeze) {
       let simDt = dt;
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
@@ -3215,6 +3623,7 @@ export class SnakeGameController {
       nextLm ? nextLm.id : null,
       this.fissures,
       this.getGlobalRankingPortalState(),
+      this.soulEchoArena,
     );
     this.world.syncSoulSentries(this.soulSentries, dt);
     this.world.setStealthVisual(this.mode === 'playing' && this.isStealthActive(), dt);
@@ -3225,7 +3634,9 @@ export class SnakeGameController {
     this.sound.setRainIntensity(this.world.getLiveRainIntensity());
     this.updatePortalTemporalDroneAudio();
     this.updateCultivationPeakAtmosphereAudio();
-    this.updatePortalActivations(dt);
+    if (!this.photoMode.active) {
+      this.updatePortalActivations(dt);
+    }
     const lightningStrike = this.world.consumeLightningStrike();
     if (lightningStrike > 0) {
       this.sound.playLightningThunder(lightningStrike);
@@ -3241,7 +3652,7 @@ export class SnakeGameController {
       false,
     );
 
-    if (this.mode === 'playing' && !this.modalFreeze) {
+    if (!this.photoMode.active && this.mode === 'playing' && !this.modalFreeze) {
       const foundryStep = this.foundry.update(
         dt,
         this.headX,
@@ -3260,17 +3671,21 @@ export class SnakeGameController {
       this.syncPortalTextures();
     }
 
-    if (this.mode === 'playing') {
-      this.onTauntAnchorUpdate?.(this.world.getSerpentBubbleScreenPosition(this.level));
+    if (this.mode === 'playing' || this.photoMode.active) {
+      if (!this.photoMode.active) {
+        this.onTauntAnchorUpdate?.(this.world.getSerpentBubbleScreenPosition(this.level));
+      }
       this.hudEmitAccum += dt;
       if (this.hudEmitAccum >= 0.08) {
         this.hudEmitAccum = 0;
         this.emitHud();
       }
-      this.minimapEmitAccum += dt;
-      if (this.minimapEmitAccum >= 0.05) {
-        this.minimapEmitAccum = 0;
-        this.emitMinimap();
+      if (!this.photoMode.active) {
+        this.minimapEmitAccum += dt;
+        if (this.minimapEmitAccum >= 0.05) {
+          this.minimapEmitAccum = 0;
+          this.emitMinimap();
+        }
       }
     }
   }
@@ -3357,11 +3772,15 @@ export class SnakeGameController {
       this.shiftClimateDynamically(true);
     }
 
+    const inSoulEchoArena = Boolean(this.soulEchoArena?.active);
+
     // Level-driven Realm Environment + Climate Vitality Drain vs. Shrine Sanctuary / Safe Out-of-Combat Regen
     const env = getLevelEnvironment(this.level);
     const climate = CLIMATE_EFFECTS[this.weather];
     const effectiveDrain =
-      (env.hpDrainPerSec > 0 ? env.hpDrainPerSec * climate.realmDrainMult : 0) + climate.hpDrainPerSec;
+      inSoulEchoArena
+        ? 0
+        : (env.hpDrainPerSec > 0 ? env.hpDrainPerSec * climate.realmDrainMult : 0) + climate.hpDrainPerSec;
 
     if (this.isSheltered) {
       this.currentEnvDrainPerSec = 0;
@@ -3386,7 +3805,7 @@ export class SnakeGameController {
         if (this.hpRegenDelay > 0) {
           this.hpRegenDelay = Math.max(0, this.hpRegenDelay - dt);
         } else {
-          this.hp = Math.min(this.maxHp, this.hp + 12.0 * dt);
+          this.hp = Math.min(this.maxHp, this.hp + (inSoulEchoArena ? 5.0 : 12.0) * dt);
         }
       }
     }
@@ -3396,19 +3815,21 @@ export class SnakeGameController {
     if (this.clanHeatValue > heatFloor && this.lastEngagedTimer <= 0) {
       this.clanHeatValue = Math.max(heatFloor, this.clanHeatValue - dt * 1.15);
     }
-    this.updateFissures(dt);
-    this.ghostAmbushTimer -= dt;
-    if (this.ghostAmbushTimer <= 0) {
-      const heatLvl = this.getClanHeatLevel();
-      this.triggerGhostClanAmbush();
-      this.ghostAmbushTimer = Math.max(11.5, 25 - heatLvl * 2.5);
-    }
+    if (!inSoulEchoArena) {
+      this.updateFissures(dt);
+      this.ghostAmbushTimer -= dt;
+      if (this.ghostAmbushTimer <= 0) {
+        const heatLvl = this.getClanHeatLevel();
+        this.triggerGhostClanAmbush();
+        this.ghostAmbushTimer = Math.max(11.5, 25 - heatLvl * 2.5);
+      }
 
-    // Continuous Gemini mountain spirit encouragement so the serpent always receives compliments
-    this.complimentTimer -= dt;
-    if (this.complimentTimer <= 0) {
-      this.complimentTimer = 22 + Math.random() * 8;
-      this.triggerCompliment('roaming', 'normal');
+      // Continuous Gemini mountain spirit encouragement so the serpent always receives compliments
+      this.complimentTimer -= dt;
+      if (this.complimentTimer <= 0) {
+        this.complimentTimer = 22 + Math.random() * 8;
+        this.triggerCompliment('roaming', 'normal');
+      }
     }
 
     // 1. Weighted 360° analog steering with realistic serpent turning inertia & blizzard/ashstorm traversal resistance
@@ -3540,6 +3961,26 @@ export class SnakeGameController {
     if (this.statsSaveAccum >= 6.0) {
       this.statsSaveAccum = 0;
       this.persistJourney();
+    }
+
+    // Record serpentine maneuver trail samples for Soul Echo Arena snapshots
+    if (inSoulEchoArena) {
+      this.updateSoulEchoArenaFrame(dt, boostActive);
+      return;
+    }
+
+    this.trailSampleAccum += dt;
+    if (this.trailSampleAccum >= 0.65) {
+      this.trailSampleAccum = 0;
+      this.recentRunTrailSamples.push({
+        x: this.headX,
+        z: this.headZ,
+        heading: this.heading,
+        boost: boostActive,
+      });
+      if (this.recentRunTrailSamples.length > 24) {
+        this.recentRunTrailSamples.shift();
+      }
     }
 
     // 5. Outer continent wall soft-deflection
@@ -4111,6 +4552,16 @@ export class SnakeGameController {
       const b = this.spawnBeastNearPlayer(false);
       if (b) this.beasts.push(b);
     }
+
+    const targetMiniBosses = getTargetHighlandMiniBossCount(
+      this.formation.biome,
+      this.level,
+      this.speedPreset,
+    );
+    for (let i = 0; i < targetMiniBosses; i++) {
+      const mb = this.spawnHighlandMiniBossNearPlayer(true);
+      if (mb) this.beasts.push(mb);
+    }
   }
 
   private pickBeastKindForSpot(x: number, z: number, y: number): BeastKind {
@@ -4355,11 +4806,69 @@ export class SnakeGameController {
     for (const b of this.beasts) {
       const ratio = b.maxHp > 0 ? Math.max(0.05, Math.min(1, b.hp / b.maxHp)) : 1;
       const scaled = computeScaledEnemyStats(FIXED_ENEMY_HP, this.level, this.speedPreset, b.isBoss);
-      b.maxHp = scaled.maxHp;
-      b.hp = Math.max(1, Math.round(scaled.maxHp * ratio));
+      const hpMult = b.isMiniBoss
+        ? getHighlandMiniBossArchetypeById(b.miniBossArchetypeId).hpMultiplier
+        : 1.0;
+      b.maxHp = Math.max(1, Math.round(scaled.maxHp * hpMult));
+      b.hp = Math.max(1, Math.round(b.maxHp * ratio));
       b.speed = b.baseSpeed * scaled.speedMultiplier;
       b.xpReward = Math.round(b.baseXpReward * (1 + (scaled.hpMultiplier - 1) * 0.25));
     }
+  }
+
+  private createHighlandMiniBossInstance(
+    archetype: HighlandMiniBossArchetype,
+    x: number,
+    z: number,
+  ): WildBeast | null {
+    const base = this.createBeastInstance(archetype.baseKind, x, z, null, false);
+    if (!base) return null;
+    const stats = computeMiniBossStats(
+      base.maxHp,
+      base.baseSpeed,
+      base.baseXpReward,
+      base.scale,
+      base.radius,
+      base.aggroRadius,
+      archetype,
+    );
+    const scaled = computeScaledEnemyStats(FIXED_ENEMY_HP, this.level, this.speedPreset, false);
+    base.name = archetype.name;
+    base.isBoss = false;
+    base.isMiniBoss = true;
+    base.miniBossArchetypeId = archetype.id;
+    base.miniBossTitle = archetype.title;
+    base.auraColorHex = archetype.auraColorHex;
+    base.maxHp = stats.maxHp;
+    base.hp = stats.maxHp;
+    base.baseSpeed = stats.speed;
+    base.speed = stats.speed * scaled.speedMultiplier;
+    base.baseXpReward = stats.xpReward;
+    base.xpReward = Math.round(stats.xpReward * (1 + (scaled.hpMultiplier - 1) * 0.25));
+    base.scale = stats.scale;
+    base.radius = stats.radius;
+    base.aggroRadius = stats.aggroRadius;
+    return base;
+  }
+
+  private spawnHighlandMiniBossNearPlayer(initial = false): WildBeast | null {
+    const biome = this.formation.biome;
+    if (biome !== 'mountain') return null;
+
+    const spot = findAlpineHighlandSpawnSpot(biome, this.headX, this.headZ, {
+      minDist: initial ? 54 : 58,
+      maxDist: initial ? 168 : 142,
+      attempts: 64,
+      isBlocked: (x, z) =>
+        isNearSpawn(x, z, 38) ||
+        this.hasObstacleNear(x, z, 2.5) ||
+        this.beasts.some((b) => Math.hypot(b.x - x, b.z - z) < (b.isMiniBoss ? 34 : 14)),
+    });
+    if (!spot) return null;
+
+    const radial = Math.hypot(spot.x, spot.z);
+    const archetype = pickHighlandMiniBossArchetype(spot.elevation, radial, this.level);
+    return this.createHighlandMiniBossInstance(archetype, spot.x, spot.z);
   }
 
   private spawnBeastNearPlayer(closer = false): WildBeast | null {
@@ -4386,7 +4895,7 @@ export class SnakeGameController {
         wraith: 5,
         soul_elder: 2,
       };
-      const countOfKind = this.beasts.filter((b) => b.kind === kind).length;
+      const countOfKind = this.beasts.filter((b) => b.kind === kind && !b.isMiniBoss).length;
       const finalKind: BeastKind = countOfKind >= maxPerKind[kind] ? 'wolf' : kind;
       return this.createBeastInstance(finalKind, x, z, null, false);
     }
@@ -4520,62 +5029,115 @@ export class SnakeGameController {
       const idx = this.beasts.indexOf(beast);
       if (idx >= 0) this.beasts.splice(idx, 1);
 
-      this.hitstopTimer = Math.max(this.hitstopTimer, beast.isBoss ? 0.095 : 0.055);
+      const isEliteKill = beast.isBoss || Boolean(beast.isMiniBoss);
+      this.hitstopTimer = Math.max(
+        this.hitstopTimer,
+        beast.isBoss ? 0.095 : beast.isMiniBoss ? 0.08 : 0.055,
+      );
       this.lifetimeStats.beastsDefeated++;
       if (beast.faction === 'ghost_clan') {
         this.lifetimeStats.ghostsDefeated++;
       }
 
       // Vice-City Soul Clan Heat rises when slaying hostile beasts or Clan ghosts
-      const heatGain = beast.isBoss ? 22 : beast.faction === 'ghost_clan' ? 15 : 9;
+      const heatGain = beast.isBoss ? 22 : beast.isMiniBoss ? 16 : beast.faction === 'ghost_clan' ? 15 : 9;
       this.clanHeatValue = Math.min(100, this.clanHeatValue + heatGain);
 
       // Combat siphon: defeating enemies restores HP, Dou Qi & Stamina (crucial in harsh climates!)
-      const hpRestore = beast.isBoss ? 85 : 38;
-      const qiRestore = beast.isBoss ? 90 : 42;
+      const hpRestore = beast.isBoss ? 85 : beast.isMiniBoss ? 65 : 38;
+      const qiRestore = beast.isBoss ? 90 : beast.isMiniBoss ? 72 : 42;
       this.hp = Math.min(this.maxHp, this.hp + hpRestore);
       this.qi = Math.min(this.maxQi, this.qi + qiRestore);
-      this.stamina = Math.min(1, this.stamina + (beast.isBoss ? 0.75 : 0.45));
+      this.stamina = Math.min(
+        1,
+        this.stamina + (beast.isBoss ? 0.75 : beast.isMiniBoss ? 0.62 : 0.45),
+      );
       this.world.spawnCombatText({
         x: this.headX,
         y: this.headY + 2.0,
         z: this.headZ,
         kind: 'qi_absorbed',
         value: qiRestore,
-        subtext: beast.isBoss ? 'BOSS SIPHON' : undefined,
-        scaleMultiplier: beast.isBoss ? 1.18 : 1.0,
+        subtext: beast.isBoss ? 'BOSS SIPHON' : beast.isMiniBoss ? 'HIGHLAND SIPHON' : undefined,
+        scaleMultiplier: isEliteKill ? 1.18 : 1.0,
       });
 
-      const defeatCircumstance = opts?.critLabel
-        ? `Vanquished via ${opts.critLabel.toLowerCase()} finishing blow at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`
-        : beast.isBoss
-          ? `Defeated apex boss in duel at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`
-          : `Vanquished in combat at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`;
+      const defeatCircumstance = beast.isMiniBoss
+        ? `Felled Alpine Highland Mini-Boss (${beast.name}) at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`
+        : opts?.critLabel
+          ? `Vanquished via ${opts.critLabel.toLowerCase()} finishing blow at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`
+          : beast.isBoss
+            ? `Defeated apex boss in duel at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`
+            : `Vanquished in combat at Stage ${this.level} during ${WEATHER_LABELS[this.weather]}.`;
       const discovery = this.recordBeastDefeat(beast, defeatCircumstance);
-      const pts = beast.isBoss ? 520 : beast.faction === 'ghost_clan' ? 240 : 180;
+      const pts = beast.isBoss ? 520 : beast.isMiniBoss ? 380 : beast.faction === 'ghost_clan' ? 240 : 180;
       this.addScore(pts);
 
       const burstColor =
-        beast.kind === 'soul_elder'
-          ? 0xd946ef
-          : beast.kind === 'wraith'
-            ? 0x38f2a8
-            : beast.kind === 'guardian'
-              ? 0xc084fc
-              : beast.kind === 'eagle'
-                ? 0x58e8ff
-                : beast.kind === 'boar'
-                  ? 0xff7b3d
-                  : 0xffc24d;
-      this.world.spawnBurst(beast.x, beast.y + 1.4, beast.z, burstColor, beast.isBoss ? 48 : 28);
-      this.sound.playBeastDefeat(beast.isBoss);
+        beast.isMiniBoss
+          ? (beast.auraColorHex ?? 0x38bdf8)
+          : beast.kind === 'soul_elder'
+            ? 0xd946ef
+            : beast.kind === 'wraith'
+              ? 0x38f2a8
+              : beast.kind === 'guardian'
+                ? 0xc084fc
+                : beast.kind === 'eagle'
+                  ? 0x58e8ff
+                  : beast.kind === 'boar'
+                    ? 0xff7b3d
+                    : 0xffc24d;
+      this.world.spawnBurst(beast.x, beast.y + 1.4, beast.z, burstColor, isEliteKill ? 48 : 28);
+      if (beast.isMiniBoss) {
+        this.world.spawnBurst(beast.x, beast.y + 1.8, beast.z, 0xf2c14e, 26);
+      }
+      this.sound.playBeastDefeat(isEliteKill);
       this.haptics.triggerCombatHit({
         damageRatio: amount / Math.max(1, beast.maxHp),
         isCrit: isCritHit,
         isDefeat: true,
-        isBoss: beast.isBoss,
+        isBoss: isEliteKill,
       });
-      this.world.triggerShake(beast.isBoss ? 0.38 : 0.18);
+      this.world.triggerShake(beast.isBoss ? 0.38 : beast.isMiniBoss ? 0.3 : 0.18);
+
+      let artifactDrop: PortalLootDrop | null = null;
+      if (beast.isMiniBoss) {
+        const archetype = getHighlandMiniBossArchetypeById(beast.miniBossArchetypeId);
+        const minRarity = resolveMiniBossArtifactRarity(
+          archetype,
+          this.level,
+          this.weather,
+          this.speedPreset,
+        );
+        const dropZone = getZoneNameAt(beast.x, beast.z, this.formation.biome);
+        artifactDrop = this.portalLoot.claimMiniBossArtifactDrop({
+          archetypeId: archetype.id,
+          miniBossName: beast.name,
+          miniBossTitle: archetype.title,
+          zoneName: dropZone,
+          minRarity,
+          level: this.level,
+          speedPreset: this.speedPreset,
+          weather: this.weather,
+          bonusMaterialRolls: archetype.bonusMaterialRolls,
+        });
+        this.sound.playLootDropChime(artifactDrop.highestRarity);
+        this.world.spawnCombatText({
+          x: beast.x,
+          y: beast.y + 2.4,
+          z: beast.z,
+          kind: 'xp',
+          text: 'ARTIFACT DROP',
+          subtext: artifactDrop.materials[0]?.name.toUpperCase() ?? 'RARE RELIC',
+          scaleMultiplier: 1.15,
+        });
+        this.recordMilestone(
+          'feat-highland-miniboss',
+          'feat',
+          'Alpine Highland Sovereign Slain',
+          `Defeated ${beast.name} in the alpine highlands and claimed a rare cultivation artifact.`,
+        );
+      }
 
       // Record combat historical milestones
       this.recordMilestone(
@@ -4611,7 +5173,15 @@ export class SnakeGameController {
 
       const prevLvl = this.level;
       this.awardXp(beast.xpReward);
-      if (this.level === prevLvl) {
+      if (artifactDrop) {
+        const artifactList = artifactDrop.materials
+          .map((m) => `${m.quantity}× ${m.name}`)
+          .join(', ');
+        this.onToast(
+          `Mini-Boss Vanquished: ${beast.name}! Artifact Drop: ${artifactList} (${artifactDrop.multiplierReward.multiplier.toFixed(2)}× Cultivation · [I] Reliquary)`,
+        );
+        this.triggerCompliment('combat_victory', 'high', beast.name);
+      } else if (this.level === prevLvl) {
         if (discovery.newlyCataloged) {
           this.onToast(`Bestiary Cataloged: ${beast.name}! +${beast.xpReward} XP · +${hpRestore} HP`);
         } else if (discovery.newlyUnlockedLore) {
@@ -4739,15 +5309,26 @@ export class SnakeGameController {
       this.beastSpawnAccum = 0;
       for (let i = this.beasts.length - 1; i >= 0; i--) {
         const b = this.beasts[i];
-        if (!b.landmarkId && Math.hypot(b.x - this.headX, b.z - this.headZ) > 130) {
+        const maxRange = b.isMiniBoss ? HIGHLAND_MINI_BOSS_RECYCLE_DISTANCE : 130;
+        if (!b.landmarkId && Math.hypot(b.x - this.headX, b.z - this.headZ) > maxRange) {
           this.beasts.splice(i, 1);
         }
       }
-      const wildCount = this.beasts.filter((b) => b.faction === 'beast').length;
+      const wildCount = this.beasts.filter((b) => b.faction === 'beast' && !b.isMiniBoss).length;
       const targetCount = this.getTargetBeastCount();
       if (wildCount < targetCount) {
         const spawned = this.spawnBeastNearPlayer(false);
         if (spawned) this.beasts.push(spawned);
+      }
+      const targetMiniBosses = getTargetHighlandMiniBossCount(
+        biome,
+        this.level,
+        this.speedPreset,
+      );
+      const miniBossCount = this.beasts.filter((b) => b.isMiniBoss).length;
+      if (miniBossCount < targetMiniBosses) {
+        const mb = this.spawnHighlandMiniBossNearPlayer(false);
+        if (mb) this.beasts.push(mb);
       }
       // Keep a Mythic Peak Guardian guarding the next unconquered Tier 2+ Trial Peak when player approaches
       const nextLm = this.getNextTargetLandmark();
@@ -4847,7 +5428,9 @@ export class SnakeGameController {
             outcome: 'engaged',
             circumstance: b.isBoss
               ? `Challenged guardian on approach during ${weatherLabel}.`
-              : `Charged serpent on sight from patrol during ${weatherLabel}.`,
+              : b.isMiniBoss
+                ? `Confronted alpine highland mini-boss (${b.name}) during ${weatherLabel}.`
+                : `Charged serpent on sight from patrol during ${weatherLabel}.`,
           });
           this.sound.playBeastGrowl(b.kind);
           if (this.combatTauntCooldown <= 0) {
@@ -4866,19 +5449,27 @@ export class SnakeGameController {
                 : b.kind === 'wraith'
                   ? 22
                   : b.kind === 'eagle'
-                    ? 23
+                    ? b.isMiniBoss
+                      ? 26
+                      : 23
                     : b.kind === 'boar'
-                      ? 13.5
-                      : 10.5;
+                      ? b.isMiniBoss
+                        ? 16
+                        : 13.5
+                      : b.isMiniBoss
+                        ? 13.5
+                        : 10.5;
           if (dist < triggerDist && b.attackCooldown <= 0) {
             b.state = 'windup';
             // Clear, readable telegraph wind-up windows so the player can dodge or counter-parry!
             b.stateTimer =
               b.kind === 'soul_elder' || b.kind === 'guardian'
                 ? 0.92
-                : b.kind === 'boar'
-                  ? 0.82
-                  : 0.68;
+                : b.isMiniBoss
+                  ? 0.84
+                  : b.kind === 'boar'
+                    ? 0.82
+                    : 0.68;
             b.heading = angleToPlayer;
             this.sound.playBeastGrowl(b.kind);
             // Emit a visible ground telegraph warning ring at enemy feet
@@ -4897,7 +5488,9 @@ export class SnakeGameController {
                   ? 0x3ef5b8
                   : b.isBoss
                     ? 0xc084fc
-                    : 0xff4b3e,
+                    : b.isMiniBoss
+                      ? (b.auraColorHex ?? 0x38bdf8)
+                      : 0xff4b3e,
             });
             if (this.shockwaves.length > 14) this.shockwaves.shift();
           } else if (b.state === 'chase' && dist < triggerDist * 1.15 && b.attackCooldown > 0.25) {
@@ -4913,15 +5506,26 @@ export class SnakeGameController {
       if (b.state === 'patrol') {
         b.stateTimer -= dt;
         if (b.stateTimer <= 0) {
-          b.stateTimer = 1.8 + Math.random() * 2.2;
-          const homeDx = b.homeX - b.x;
-          const homeDz = b.homeZ - b.z;
-          b.heading =
-            Math.hypot(homeDx, homeDz) > 16
-              ? Math.atan2(homeDx, homeDz)
-              : b.heading + (Math.random() - 0.5) * 1.6;
+          b.stateTimer = b.isMiniBoss ? 2.2 + Math.random() * 2.4 : 1.8 + Math.random() * 2.2;
+          if (b.isMiniBoss) {
+            b.heading = computeMiniBossPatrolHeading(
+              b.x,
+              b.z,
+              b.homeX,
+              b.homeZ,
+              b.heading,
+              biome,
+            );
+          } else {
+            const homeDx = b.homeX - b.x;
+            const homeDz = b.homeZ - b.z;
+            b.heading =
+              Math.hypot(homeDx, homeDz) > 16
+                ? Math.atan2(homeDx, homeDz)
+                : b.heading + (Math.random() - 0.5) * 1.6;
+          }
         }
-        moveSpeed = b.speed * 0.46;
+        moveSpeed = b.speed * (b.isMiniBoss ? 0.56 : 0.46);
         b.vx = Math.sin(b.heading) * moveSpeed;
         b.vz = Math.cos(b.heading) * moveSpeed;
       } else if (b.state === 'chase') {
@@ -4959,7 +5563,13 @@ export class SnakeGameController {
         b.stateTimer -= dt;
         if (b.stateTimer <= 0) {
           if (b.kind === 'eagle') {
-            this.fireBeastProjectile(b, 17.5 * projSpeedScale, 0x58e8ff, Math.round(18 * dmgScale), true);
+            this.fireBeastProjectile(
+              b,
+              17.5 * projSpeedScale,
+              b.isMiniBoss ? 0xf2c14e : 0x58e8ff,
+              Math.round((b.isMiniBoss ? 23 : 18) * dmgScale),
+              true,
+            );
             b.state = 'lunge';
             b.stateTimer = 0.54;
             b.attackCooldown = 2.1;
@@ -5021,13 +5631,28 @@ export class SnakeGameController {
             b.stateTimer = 0.78;
             b.attackCooldown = isReaper ? 2.25 : 2.45;
           } else {
+            if (b.isMiniBoss) {
+              this.fireBeastProjectile(
+                b,
+                16.2 * projSpeedScale,
+                b.auraColorHex ?? 0x38bdf8,
+                Math.round(20 * dmgScale),
+                false,
+              );
+            }
             b.state = 'lunge';
             b.stateTimer = b.kind === 'boar' ? 0.76 : 0.56;
             b.attackCooldown = b.kind === 'boar' ? 2.15 : 1.85;
             const chargeMult = b.kind === 'boar' ? 2.15 : 1.95;
             b.vx = Math.sin(b.heading) * (b.speed * chargeMult);
             b.vz = Math.cos(b.heading) * (b.speed * chargeMult);
-            this.world.spawnBurst(b.x, b.y + 0.6, b.z, b.kind === 'boar' ? 0xff7b3d : 0xdbeafe, 10);
+            this.world.spawnBurst(
+              b.x,
+              b.y + 0.6,
+              b.z,
+              b.isMiniBoss ? (b.auraColorHex ?? 0x38bdf8) : b.kind === 'boar' ? 0xff7b3d : 0xdbeafe,
+              b.isMiniBoss ? 18 : 10,
+            );
           }
         }
       } else if (b.state === 'lunge') {
@@ -5092,13 +5717,13 @@ export class SnakeGameController {
         if (cDist < b.radius + 0.92 && Math.abs(this.headY - b.y) < 2.8) {
           const nx = cDist > 0.01 ? -cdx / cDist : Math.sin(this.heading);
           const nz = cDist > 0.01 ? -cdz / cDist : Math.cos(this.heading);
-          if (playerBoosting && (b.state === 'windup' || b.state === 'stagger' || (b.state !== 'lunge' && !b.isBoss))) {
+          if (playerBoosting && (b.state === 'windup' || b.state === 'stagger' || (b.state !== 'lunge' && !b.isBoss && !b.isMiniBoss))) {
             // Boosted Fang Ram: interrupts wind-ups for a real melee clash or punishes staggered foes!
             const ramDmg = Math.round(magic.boltDamage * 1.0);
             this.applyDuelHitToBeast(b, ramDmg, nx, nz, 8.2, true);
           } else if (b.state !== 'stagger') {
-            const meleeDmg = Math.round(
-              (b.kind === 'soul_elder'
+            const baseMelee =
+              b.kind === 'soul_elder'
                 ? 28
                 : b.kind === 'guardian'
                   ? 24
@@ -5106,8 +5731,8 @@ export class SnakeGameController {
                     ? 20
                     : b.kind === 'wraith'
                       ? 19
-                      : 17) * dmgScale,
-            );
+                      : 17;
+            const meleeDmg = Math.round(baseMelee * (b.isMiniBoss ? 1.3 : 1.0) * dmgScale);
             const fatal = this.applyPlayerDamage(meleeDmg, b.name, cdx, cdz);
             if (fatal) return true;
             this.hitstopTimer = Math.max(this.hitstopTimer, 0.045);
@@ -5219,7 +5844,22 @@ export class SnakeGameController {
         continue;
       }
 
-      if (p.fromPlayer && p.homing && this.beasts.length > 0) {
+      if (p.fromPlayer && p.homing && this.soulEchoArena?.active && this.soulEchoArena.phase === 'fighting') {
+        const op = this.soulEchoArena.opponent;
+        const d = Math.hypot(op.x - p.x, op.z - p.z);
+        const maxRange = p.style === 'lotus' ? 46 : 36;
+        if (d < maxRange) {
+          const spd = Math.hypot(p.vx, p.vz) || 30;
+          const desiredAngle = Math.atan2(op.x - p.x, op.z - p.z);
+          const curAngle = Math.atan2(p.vx, p.vz);
+          const diff = ((desiredAngle - curAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          const turnRate = p.style === 'lotus' ? 6.2 : 4.5;
+          const steer = Math.max(-turnRate * dt, Math.min(turnRate * dt, diff));
+          const nextAng = curAngle + steer;
+          p.vx = Math.sin(nextAng) * spd;
+          p.vz = Math.cos(nextAng) * spd;
+        }
+      } else if (p.fromPlayer && p.homing && this.beasts.length > 0) {
         let nearest: WildBeast | null = null;
         let bestDist = p.style === 'lotus' ? 42 : 30;
         for (const b of this.beasts) {
@@ -5364,14 +6004,44 @@ export class SnakeGameController {
             }
           }
         }
+        if (!hit && this.soulEchoArena?.active && this.soulEchoArena.phase === 'fighting') {
+          const op = this.soulEchoArena.opponent;
+          const hitDist = op.radius + p.radius + 0.75;
+          if (Math.hypot(op.x - p.x, op.z - p.z) <= hitDist) {
+            if (p.style !== 'lotus') {
+              this.qi = Math.min(this.maxQi, this.qi + 4);
+            }
+            let pushForce = 0;
+            if (p.style === 'bullet') {
+              const recoilCfg = computeGunRecoilPhysics(this.level);
+              pushForce = recoilCfg.knockbackForce * 0.55;
+              this.hitstopTimer = Math.max(this.hitstopTimer, 0.022);
+              this.world.spawnBurst(p.x, p.y, p.z, 0xffd166, 12);
+            }
+            this.damageSoulEchoOpponent(
+              p.damage,
+              p.vx,
+              p.vz,
+              pushForce,
+              false,
+              p.style === 'lotus' ? 'LOTUS' : undefined,
+            );
+            this.projectiles.splice(i, 1);
+            hit = true;
+          }
+        }
         if (hit) continue;
       } else {
         const dPlayer = Math.hypot(this.headX - p.x, this.headZ - p.z);
         if (dPlayer < p.radius + 1.0 && Math.abs(this.headY + 0.9 - p.y) < 2.4) {
           this.projectiles.splice(i, 1);
           const sourceLabel = p.style === 'soul_chain' ? 'a Soul Clan chain bolt' : 'a magical beast bolt';
-          const fatal = this.applyPlayerDamage(p.damage, sourceLabel, p.vx, p.vz);
-          if (fatal) return true;
+          if (this.soulEchoArena?.active) {
+            this.applyArenaPlayerDamage(p.damage, this.soulEchoArena.ghost.title, p.vx, p.vz);
+          } else {
+            const fatal = this.applyPlayerDamage(p.damage, sourceLabel, p.vx, p.vz);
+            if (fatal) return true;
+          }
         }
       }
     }
@@ -5529,6 +6199,7 @@ export class SnakeGameController {
     this.deathReason = reason;
     this.clearHeldInputs();
     this.lifetimeStats.crashesSurvived++;
+    this.recordPastGhostRun('Fallen Expedition');
 
     const floorXp = getStageForLevel(this.level).xpRequired;
     const progressAboveFloor = Math.max(0, this.xp - floorXp);
@@ -5665,12 +6336,12 @@ export class SnakeGameController {
     if (this.lastEngagedBeastId !== null) {
       engagedBeast = this.beasts.find((b) => b.id === this.lastEngagedBeastId) ?? null;
     }
-    // Always let a nearby active Boss take focus if we aren't actively damaging a different Boss
-    if (!engagedBeast || !engagedBeast.isBoss) {
+    // Always let a nearby active Boss or Highland Mini-Boss take focus if we aren't damaging another Boss
+    if (!engagedBeast || (!engagedBeast.isBoss && !engagedBeast.isMiniBoss)) {
       let bestBossDist = 54;
       let nearestBoss: WildBeast | null = null;
       for (const b of this.beasts) {
-        if (!b.isBoss) continue;
+        if (!b.isBoss && !b.isMiniBoss) continue;
         const d = Math.hypot(b.x - this.headX, b.z - this.headZ);
         if (d < bestBossDist) {
           bestBossDist = d;
@@ -5684,7 +6355,7 @@ export class SnakeGameController {
     if (!engagedBeast) {
       let bestDist = 42;
       for (const b of this.beasts) {
-        const isHighTierCandidate = b.isBoss || this.level >= 5 || b.maxHp >= 420;
+        const isHighTierCandidate = b.isBoss || Boolean(b.isMiniBoss) || this.level >= 5 || b.maxHp >= 420;
         if (!isHighTierCandidate && b.state === 'patrol' && b.hp >= b.maxHp) continue;
         const d = Math.hypot(b.x - this.headX, b.z - this.headZ);
         if (d < bestDist) {
@@ -5701,7 +6372,8 @@ export class SnakeGameController {
     const nearbyHostileIsHighTier = Boolean(
       engagedBeast &&
         (engagedBeast.isBoss ||
-          engagedBeast.faction === 'ghost_clan' && this.level >= 4 ||
+          engagedBeast.isMiniBoss ||
+          (engagedBeast.faction === 'ghost_clan' && this.level >= 4) ||
           this.level >= 5 ||
           engagedBeast.maxHp >= 420),
     );
@@ -5788,8 +6460,18 @@ export class SnakeGameController {
       nearbyHostileHp: engagedBeast ? Math.max(0, Math.ceil(engagedBeast.hp)) : 0,
       nearbyHostileMaxHp: engagedBeast ? engagedBeast.maxHp : 0,
       nearbyHostileBoss: engagedBeast ? engagedBeast.isBoss : false,
+      nearbyHostileMiniBoss: engagedBeast ? Boolean(engagedBeast.isMiniBoss) : false,
+      nearbyHostileTitle: engagedBeast?.miniBossTitle ?? null,
       nearbyHostileIsHighTier,
-      nearbyHostileHpMult: hostileDiff.hpMultiplier,
+      nearbyHostileHpMult:
+        engagedBeast?.isMiniBoss
+          ? Number(
+              (
+                hostileDiff.hpMultiplier *
+                getHighlandMiniBossArchetypeById(engagedBeast.miniBossArchetypeId).hpMultiplier
+              ).toFixed(2),
+            )
+          : hostileDiff.hpMultiplier,
       nearbyHostileFaction: engagedBeast ? engagedBeast.faction : null,
       difficultyHpMult: stageDiff.hpMultiplier,
       difficultyDamageMult: stageDiff.damageMultiplier,
@@ -5821,6 +6503,50 @@ export class SnakeGameController {
         this.mode === 'builder'
           ? null
           : buildMinimapPersistentMarker(this.persistentMarker, this.headX, this.headZ, this.heading),
+      soulEchoArena: this.soulEchoArena?.active
+        ? {
+            active: true,
+            phase: this.soulEchoArena.phase,
+            echoTitle: this.soulEchoArena.ghost.title,
+            echoOrigin: this.soulEchoArena.ghost.originLabel,
+            echoLevel: this.soulEchoArena.ghost.level,
+            echoStyle: this.soulEchoArena.ghost.combatStyle,
+            elapsedSec: this.soulEchoArena.battleSec,
+            hp: Math.max(0, Math.ceil(this.soulEchoArena.opponent.hp)),
+            maxHp: this.soulEchoArena.opponent.maxHp,
+            accentHex: this.soulEchoArena.stats.accentCssHex,
+            lastDropSummary: this.soulEchoArena.lastDropSummary,
+          }
+        : null,
+      soulEchoRosterCount: this.soulEchoRuns.length,
+      soulEchoVictoriesTotal: this.soulEchoRuns.reduce((sum, r) => sum + r.defeatedCount, 0),
+      photoMode: this.photoMode.active
+        ? {
+            active: true,
+            uiHidden: this.photoMode.uiHidden,
+            presetId: this.photoMode.presetId,
+            fov: Math.round(this.photoMode.fov),
+            rollDeg: Math.round((this.photoMode.roll * 180) / Math.PI),
+            moveSpeed: Math.round(this.photoMode.moveSpeed),
+            dofEnabled: this.photoMode.dofEnabled,
+            focusDistance: Number(this.photoMode.focusDistance.toFixed(1)),
+            aperture: Number(this.photoMode.aperture.toFixed(2)),
+            focalRange: Number(this.photoMode.focalRange.toFixed(1)),
+            fStopLabel: computeDofShaderParams(this.photoMode).fStopLabel,
+            filterId: this.photoMode.filterId,
+            filterIntensity: Number(this.photoMode.filterIntensity.toFixed(2)),
+            exposure: Number(this.photoMode.exposure.toFixed(2)),
+            vignette: Number(this.photoMode.vignette.toFixed(2)),
+            grain: Number(this.photoMode.grain.toFixed(2)),
+            letterbox: this.photoMode.letterbox,
+            ruleOfThirdsGrid: this.photoMode.ruleOfThirdsGrid,
+            stampTelemetry: this.photoMode.stampTelemetry,
+            altitudeMeters: altMeters,
+            stageTitle: stage.title,
+            realmName: magic.realmName,
+            zoneName: getZoneNameAt(this.headX, this.headZ, this.formation.biome),
+          }
+        : null,
     });
   }
 
@@ -5899,6 +6625,7 @@ export class SnakeGameController {
         kind: b.kind,
         faction: b.faction,
         aggro: b.state !== 'patrol',
+        isMiniBoss: Boolean(b.isMiniBoss),
       })),
       fissures: this.fissures.map((f) => ({
         x: f.x,
@@ -5940,8 +6667,520 @@ export class SnakeGameController {
             wave: this.globalRankingPortalWave,
           }
         : null,
+      soulEchoArena: this.soulEchoArena?.active
+        ? {
+            active: true,
+            centerX: this.soulEchoArena.centerX,
+            centerZ: this.soulEchoArena.centerZ,
+            arenaRadius: this.soulEchoArena.arenaRadius,
+            echoX: this.soulEchoArena.opponent.x,
+            echoZ: this.soulEchoArena.opponent.z,
+            echoHeading: this.soulEchoArena.opponent.heading,
+            echoAccentHex: this.soulEchoArena.stats.accentCssHex,
+            phase: this.soulEchoArena.phase,
+          }
+        : null,
       visitedLandmarkIds: Array.from(this.visitedLandmarks),
       nextLandmarkId: nextLm ? nextLm.id : null,
     });
+  }
+
+  // ==================== SPECTRAL SOUL ECHO ARENA & PAST RUN RECORDING ====================
+
+  public getSoulEchoRuns(): GhostRunSnapshot[] {
+    return [...this.soulEchoRuns];
+  }
+
+  public getSoulEchoArenaState(): SoulEchoArenaState | null {
+    return this.soulEchoArena;
+  }
+
+  private recordPastGhostRun(originLabel: string, customTitle?: string): GhostRunSnapshot {
+    const stage = getStageForLevel(this.level);
+    const magic = getMagicTierForLevel(this.level);
+    const altMeters = Math.max(0, Math.round((this.headY - WATER_LEVEL) * 14));
+    const runDur = Math.max(12, Math.round(this.lifetimeStats.timePlayedSeconds - this.runStartTimeSec));
+    const snap = createGhostRunSnapshot({
+      title: customTitle,
+      level: this.level,
+      stageTitle: stage.title,
+      realmName: magic.realmName,
+      score: this.score,
+      biome: this.formation.biome,
+      weather: this.weather,
+      speedPreset: this.speedPreset,
+      durationSec: runDur,
+      maxCombo: Math.max(1, this.maxCombo),
+      beastsDefeated: this.lifetimeStats.beastsDefeated,
+      ghostsDefeated: this.lifetimeStats.ghostsDefeated,
+      altitudeMeters: altMeters,
+      primaryColorHex: magic.manaColorHex,
+      snakeLength: this.snakeLength,
+      trailSamples:
+        this.recentRunTrailSamples.length >= 3
+          ? this.recentRunTrailSamples
+          : [
+              { x: this.headX - 8, z: this.headZ + 6, heading: this.heading },
+              { x: this.headX, z: this.headZ, heading: this.heading, boost: true },
+              { x: this.headX + 8, z: this.headZ - 8, heading: this.heading },
+            ],
+      originLabel,
+    });
+    this.soulEchoRuns = saveSoulEchoRun(snap, this.soulEchoRuns);
+    return snap;
+  }
+
+  public inscribeCurrentGhostRun(customTitle?: string): GhostRunSnapshot {
+    const snap = this.recordPastGhostRun('Inscribed Spirit Snapshot', customTitle);
+    this.sound.playPortal();
+    this.onToast(`Inscribed Soul Echo: ${snap.title}`);
+    this.emitHud();
+    return snap;
+  }
+
+  public enterSoulEchoArena(ghostRunId?: string): boolean {
+    if (this.soulEchoArena?.active) return false;
+    const ghost =
+      (ghostRunId ? this.soulEchoRuns.find((r) => r.id === ghostRunId) : undefined) ??
+      this.soulEchoRuns[0];
+    if (!ghost) return false;
+
+    if (this.mode === 'title' || this.mode === 'gameover' || this.mode === 'builder') {
+      this.mode = 'playing';
+      this.resetRunState(false);
+    }
+
+    this.soulEchoSavedWorldState = {
+      headX: this.headX,
+      headY: this.headY,
+      headZ: this.headZ,
+      heading: this.heading,
+      hp: this.hp,
+      maxHp: this.maxHp,
+      qi: this.qi,
+      maxQi: this.maxQi,
+      stamina: this.stamina,
+      currentSpeed: this.currentSpeed,
+      beasts: [...this.beasts],
+      rollingBoulders: [...this.rollingBoulders],
+      orbs: [...this.orbs],
+      fissures: [...this.fissures],
+      projectiles: [...this.projectiles],
+      shockwaves: [...this.shockwaves],
+      pathHistory: [...this.pathHistory],
+      totalTravelDist: this.totalTravelDist,
+      clanHeatValue: this.clanHeatValue,
+      ghostAmbushTimer: this.ghostAmbushTimer,
+    };
+
+    const spot = findSoulEchoArenaSpot(this.formation.biome);
+    this.beasts = [];
+    this.rollingBoulders = [];
+    this.orbs = [];
+    this.fissures = [];
+    this.projectiles = [];
+    this.shockwaves = [];
+
+    this.headX = spot.x;
+    this.headZ = spot.z + 18;
+    this.headY = terrainHeightAt(this.headX, this.headZ, this.formation.biome);
+    this.heading = Math.PI;
+    this.hp = this.maxHp;
+    this.qi = this.maxQi;
+    this.stamina = 1.0;
+    this.invulnTimer = 1.4;
+    this.hurtInvuln = 0;
+    this.primarySpellCd = 0;
+    this.shockwaveCd = 0;
+    this.dashCd = 0;
+    this.ultimateCd = 0;
+    this.dashActiveTimer = 0;
+    this.dashHitIds.clear();
+    this.rebuildInitialPathHistory();
+    this.world.snapCameraHeading(this.heading);
+
+    this.soulEchoArena = createSoulEchoArenaState(
+      ghost,
+      spot.x,
+      spot.z,
+      this.level,
+      this.speedPreset,
+      (x, z) => terrainHeightAt(x, z, this.formation.biome),
+    );
+
+    this.mode = 'playing';
+    this.clearHeldInputs();
+    this.sound.playPortal();
+    this.sound.playGhostEmerge(true);
+    this.world.spawnBurst(spot.x, this.headY + 1.4, spot.z - 14, this.soulEchoArena.stats.accentHex, 28);
+    this.onToast(`Entered Soul Echo Arena vs ${ghost.title}!`);
+    this.emitHud();
+    this.emitMinimap();
+    return true;
+  }
+
+  public exitSoulEchoArena(reason?: string): void {
+    if (!this.soulEchoArena) return;
+    const saved = this.soulEchoSavedWorldState;
+    this.soulEchoArena = null;
+    this.soulEchoSavedWorldState = null;
+
+    if (saved) {
+      this.headX = saved.headX;
+      this.headY = saved.headY;
+      this.headZ = saved.headZ;
+      this.heading = saved.heading;
+      this.maxHp = Math.max(this.maxHp, saved.maxHp);
+      this.hp = Math.max(Math.round(this.maxHp * 0.45), Math.min(this.maxHp, saved.hp));
+      this.maxQi = Math.max(this.maxQi, saved.maxQi);
+      this.qi = Math.min(this.maxQi, Math.max(saved.qi, Math.round(this.maxQi * 0.5)));
+      this.stamina = saved.stamina;
+      this.currentSpeed = saved.currentSpeed;
+      this.beasts = saved.beasts;
+      this.rollingBoulders = saved.rollingBoulders;
+      this.orbs = saved.orbs;
+      this.fissures = saved.fissures;
+      this.projectiles = saved.projectiles;
+      this.shockwaves = saved.shockwaves;
+      this.pathHistory = saved.pathHistory;
+      this.totalTravelDist = saved.totalTravelDist;
+      this.clanHeatValue = saved.clanHeatValue;
+      this.ghostAmbushTimer = saved.ghostAmbushTimer;
+      this.world.snapCameraHeading(this.heading);
+    }
+
+    this.invulnTimer = Math.max(this.invulnTimer, 2.4);
+    this.hurtInvuln = 0;
+    this.dashActiveTimer = 0;
+    this.clearHeldInputs();
+    if (this.mode !== 'evolving' && this.mode !== 'ascended') {
+      this.mode = 'playing';
+    }
+    this.sound.playPortal();
+    if (reason) {
+      this.onToast(reason);
+    }
+    this.emitHud();
+    this.emitMinimap();
+  }
+
+  private applyArenaPlayerDamage(
+    amount: number,
+    sourceName: string,
+    pushX: number,
+    pushZ: number,
+  ): void {
+    const arena = this.soulEchoArena;
+    if (!arena?.active || arena.phase !== 'fighting') return;
+    if (this.invulnTimer > 0 || this.hurtInvuln > 0) return;
+
+    const cleanDmg = Math.max(1, Math.round(amount));
+    this.hp = Math.max(0, this.hp - cleanDmg);
+    arena.damageTaken += cleanDmg;
+    this.hurtInvuln = 1.05;
+    this.recentHurtPulse = 1.0;
+    this.hpRegenDelay = 2.4;
+
+    const pLen = Math.hypot(pushX, pushZ);
+    if (pLen > 0.01) {
+      this.headX += (pushX / pLen) * 1.35;
+      this.headZ += (pushZ / pLen) * 1.35;
+      this.headY = terrainHeightAt(this.headX, this.headZ, this.formation.biome);
+    }
+
+    this.sound.playPlayerHurt();
+    this.haptics.triggerCombatHit({
+      damageRatio: cleanDmg / Math.max(1, this.maxHp),
+      isPlayerHit: true,
+    });
+    this.world.triggerDamageShake(cleanDmg / Math.max(1, this.maxHp), pushX, pushZ);
+    this.world.spawnBurst(this.headX, this.headY + 1.0, this.headZ, 0xff5a45, 20);
+    this.world.spawnCombatText({
+      x: this.headX,
+      y: this.headY + 1.85,
+      z: this.headZ,
+      kind: 'player_damage',
+      value: cleanDmg,
+    });
+
+    if (this.hp <= 0) {
+      this.hp = Math.max(1, Math.round(this.maxHp * 0.4));
+      arena.phase = 'defeat';
+      arena.phaseTimer = 2.0;
+      this.invulnTimer = 2.6;
+      this.onToast(`${sourceName} overwhelmed you! Returning safely to the mountain...`);
+      this.emitHud();
+    } else {
+      this.onToast(`${sourceName} struck you! -${cleanDmg} HP`);
+      this.emitHud();
+    }
+  }
+
+  private damageSoulEchoOpponent(
+    baseDamage: number,
+    pushNx: number,
+    pushNz: number,
+    pushForce: number,
+    canCounterParry: boolean,
+    critLabel?: string,
+  ): void {
+    const arena = this.soulEchoArena;
+    if (!arena?.active || arena.phase !== 'fighting') return;
+
+    const op = arena.opponent;
+    const strike = resolveCombatStrike(
+      baseDamage,
+      mapSoulEchoAiModeToBeastState(op.aiMode),
+      canCounterParry,
+    );
+    const dmgRes = applyDamageToSoulEcho(arena, strike.damage, {
+      isCounterClash: strike.triggeredParry,
+      pushX: pushNx,
+      pushZ: pushNz,
+      pushForce: strike.triggeredParry ? pushForce * 1.25 : pushForce,
+    });
+
+    if (dmgRes.triggeredStagger) {
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.075);
+      this.hp = Math.min(this.maxHp, this.hp + 8);
+      this.qi = Math.min(this.maxQi, this.qi + 18);
+      this.world.spawnCombatText({
+        x: this.headX,
+        y: this.headY + 1.95,
+        z: this.headZ,
+        kind: 'qi_absorbed',
+        value: 18,
+        subtext: 'COUNTER CLASH',
+      });
+      this.shockwaves.push({
+        id: this.nextShockwaveId++,
+        fromPlayer: true,
+        x: op.x,
+        y: op.y + 0.15,
+        z: op.z,
+        radius: 0.5,
+        maxRadius: 4.4,
+        age: 0,
+        life: 0.32,
+        colorHex: 0xfde047,
+      });
+      if (this.shockwaves.length > 12) this.shockwaves.shift();
+      this.sound.playShockwave(this.level);
+      this.onToast(`COUNTER CLASH! Staggered ${arena.ghost.title} (+18 Qi · 1.55× DMG)`);
+    }
+
+    const isCrit = strike.triggeredStaggerBonus || Boolean(critLabel);
+    this.world.spawnBurst(op.x, op.y + 1.2, op.z, arena.stats.accentHex, isCrit ? 16 : 9);
+    this.world.spawnCombatText({
+      x: op.x,
+      y: op.y + 2.0,
+      z: op.z,
+      kind: isCrit ? 'crit' : 'damage',
+      value: dmgRes.appliedDamage,
+      subtext: dmgRes.triggeredStagger ? 'PARRY' : critLabel,
+      scaleMultiplier: isCrit ? 1.15 : 1.0,
+    });
+    this.sound.playBeastHit();
+    this.haptics.triggerCombatHit({
+      damageRatio: dmgRes.appliedDamage / Math.max(1, op.maxHp),
+      isCrit,
+      isDefeat: dmgRes.defeated,
+      isBoss: true,
+    });
+
+    if (dmgRes.defeated) {
+      this.completeSoulEchoArenaVictory();
+    }
+  }
+
+  private completeSoulEchoArenaVictory(): void {
+    const arena = this.soulEchoArena;
+    if (!arena || arena.rewardClaimed) return;
+    arena.rewardClaimed = true;
+
+    const minRarity = resolveNetherArenaArtifactRarity(
+      arena.ghost,
+      this.level,
+      arena.battleSec,
+    );
+    const drop = this.portalLoot.claimNetherArtifactDrop({
+      echoId: arena.ghost.id,
+      echoTitle: arena.ghost.title,
+      echoLevel: arena.ghost.level,
+      minRarity,
+      playerLevel: this.level,
+      speedPreset: this.speedPreset,
+      weather: this.weather,
+      clearTimeSec: arena.battleSec,
+    });
+
+    this.soulEchoRuns = recordSoulEchoVictory(
+      this.soulEchoRuns,
+      arena.ghost.id,
+      arena.battleSec,
+    );
+    arena.lastDropSummary = drop.materials.map((m) => `${m.quantity}× ${m.name}`).join(', ');
+
+    this.recordMilestone(
+      'feat-soul-echo-victory',
+      'feat',
+      'Soul Echo Conqueror',
+      `Vanquished ${arena.ghost.title} in the Spectral Arena and unlocked ${arena.lastDropSummary}.`,
+    );
+
+    this.addScore(arena.stats.scoreReward);
+    this.awardXp(arena.stats.xpReward);
+    this.sound.playBeastDefeat(true);
+    this.sound.playLootDropChime(drop.highestRarity);
+    this.world.triggerShake(0.36);
+
+    const op = arena.opponent;
+    this.world.spawnBurst(op.x, op.y + 1.5, op.z, 0xf2c14e, 34);
+    this.world.spawnBurst(op.x, op.y + 1.8, op.z, arena.stats.accentHex, 34);
+    this.world.spawnCombatText({
+      x: op.x,
+      y: op.y + 2.5,
+      z: op.z,
+      kind: 'xp',
+      text: 'NETHER ARTIFACT',
+      subtext: drop.materials[0]?.name.toUpperCase() ?? 'NETHER RELIC',
+      scaleMultiplier: 1.2,
+    });
+
+    this.onToast(
+      `Soul Echo Vanquished (${arena.battleSec.toFixed(1)}s)! Unlocked ${arena.lastDropSummary} · +${arena.stats.xpReward} XP`,
+    );
+    this.emitHud();
+  }
+
+  private updateSoulEchoArenaFrame(dt: number, boostActive: boolean): void {
+    const arena = this.soulEchoArena;
+    if (!arena?.active) return;
+
+    const biome = this.formation.biome;
+    const step = stepSoulEchoArena(
+      arena,
+      dt,
+      { x: this.headX, y: this.headY, z: this.headZ, heading: this.heading },
+      (x, z) => terrainHeightAt(x, z, biome),
+    );
+
+    if (step.clampedPlayerPos) {
+      this.headX = step.clampedPlayerPos.x;
+      this.headZ = step.clampedPlayerPos.z;
+      this.headY = terrainHeightAt(this.headX, this.headZ, biome);
+      const diff =
+        ((step.clampedPlayerPos.inwardHeading - this.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      this.heading += diff * Math.min(1, dt * 7.5);
+      if (this.grazeCooldown <= 0) {
+        this.grazeCooldown = 0.45;
+        this.sound.playGraze();
+        this.world.spawnBurst(this.headX, this.headY + 0.8, this.headZ, arena.stats.accentHex, 10);
+      }
+    }
+
+    const op = arena.opponent;
+    const magic = getMagicTierForLevel(this.level);
+
+    for (const ev of step.events) {
+      if (ev.type === 'battle_started') {
+        this.sound.playGhostEmerge(true);
+        this.onToast(`DUEL BEGIN · ${arena.ghost.title}`);
+      } else if (ev.type === 'opponent_windup') {
+        this.world.spawnBurst(op.x, op.y + 1.4, op.z, 0xf43f5e, 10);
+      } else if (ev.type === 'lunge_start') {
+        this.sound.playDashStrike(arena.ghost.level);
+        this.world.spawnBurst(ev.x, op.y + 1.0, ev.z, ev.colorHex, 14);
+      } else if (ev.type === 'fire_volley') {
+        const count = Math.max(1, ev.count);
+        for (let i = 0; i < count; i++) {
+          const offset = count === 1 ? 0 : i / (count - 1) - 0.5;
+          const ang = ev.heading + offset * 0.42;
+          const spd = 21 + Math.min(8, arena.ghost.level * 0.6);
+          const dx = Math.sin(ang);
+          const dz = Math.cos(ang);
+          this.projectiles.push({
+            id: this.nextProjectileId++,
+            fromPlayer: false,
+            x: ev.x + dx * 1.4,
+            y: ev.y,
+            z: ev.z + dz * 1.4,
+            vx: dx * spd,
+            vy: 0,
+            vz: dz * spd,
+            radius: 0.52,
+            damage: ev.damage,
+            colorHex: ev.colorHex,
+            life: 2.3,
+            maxLife: 2.3,
+            homing: count <= 3,
+            style: 'soul_chain',
+          });
+        }
+        if (this.projectiles.length > 52) {
+          this.projectiles.splice(0, this.projectiles.length - 52);
+        }
+        this.sound.playCastSpell(arena.ghost.level);
+      } else if (ev.type === 'shockwave_pulse') {
+        this.shockwaves.push({
+          id: this.nextShockwaveId++,
+          fromPlayer: false,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+          radius: 0.8,
+          maxRadius: ev.maxRadius,
+          age: 0,
+          life: 0.58,
+          colorHex: ev.colorHex,
+        });
+        if (this.shockwaves.length > 14) this.shockwaves.shift();
+        this.sound.playShockwave(arena.ghost.level);
+        const pDist = Math.hypot(this.headX - ev.x, this.headZ - ev.z);
+        if (pDist <= ev.maxRadius) {
+          this.applyArenaPlayerDamage(
+            ev.damage,
+            arena.ghost.title,
+            this.headX - ev.x,
+            this.headZ - ev.z,
+          );
+        }
+      } else if (ev.type === 'melee_clash') {
+        if (boostActive && (op.aiMode === 'windup' || op.aiMode === 'stagger' || op.aiMode === 'replay')) {
+          this.damageSoulEchoOpponent(magic.boltDamage, -ev.pushX, -ev.pushZ, 8.5, true);
+        } else {
+          this.applyArenaPlayerDamage(ev.damage, arena.ghost.title, ev.pushX, ev.pushZ);
+        }
+      }
+    }
+
+    // Skill 3 Dash Strike collision vs Soul Echo Opponent
+    if (
+      arena.phase === 'fighting' &&
+      this.dashActiveTimer > 0 &&
+      !this.dashHitIds.has(-9999)
+    ) {
+      const cDist = Math.hypot(op.x - this.headX, op.z - this.headZ);
+      if (cDist < op.radius + 2.15 && Math.abs(this.headY - op.y) < 3.4) {
+        this.dashHitIds.add(-9999);
+        const nx = cDist > 0.01 ? (op.x - this.headX) / cDist : Math.sin(this.heading);
+        const nz = cDist > 0.01 ? (op.z - this.headZ) / cDist : Math.cos(this.heading);
+        this.world.triggerShake(0.24);
+        this.damageSoulEchoOpponent(magic.dashDamage, nx, nz, 10.5, true, 'DASH STRIKE');
+      }
+    }
+
+    this.updateProjectilesAndShockwaves(dt);
+
+    if (arena.phase === 'victory' || arena.phase === 'defeat') {
+      arena.phaseTimer -= dt;
+      if (arena.phaseTimer <= 0) {
+        this.exitSoulEchoArena(
+          arena.phase === 'victory'
+            ? `Returned with ${arena.lastDropSummary ?? 'Nether Artifact'}!`
+            : 'Returned safely from the Soul Echo Arena.',
+        );
+      }
+    }
   }
 }
