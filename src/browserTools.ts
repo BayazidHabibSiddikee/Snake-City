@@ -9,7 +9,8 @@ export type BrowserToolId =
   | 'zip'
   | 'pdf-tools'
   | 'pdf-reader'
-  | 'doc-reader';
+  | 'doc-reader'
+  | 'converter';
 
 export interface ZipInspectEntry {
   path: string;
@@ -39,6 +40,7 @@ const TOOL_SLUG_MAP: Record<string, BrowserToolId> = {
   'pdf-tools': 'pdf-tools',
   'pdf-reader': 'pdf-reader',
   'doc-reader': 'doc-reader',
+  'batch-converter': 'converter',
 };
 
 const TOOL_ROUTE_MAP: Record<BrowserToolId, string> = {
@@ -48,6 +50,7 @@ const TOOL_ROUTE_MAP: Record<BrowserToolId, string> = {
   'pdf-tools': 'chrome://pdf-tools',
   'pdf-reader': 'chrome://pdf-reader',
   'doc-reader': 'chrome://doc-reader',
+  converter: 'chrome://batch-converter',
 };
 
 export function parseToolsRoute(rawUrl: string): BrowserToolId | null {

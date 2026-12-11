@@ -14,13 +14,17 @@ import {
   encodePngsToIco,
   exportTextToPdfBytes,
   extractOdtBytes,
+  extractZipEntryBytes,
   formatFileSize,
   getFileExtension,
   imagesToPdfBytes,
   inspectZipBytes,
+  isBrowserToolsUrl,
   mergePdfBytes,
+  parseOdtXmlContent,
   parsePageRanges,
   parseSpreadsheetBytes,
+  parseToolsRoute,
   renderMarkdownToSafeHtml,
   rotatePdfBytes,
   sanitizeHtmlFragment,
@@ -74,6 +78,14 @@ interface LoadedDocumentState {
   showSource: boolean;
 }
 
+interface ConverterQueueItem {
+  id: string;
+  name: string;
+  bytes: Uint8Array;
+  mime: string;
+  tool: BrowserToolId;
+}
+
 export interface BrowserToolsWorkspaceCallbacks {
   onStatus?: (msg: string) => void;
   onToolRouteChange?: (toolId: BrowserToolId) => void;
@@ -100,13 +112,14 @@ export class BrowserToolsWorkspace {
   private imgPreviewBytesLen = 0;
   private imgRenderSeq = 0;
 
-  // ZIP Studio state
+  // ZIP Archive Studio state
   private zipArchiveName = 'archive.zip';
   private zipEntries: ZipEditableEntry[] = [];
   private zipCompression = 6;
   private zipSearchQuery = '';
   private zipRenamingPath: string | null = null;
   private zipNewFolderOpen = false;
+  private zipSelectedPaths = new Set<string>();
 
   // PDF Toolkit state
   private pdfToolMode: PdfToolMode = 'merge';
@@ -147,6 +160,12 @@ export class BrowserToolsWorkspace {
   // Document Reader state
   private docState: LoadedDocumentState | null = null;
 
+  // Multi-File Batch Converter state
+  private converterQueue: ConverterQueueItem[] = [];
+  private converterTargetImage: 'webp' | 'png' | 'jpeg' = 'webp';
+  private converterTargetDoc: 'pdf' | 'html' | 'txt' | 'md' = 'pdf';
+  private converterBusy = false;
+
   // Status banner
   private statusText = 'Drop any image, ZIP archive, PDF, or office document to begin.';
   private statusTone: 'neutral' | 'ok' | 'error' = 'neutral';
@@ -181,6 +200,12 @@ export class BrowserToolsWorkspace {
   public async openFiles(fileList: FileList | File[]): Promise<void> {
     const files = Array.from(fileList);
     if (files.length === 0) return;
+
+    // If user is in Batch Converter, append files to converter queue
+    if (this.activeTool === 'converter') {
+      await this.addFilesToConverterQueue(files);
+      return;
+    }
 
     const firstTool = detectToolForFilename(files[0].name);
 
@@ -254,7 +279,6 @@ export class BrowserToolsWorkspace {
 
     if (targetTool === 'pdf-reader') {
       await this.loadPdfIntoReader(name, bytes);
-      // Also populate PDF toolkit single file for fast switching
       void this.loadPdfIntoToolkitSingle(name, bytes, false);
       return;
     }
@@ -363,6 +387,7 @@ export class BrowserToolsWorkspace {
       'pdf-tools': this.pdfToolMode === 'img2pdf' ? 'image/*' : '.pdf,application/pdf',
       'pdf-reader': '.pdf,application/pdf',
       'doc-reader': '.docx,.odt,.xlsx,.xls,.ods,.csv,.tsv,.md,.markdown,.txt,.log,.json,.xml,.html,.htm,.rtf',
+      converter: '',
     };
     this.fileInputEl.accept = acceptMap[this.activeTool] ?? '';
     this.fileInputEl.click();
@@ -399,6 +424,11 @@ export class BrowserToolsWorkspace {
         count: this.readerTotalPages > 0 ? `${this.readerTotalPages}p` : undefined,
       },
       { id: 'doc-reader', label: 'Document Reader' },
+      {
+        id: 'converter',
+        label: 'Batch Converter',
+        count: this.converterQueue.length > 0 ? String(this.converterQueue.length) : undefined,
+      },
     ];
 
     this.sidebarNavEl.innerHTML = navItems
@@ -439,6 +469,9 @@ export class BrowserToolsWorkspace {
       case 'doc-reader':
         this.renderDocReaderStage();
         break;
+      case 'converter':
+        this.renderBatchConverterStage();
+        break;
     }
   }
 
@@ -450,6 +483,7 @@ export class BrowserToolsWorkspace {
       'pdf-tools': 'PDF Toolkit · Merge, Split, Rotate, Convert & Watermark',
       'pdf-reader': 'PDF Document Reader',
       'doc-reader': 'Document Reader & Format Converter',
+      converter: 'Multi-File Batch Format Converter',
     };
     const metaParts: string[] = [titleMap[this.activeTool]];
     if (this.activeTool === 'image') {
@@ -473,6 +507,8 @@ export class BrowserToolsWorkspace {
       metaParts.push(this.docState.name);
       metaParts.push(this.docState.ext.toUpperCase());
       metaParts.push(formatFileSize(this.docState.bytes.byteLength));
+    } else if (this.activeTool === 'converter' && this.converterQueue.length > 0) {
+      metaParts.push(`${this.converterQueue.length} files queued`);
     }
 
     this.topMetaEl.innerHTML = metaParts
@@ -507,9 +543,9 @@ export class BrowserToolsWorkspace {
           <div class="bt-tool-card">
             <div class="bt-card-head">
               <h3>ZIP Archive Studio</h3>
-              <span class="bt-card-meta">Inspect · Build · Extract</span>
+              <span class="bt-card-meta">Inspect · Batch Extract · Build</span>
             </div>
-            <p class="bt-card-desc">Inspect archive contents and compression ratios, add or rename files, adjust Deflate compression level, extract files, or open items straight in the readers.</p>
+            <p class="bt-card-desc">Inspect archive contents, batch extract selected files or folders, adjust Deflate compression level, add entries, or open items straight in the readers.</p>
             <button type="button" class="bt-ghost-btn" data-launch-tool="zip">Open ZIP Studio</button>
           </div>
 
@@ -538,6 +574,15 @@ export class BrowserToolsWorkspace {
             </div>
             <p class="bt-card-desc">Read Word, OpenDocument, Excel, CSV, Markdown, RTF, and text files cleanly offline, then convert and export to PDF, HTML, TXT, or CSV.</p>
             <button type="button" class="bt-ghost-btn" data-launch-tool="doc-reader">Open Document Reader</button>
+          </div>
+
+          <div class="bt-tool-card">
+            <div class="bt-card-head">
+              <h3>Batch Format Converter</h3>
+              <span class="bt-card-meta">Multi-File Bulk Translation</span>
+            </div>
+            <p class="bt-card-desc">Drop any collection of images and office documents, choose target formats, and batch convert everything into a single downloaded ZIP archive.</p>
+            <button type="button" class="bt-ghost-btn" data-launch-tool="converter">Open Batch Converter</button>
           </div>
         </div>
       </div>
@@ -1123,6 +1168,7 @@ export class BrowserToolsWorkspace {
       this.zipEntries = fullEntries;
       this.zipSearchQuery = '';
       this.zipRenamingPath = null;
+      this.zipSelectedPaths.clear();
       this.activeTool = 'zip';
       this.callbacks.onToolRouteChange?.('zip');
       this.setStatus(
@@ -1175,6 +1221,7 @@ export class BrowserToolsWorkspace {
     const totalUncompressed = this.zipEntries.reduce((s, e) => s + e.uncompressedSize, 0);
     const totalCompressed = this.zipEntries.reduce((s, e) => s + e.compressedSize, 0);
     const fileCount = this.zipEntries.filter((e) => !e.dir).length;
+    const allVisibleSelected = visible.length > 0 && visible.every((e) => this.zipSelectedPaths.has(e.path));
 
     this.stageEl.innerHTML = `
       <div class="bt-zip-layout">
@@ -1200,7 +1247,7 @@ export class BrowserToolsWorkspace {
             <button type="button" class="bt-ghost-btn" id="btZipOpenBtn">Open .zip</button>
             <button type="button" class="bt-ghost-btn" id="btZipAddFilesBtn">+ Add Files</button>
             <button type="button" class="bt-ghost-btn" id="btZipNewFolderBtn">+ Folder</button>
-            <button type="button" class="bt-ghost-btn" id="btZipClearBtn">New Empty</button>
+            <button type="button" class="bt-ghost-btn" id="btZipExtractSelBtn" ${this.zipSelectedPaths.size === 0 ? 'disabled' : ''}>Extract Selected (${this.zipSelectedPaths.size})</button>
             <button type="button" class="bt-primary-btn" id="btZipBuildBtn" ${this.zipEntries.length === 0 ? 'disabled' : ''}>Download .zip</button>
           </div>
         </div>
@@ -1218,7 +1265,7 @@ export class BrowserToolsWorkspace {
         }
 
         <div class="bt-table-meta">
-          <span class="bt-tabular">${fileCount} files · ${this.zipEntries.length} total entries</span>
+          <span class="bt-tabular">${fileCount} files · ${this.zipEntries.length} total entries · ${this.zipSelectedPaths.size} selected</span>
           <span class="bt-tabular">Uncompressed: ${formatFileSize(totalUncompressed)}${totalCompressed > 0 ? ` · Archive Est: ${formatFileSize(totalCompressed)}` : ''}</span>
         </div>
 
@@ -1235,6 +1282,9 @@ export class BrowserToolsWorkspace {
               <table class="bt-table">
                 <thead>
                   <tr>
+                    <th class="bt-th-check">
+                      <input type="checkbox" id="btZipSelectAll" ${allVisibleSelected ? 'checked' : ''} title="Select all visible entries" />
+                    </th>
                     <th>Entry Path</th>
                     <th>Original</th>
                     <th>Compressed</th>
@@ -1244,11 +1294,15 @@ export class BrowserToolsWorkspace {
                 <tbody>
                   ${visible
                     .map((entry) => {
+                      const isSel = this.zipSelectedPaths.has(entry.path);
                       const openableTool = !entry.dir ? detectToolForFilename(entry.name) : 'overview';
                       const canOpenInTool = !entry.dir && openableTool !== 'overview';
                       const isRenaming = this.zipRenamingPath === entry.path;
                       return `
                         <tr>
+                          <td class="bt-td-check">
+                            <input type="checkbox" data-zip-check="${this.escapeHtml(entry.path)}" ${isSel ? 'checked' : ''} />
+                          </td>
                           <td class="bt-td-path">
                             ${
                               isRenaming
@@ -1348,12 +1402,30 @@ export class BrowserToolsWorkspace {
       this.render();
     });
 
-    this.stageEl.querySelector('#btZipClearBtn')?.addEventListener('click', () => {
-      this.zipEntries = [];
-      this.zipArchiveName = 'new-archive.zip';
-      this.zipSearchQuery = '';
-      this.setStatus('Started a blank ZIP archive. Add files to build.', 'neutral');
+    const selectAllChk = this.stageEl.querySelector<HTMLInputElement>('#btZipSelectAll');
+    selectAllChk?.addEventListener('change', () => {
+      const q = this.zipSearchQuery.trim().toLowerCase();
+      const visible = q ? this.zipEntries.filter((e) => e.path.toLowerCase().includes(q)) : this.zipEntries;
+      if (selectAllChk.checked) {
+        for (const e of visible) this.zipSelectedPaths.add(e.path);
+      } else {
+        for (const e of visible) this.zipSelectedPaths.delete(e.path);
+      }
       this.render();
+    });
+
+    this.stageEl.querySelectorAll<HTMLInputElement>('[data-zip-check]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const path = chk.dataset.zipCheck;
+        if (!path) return;
+        if (chk.checked) this.zipSelectedPaths.add(path);
+        else this.zipSelectedPaths.delete(path);
+        this.render();
+      });
+    });
+
+    this.stageEl.querySelector('#btZipExtractSelBtn')?.addEventListener('click', () => {
+      void this.batchExtractSelectedZipEntries();
     });
 
     this.stageEl.querySelector('#btZipBuildBtn')?.addEventListener('click', () => {
@@ -1413,11 +1485,39 @@ export class BrowserToolsWorkspace {
     this.stageEl.querySelectorAll<HTMLButtonElement>('[data-zip-del]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const path = btn.dataset.zipDel;
-        this.zipEntries = this.zipEntries.filter((e) => e.path !== path);
-        this.setStatus(`Removed ${path} from archive.`, 'neutral');
-        this.render();
+        if (path) {
+          this.zipEntries = this.zipEntries.filter((e) => e.path !== path);
+          this.zipSelectedPaths.delete(path);
+          this.setStatus(`Removed ${path} from archive.`, 'neutral');
+          this.render();
+        }
       });
     });
+  }
+
+  private async batchExtractSelectedZipEntries(): Promise<void> {
+    try {
+      const selectedEntries = this.zipEntries.filter((e) => this.zipSelectedPaths.has(e.path) && !e.dir);
+      if (selectedEntries.length === 0) {
+        this.setStatus('Select at least one file entry to batch extract.', 'error');
+        return;
+      }
+      if (selectedEntries.length === 1) {
+        const item = selectedEntries[0];
+        this.triggerDownload(item.name, item.bytes, 'application/octet-stream');
+        this.setStatus(`Extracted ${item.name} (${formatFileSize(item.bytes.byteLength)}).`, 'ok');
+        return;
+      }
+      const archiveBase = stripFileExtension(this.zipArchiveName);
+      const outZipBytes = await buildZipBytes(
+        selectedEntries.map((e) => ({ path: e.path, data: e.bytes })),
+        6,
+      );
+      this.triggerDownload(`${archiveBase}-extracted.zip`, outZipBytes, 'application/zip');
+      this.setStatus(`Batch extracted ${selectedEntries.length} items into ${archiveBase}-extracted.zip.`, 'ok');
+    } catch (err) {
+      this.setStatus(`Batch extraction failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
   }
 
   private async downloadBuiltZip(): Promise<void> {
@@ -1613,7 +1713,6 @@ export class BrowserToolsWorkspace {
         </div>
       `;
     } else {
-      // Single-PDF tools: split, rotate, pdf2img, watermark
       const single = this.pdfSingleItem;
       const singleBanner = `
         <div class="bt-panel-block">
@@ -1864,7 +1963,6 @@ export class BrowserToolsWorkspace {
       })();
     });
 
-    // Single PDF selectors
     this.stageEl.querySelector('#btPdfPickSingleBtn')?.addEventListener('click', () => {
       this.pickTempFiles('.pdf,application/pdf', false, (files) => {
         const f = files[0];
@@ -1879,7 +1977,6 @@ export class BrowserToolsWorkspace {
       }
     });
 
-    // Split / Extract
     this.stageEl.querySelector('#btPdfExtractRangeBtn')?.addEventListener('click', () => {
       if (!this.pdfSingleItem) return;
       const spec = this.stageEl.querySelector<HTMLInputElement>('#btPdfRangeInp')?.value ?? '';
@@ -1928,7 +2025,6 @@ export class BrowserToolsWorkspace {
       })();
     });
 
-    // Rotate
     const rotSel = this.stageEl.querySelector<HTMLSelectElement>('#btPdfRotDegSel');
     rotSel?.addEventListener('change', () => {
       this.pdfRotateDeg = Number(rotSel.value) as 90 | 180 | 270;
@@ -1955,7 +2051,6 @@ export class BrowserToolsWorkspace {
       })();
     });
 
-    // PDF -> Images
     const fmtSel = this.stageEl.querySelector<HTMLSelectElement>('#btPdf2ImgFmtSel');
     fmtSel?.addEventListener('change', () => {
       this.pdfToImgFormat = fmtSel.value as 'image/png' | 'image/jpeg';
@@ -1971,7 +2066,6 @@ export class BrowserToolsWorkspace {
       void this.exportPdfPagesAsImages(this.pdfSingleItem, spec);
     });
 
-    // Watermark & Metadata
     const wmTextInp = this.stageEl.querySelector<HTMLInputElement>('#btPdfWmTextInp');
     wmTextInp?.addEventListener('input', () => {
       this.pdfWatermarkText = wmTextInp.value;
@@ -2795,6 +2889,216 @@ export class BrowserToolsWorkspace {
       );
       this.setStatus(`Exported ${outName} (${formatFileSize(outBytes.byteLength)}).`, 'ok');
     });
+  }
+
+  // ==================== 7. MULTI-FILE BATCH FORMAT CONVERTER ====================
+
+  private async addFilesToConverterQueue(files: File[]): Promise<File[] | void> {
+    let added = 0;
+    for (const f of files) {
+      try {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const tool = detectToolForFilename(f.name);
+        this.converterQueue.push({
+          id: `conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          name: f.name,
+          bytes,
+          mime: f.type || 'application/octet-stream',
+          tool,
+        });
+        added++;
+      } catch {
+        // skip
+      }
+    }
+    this.activeTool = 'converter';
+    this.callbacks.onToolRouteChange?.('converter');
+    if (added > 0) {
+      this.setStatus(`Added ${added} file${added === 1 ? '' : 's'} to Batch Converter queue.`, 'ok');
+    }
+    this.render();
+  }
+
+  private renderBatchConverterStage(): void {
+    this.stageEl.innerHTML = `
+      <div class="bt-zip-layout">
+        <div class="bt-toolbar-card">
+          <div class="bt-toolbar-left">
+            <label class="bt-inline-field">
+              <span>Target Image Format</span>
+              <select id="btConvImgSel" class="bt-input bt-input-sm">
+                <option value="webp" ${this.converterTargetImage === 'webp' ? 'selected' : ''}>WebP (.webp)</option>
+                <option value="png" ${this.converterTargetImage === 'png' ? 'selected' : ''}>PNG (.png)</option>
+                <option value="jpeg" ${this.converterTargetImage === 'jpeg' ? 'selected' : ''}>JPEG (.jpg)</option>
+              </select>
+            </label>
+            <label class="bt-inline-field">
+              <span>Target Document Format</span>
+              <select id="btConvDocSel" class="bt-input bt-input-sm">
+                <option value="pdf" ${this.converterTargetDoc === 'pdf' ? 'selected' : ''}>PDF (.pdf)</option>
+                <option value="html" ${this.converterTargetDoc === 'html' ? 'selected' : ''}>HTML (.html)</option>
+                <option value="txt" ${this.converterTargetDoc === 'txt' ? 'selected' : ''}>Plain Text (.txt)</option>
+                <option value="md" ${this.converterTargetDoc === 'md' ? 'selected' : ''}>Markdown (.md)</option>
+              </select>
+            </label>
+          </div>
+          <div class="bt-toolbar-right">
+            <button type="button" class="bt-ghost-btn" id="btConvAddFilesBtn">+ Add Files</button>
+            <button type="button" class="bt-ghost-btn" id="btConvClearBtn" ${this.converterQueue.length === 0 ? 'disabled' : ''}>Clear Queue</button>
+            <button type="button" class="bt-primary-btn" id="btConvRunBtn" ${this.converterQueue.length === 0 || this.converterBusy ? 'disabled' : ''}>Batch Convert &amp; Download ZIP</button>
+          </div>
+        </div>
+
+        <div class="bt-table-meta">
+          <span class="bt-tabular">${this.converterQueue.length} items queued for bulk conversion</span>
+        </div>
+
+        ${
+          this.converterQueue.length === 0
+            ? `
+            <div class="bt-empty-panel">
+              <h3>Multi-File Batch Format Converter</h3>
+              <p>Drop any mix of images, PDFs, word documents, spreadsheets, or text files here to bulk translate and bundle them into a single converted .zip archive.</p>
+              <button type="button" class="bt-primary-btn" id="btConvPickBtn">Select Files to Convert</button>
+            </div>
+          `
+            : `
+            <div class="bt-table-wrap">
+              <table class="bt-table">
+                <thead>
+                  <tr>
+                    <th>Filename</th>
+                    <th>Type Detected</th>
+                    <th>Original Size</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${this.converterQueue
+                    .map(
+                      (item, idx) => `
+                    <tr>
+                      <td class="bt-td-path"><strong>${this.escapeHtml(item.name)}</strong></td>
+                      <td><span class="bt-card-meta">${item.tool.toUpperCase()}</span></td>
+                      <td class="bt-tabular">${formatFileSize(item.bytes.byteLength)}</td>
+                      <td>
+                        <button type="button" class="bt-icon-del" data-conv-del="${idx}" aria-label="Remove item">×</button>
+                      </td>
+                    </tr>
+                  `,
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          `
+        }
+      </div>
+    `;
+
+    this.bindBatchConverterEvents();
+  }
+
+  private bindBatchConverterEvents(): void {
+    const imgSel = this.stageEl.querySelector<HTMLSelectElement>('#btConvImgSel');
+    imgSel?.addEventListener('change', () => {
+      this.converterTargetImage = imgSel.value as 'webp' | 'png' | 'jpeg';
+    });
+    const docSel = this.stageEl.querySelector<HTMLSelectElement>('#btConvDocSel');
+    docSel?.addEventListener('change', () => {
+      this.converterTargetDoc = docSel.value as 'pdf' | 'html' | 'txt' | 'md';
+    });
+
+    this.stageEl.querySelector('#btConvAddFilesBtn')?.addEventListener('click', () => {
+      this.pickTempFiles('', true, (files) => void this.addFilesToConverterQueue(files));
+    });
+    this.stageEl.querySelector('#btConvPickBtn')?.addEventListener('click', () => {
+      this.pickTempFiles('', true, (files) => void this.addFilesToConverterQueue(files));
+    });
+    this.stageEl.querySelector('#btConvClearBtn')?.addEventListener('click', () => {
+      this.converterQueue = [];
+      this.render();
+    });
+
+    this.stageEl.querySelectorAll<HTMLButtonElement>('[data-conv-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.convDel);
+        this.converterQueue.splice(idx, 1);
+        this.render();
+      });
+    });
+
+    this.stageEl.querySelector('#btConvRunBtn')?.addEventListener('click', () => {
+      void this.runBatchConversion();
+    });
+  }
+
+  private async runBatchConversion(): Promise<void> {
+    try {
+      this.converterBusy = true;
+      this.render();
+      this.setStatus(`Converting ${this.converterQueue.length} files...`, 'neutral');
+
+      const convertedEntries: Array<{ path: string; data: Uint8Array }> = [];
+      for (const item of this.converterQueue) {
+        const base = stripFileExtension(item.name);
+        if (item.tool === 'image') {
+          const imgItem = await this.createImageItemFromBytes(item.name, item.bytes, item.mime);
+          this.imgFormat = `image/${this.converterTargetImage}` as ImageFormat;
+          const out = await this.encodeImageItemOutput(imgItem, imgItem.naturalWidth, imgItem.naturalHeight);
+          URL.revokeObjectURL(imgItem.bitmapUrl);
+          convertedEntries.push({
+            path: `converted-images/${base}.${out.ext}`,
+            data: out.bytes,
+          });
+        } else if (item.tool === 'doc-reader' || item.tool === 'pdf-reader' || item.tool === 'pdf-tools') {
+          const ext = getFileExtension(item.name);
+          let textContent = '';
+          try {
+            if (ext === 'docx') {
+              const ab = item.bytes.buffer.slice(item.bytes.byteOffset, item.bytes.byteOffset + item.bytes.byteLength) as ArrayBuffer;
+              const r = await mammoth.extractRawText({ arrayBuffer: ab });
+              textContent = r.value || '';
+            } else if (ext === 'odt') {
+              const odt = await extractOdtBytes(item.bytes);
+              textContent = odt.text;
+            } else if (['xlsx', 'xls', 'ods', 'csv', 'tsv'].includes(ext)) {
+              const sheets = parseSpreadsheetBytes(item.bytes);
+              textContent = sheets.map((s) => `Sheet: ${s.name}\n${s.csv}`).join('\n\n');
+            } else {
+              textContent = new TextDecoder('utf-8', { fatal: false }).decode(item.bytes);
+            }
+          } catch {
+            textContent = `[Could not parse content of ${item.name}]`;
+          }
+
+          if (this.converterTargetDoc === 'pdf') {
+            const pdfBytes = await exportTextToPdfBytes(base, textContent);
+            convertedEntries.push({ path: `converted-docs/${base}.pdf`, data: pdfBytes });
+          } else if (this.converterTargetDoc === 'html') {
+            const html = `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${this.escapeHtml(item.name)}</title></head><body><pre>${this.escapeHtml(textContent)}</pre></body></html>`;
+            convertedEntries.push({ path: `converted-docs/${base}.html`, data: new TextEncoder().encode(html) });
+          } else if (this.converterTargetDoc === 'md') {
+            const md = `# ${base}\n\n${textContent}`;
+            convertedEntries.push({ path: `converted-docs/${base}.md`, data: new TextEncoder().encode(md) });
+          } else {
+            convertedEntries.push({ path: `converted-docs/${base}.txt`, data: new TextEncoder().encode(textContent) });
+          }
+        } else {
+          // Fallback pass-through
+          convertedEntries.push({ path: `other/${item.name}`, data: item.bytes });
+        }
+      }
+
+      const zipBytes = await buildZipBytes(convertedEntries, 6);
+      this.triggerDownload('multi-converted.zip', zipBytes, 'application/zip');
+      this.setStatus(`Successfully batch converted ${this.converterQueue.length} files into multi-converted.zip (${formatFileSize(zipBytes.byteLength)}).`, 'ok');
+    } catch (err) {
+      this.setStatus(`Batch conversion failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      this.converterBusy = false;
+      this.render();
+    }
   }
 
   // ==================== SHARED UTILITIES ====================
