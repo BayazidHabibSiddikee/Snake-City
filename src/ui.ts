@@ -20,6 +20,7 @@ import {
   EvolutionUnlockSummary,
   MAX_EVOLUTION_LEVEL,
   computeBossBarSegments,
+  getCultivationDifficulty,
   getMagicTierForLevel,
 } from './evolution';
 import { MirrorTabShimmerAction } from './audio';
@@ -44,7 +45,7 @@ import {
   formatCombatLogEntry,
   type CombatLogInput,
 } from './combatLog';
-import { PRESET_FORMATIONS, PortalShiftResult } from './formations';
+import { PRESET_FORMATIONS, PortalShiftResult, loadBestScore } from './formations';
 import { ClimateLogNotice, SnakeGameController } from './game';
 import {
   ATTACK_SPECS,
@@ -119,6 +120,12 @@ import {
   SoulArchiveSnapshot,
   renderSoulArchiveEmblemSvg,
 } from './sentries';
+import {
+  type CultivationTelemetryReportSnapshot,
+  generateTelemetryAndLogsPdfBytes,
+  loadConversionLogs,
+  recordConversionLog,
+} from './sessionReport';
 import {
   computeStrongholdRadarPing,
   getStrongholdMinimapCaption,
@@ -561,6 +568,7 @@ export class GameUI {
   private evoSumMilestonesListEl!: HTMLElement;
   private evoSumPrimaryBtn!: HTMLButtonElement;
   private evoSumSecondaryBtn!: HTMLButtonElement;
+  private evoSumExportPdfBtn!: HTMLButtonElement;
   private evoSummaryContext: 'unlock' | 'ascended' | 'review' = 'review';
 
   // Bestiary Catalog Modal nodes & state
@@ -1284,6 +1292,7 @@ export class GameUI {
           <div class="evo-summary-footer">
             <button type="button" class="primary-cta" id="evoSumPrimaryBtn">Continue Climb</button>
             <button type="button" class="secondary-cta" id="evoSumSecondaryBtn">View All 12 Stages</button>
+            <button type="button" class="secondary-cta" id="evoSumExportPdfBtn">Export PDF Report</button>
           </div>
         </div>
       </div>
@@ -2304,6 +2313,7 @@ export class GameUI {
           this.renderPortalChromiumBrowser(false);
         }
       },
+      getCultivationTelemetry: () => this.buildLiveCultivationTelemetrySnapshot(),
     });
     this.chromiumOfflineTagEl = uiLayer.querySelector('#chromiumOfflineTag')!;
     this.offlineStatusBannerEl = uiLayer.querySelector('#offlineStatusBanner')!;
@@ -2484,6 +2494,7 @@ export class GameUI {
     this.evoSumMilestonesListEl = uiLayer.querySelector('#evoSumMilestonesList')!;
     this.evoSumPrimaryBtn = uiLayer.querySelector('#evoSumPrimaryBtn')!;
     this.evoSumSecondaryBtn = uiLayer.querySelector('#evoSumSecondaryBtn')!;
+    this.evoSumExportPdfBtn = uiLayer.querySelector('#evoSumExportPdfBtn')!;
 
     this.bestiarySummaryMetaEl = uiLayer.querySelector('#bestiarySummaryMeta')!;
     this.bestiarySearchInput = uiLayer.querySelector('#bestiarySearchInput')!;
@@ -2671,6 +2682,9 @@ export class GameUI {
     });
     this.evoSumSecondaryBtn.addEventListener('click', () => {
       this.handleEvolutionSummarySecondary();
+    });
+    this.evoSumExportPdfBtn.addEventListener('click', () => {
+      void this.exportEvolutionSummaryPdfReport();
     });
 
     // Journey Modal
@@ -3926,6 +3940,124 @@ export class GameUI {
     } else {
       this.evoSumPrimaryBtn.textContent = 'Close Summary';
       this.evoSumSecondaryBtn.textContent = 'View All 12 Stages';
+    }
+  }
+
+  private buildLiveCultivationTelemetrySnapshot(): CultivationTelemetryReportSnapshot {
+    const summary = this.game.getEvolutionSummary();
+    const hud = this.lastHudSnap;
+    const diff = getCultivationDifficulty(summary.level);
+    const floorXp = summary.stage.xpRequired;
+    const nextXp = summary.nextStage ? summary.nextStage.xpRequired : summary.stage.xpRequired;
+    const span = Math.max(1, nextXp - floorXp);
+    const xpProgressPct = summary.nextStage
+      ? Math.max(0, Math.min(100, Math.round(((summary.xp - floorXp) / span) * 100)))
+      : 100;
+
+    const lootState = this.game.portalLoot.getState();
+    const activeBuff = this.game.portalLoot.getActiveBuff();
+    const archiveSnap = this.game.getSoulArchiveSnapshot();
+    const echoRuns = this.game.getSoulEchoRuns();
+    const bestScore = Math.max(hud?.bestScore ?? 0, loadBestScore());
+    const callsign = this.game.portalBrowser.getActiveProfile()?.name || 'Jade Cultivator';
+
+    return {
+      sourceMode: 'live',
+      capturedAtMs: Date.now(),
+      callsign,
+      level: summary.level,
+      maxLevel: MAX_EVOLUTION_LEVEL,
+      stageTitle: summary.stage.title,
+      realmName: summary.magic.realmName,
+      magicTitle: summary.magic.magicTitle,
+      xp: summary.xp,
+      nextLevelXp: nextXp,
+      xpProgressPct,
+      visitedCount: summary.visitedCount,
+      totalLandmarks: summary.totalLandmarks,
+      score: hud?.score ?? bestScore,
+      bestScore,
+      biome: hud?.biome ?? this.game.getFormation().biome,
+      zoneName: hud?.zoneName ?? 'Jade Mist Valley',
+      weatherLabel: hud?.weatherLabel ?? 'Clear Skies',
+      difficultyTier: hud?.difficultyTierLabel ?? diff.tierLabel,
+      altitudeMeters: hud?.altitude ?? summary.stats.highestAltitudeMeters,
+      highestAltitudeMeters: summary.stats.highestAltitudeMeters,
+      distanceMeters: summary.stats.distanceMeters,
+      timePlayedSeconds: summary.stats.timePlayedSeconds,
+      hp: Math.round(hud?.hp ?? summary.magic.maxHp),
+      maxHp: Math.round(hud?.maxHp ?? summary.magic.maxHp),
+      qi: Math.round(hud?.qi ?? summary.magic.maxQi),
+      maxQi: Math.round(hud?.maxQi ?? summary.magic.maxQi),
+      checkpointName: hud?.checkpointName ?? 'Valley Start',
+      cultivationMult: this.game.portalLoot.getEffectiveCultivationMultiplier(),
+      activeBuffName: activeBuff ? activeBuff.name : null,
+      permanentResonancePct: this.game.portalLoot.getPermanentResonancePct(),
+      discoveredMaterialsCount: lootState.discoveredMaterialIds.length,
+      totalMaterialsCount: RARE_MATERIALS_CATALOG.length,
+      rareMaterialCount: this.game.portalLoot.getTotalMaterialCount(),
+      beastsDefeated: summary.stats.beastsDefeated,
+      ghostsDefeated: summary.stats.ghostsDefeated,
+      bestCombo: summary.stats.bestCombo,
+      crashesSurvived: summary.stats.crashesSurvived,
+      soulArchivesUnlocked: archiveSnap.unlockedCount,
+      soulArchivesTotal: archiveSnap.totalCount,
+      soulEchoVictories: echoRuns.reduce((sum, r) => sum + (r.defeatedCount || 0), 0),
+      soulEchoRosterCount: echoRuns.length,
+      combatSummary: this.combatLogTracker.getSummary(),
+      humanity: summary.humanity,
+      milestones: [...summary.milestones],
+      recentDrops: lootState.recentDrops.slice(0, 6).map((drop) => ({
+        title: drop.missionTitle,
+        difficulty: drop.difficulty.label,
+        elixirName: drop.multiplierReward.name,
+        multiplier: drop.multiplierReward.multiplier,
+        materialsSummary: drop.materials.map((m) => `${m.quantity}x ${m.name}`).join(', '),
+      })),
+    };
+  }
+
+  private async exportEvolutionSummaryPdfReport(): Promise<void> {
+    const prevLabel = this.evoSumExportPdfBtn.textContent || 'Export PDF Report';
+    this.evoSumExportPdfBtn.disabled = true;
+    this.evoSumExportPdfBtn.textContent = 'Generating PDF...';
+    this.game.sound.playClick();
+    try {
+      const telemetry = this.buildLiveCultivationTelemetrySnapshot();
+      const logs = loadConversionLogs();
+      const pdfBytes = await generateTelemetryAndLogsPdfBytes(telemetry, logs, {
+        pageSize: 'a4',
+      });
+
+      const blob = new Blob([pdfBytes.slice().buffer], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'serpent-peaks-session-report.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+      recordConversionLog({
+        suite: 'report',
+        operation: 'Export Session PDF',
+        sourceName: telemetry.stageTitle,
+        targetFormat: 'PDF',
+        inputBytes: 0,
+        outputBytes: pdfBytes.byteLength,
+        itemCount: Math.max(1, logs.length),
+        status: 'success',
+        detail: `Quick export from Humanity Summary (${logs.length} logs)`,
+      });
+
+      this.showToast('Downloaded serpent-peaks-session-report.pdf');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.showToast(`Could not export PDF report: ${msg}`);
+    } finally {
+      this.evoSumExportPdfBtn.disabled = false;
+      this.evoSumExportPdfBtn.textContent = prevLabel;
     }
   }
 

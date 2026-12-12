@@ -1,6 +1,15 @@
 import JSZip from 'jszip';
 import { marked } from 'marked';
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import {
+  PDFDocument,
+  StandardFonts,
+  beginMarkedContent,
+  degrees,
+  endMarkedContent,
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+} from 'pdf-lib';
 import * as XLSX from 'xlsx';
 
 export type BrowserToolId =
@@ -10,7 +19,9 @@ export type BrowserToolId =
   | 'pdf-tools'
   | 'pdf-reader'
   | 'doc-reader'
-  | 'converter';
+  | 'converter'
+  | 'report'
+  | 'ocrianano';
 
 export interface ZipInspectEntry {
   path: string;
@@ -41,6 +52,8 @@ const TOOL_SLUG_MAP: Record<string, BrowserToolId> = {
   'pdf-reader': 'pdf-reader',
   'doc-reader': 'doc-reader',
   'batch-converter': 'converter',
+  'session-report': 'report',
+  ocrianano: 'ocrianano',
 };
 
 const TOOL_ROUTE_MAP: Record<BrowserToolId, string> = {
@@ -51,6 +64,8 @@ const TOOL_ROUTE_MAP: Record<BrowserToolId, string> = {
   'pdf-reader': 'chrome://pdf-reader',
   'doc-reader': 'chrome://doc-reader',
   converter: 'chrome://batch-converter',
+  report: 'chrome://session-report',
+  ocrianano: 'chrome://ocrianano',
 };
 
 export function parseToolsRoute(rawUrl: string): BrowserToolId | null {
@@ -85,13 +100,211 @@ export function stripFileExtension(filename: string): string {
   return clean.slice(0, lastDot);
 }
 
+export type ConverterCategory = 'all' | 'zip' | 'tar' | '7z' | 'rar' | 'other';
+export type ArchiveSignature = 'zip' | 'tar' | '7z' | 'rar';
+export type ConverterFormatPresetId =
+  | 'all'
+  | 'archives'
+  | 'images'
+  | 'pdf'
+  | 'documents'
+  | 'spreadsheets';
+
+export interface ConverterFormatPreset {
+  id: ConverterFormatPresetId;
+  label: string;
+  title: string;
+  extensions: readonly string[];
+}
+
+export const CONVERTER_FORMAT_PRESETS: readonly ConverterFormatPreset[] = [
+  {
+    id: 'all',
+    label: 'All Formats',
+    title: 'Show all queued file formats',
+    extensions: [],
+  },
+  {
+    id: 'images',
+    label: 'Images',
+    title: 'Filter PNG, JPG, WebP, SVG, GIF, BMP, AVIF, and ICO images',
+    extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'svg', 'avif', 'ico'],
+  },
+  {
+    id: 'pdf',
+    label: 'PDF',
+    title: 'Filter PDF documents (.pdf)',
+    extensions: ['pdf'],
+  },
+  {
+    id: 'documents',
+    label: 'Docs & Text',
+    title: 'Filter DOCX, ODT, RTF, Markdown, HTML, and plain text files',
+    extensions: ['docx', 'doc', 'odt', 'rtf', 'txt', 'md', 'markdown', 'html', 'htm'],
+  },
+  {
+    id: 'spreadsheets',
+    label: 'Sheets & CSV',
+    title: 'Filter XLSX, XLS, ODS, CSV, and TSV spreadsheets',
+    extensions: ['xlsx', 'xls', 'ods', 'csv', 'tsv'],
+  },
+  {
+    id: 'archives',
+    label: 'All Archives',
+    title: 'Filter all archive formats (ZIP, TAR, 7Z, RAR)',
+    extensions: ['zip', 'zipx', 'tar', 'tgz', 'tbz2', 'txz', 'gz', '7z', 'rar', 'r00'],
+  },
+];
+
+const PRESET_MAP = new Map<ConverterFormatPresetId, ConverterFormatPreset>(
+  CONVERTER_FORMAT_PRESETS.map((preset) => [preset.id, preset]),
+);
+
+export function detectArchiveSignature(bytes?: Uint8Array | null): ArchiveSignature | null {
+  if (!bytes || bytes.byteLength < 4) return null;
+  // ZIP: PK\x03\x04 or PK\x05\x06 or PK\x01\x02
+  if (
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    ((bytes[2] === 0x03 && bytes[3] === 0x04) ||
+      (bytes[2] === 0x05 && bytes[3] === 0x06) ||
+      (bytes[2] === 0x01 && bytes[3] === 0x02))
+  ) {
+    return 'zip';
+  }
+  // 7Z: 37 7A BC AF 27 1C
+  if (
+    bytes.byteLength >= 6 &&
+    bytes[0] === 0x37 &&
+    bytes[1] === 0x7a &&
+    bytes[2] === 0xbc &&
+    bytes[3] === 0xaf &&
+    bytes[4] === 0x27 &&
+    bytes[5] === 0x1c
+  ) {
+    return '7z';
+  }
+  // RAR4 / RAR5: 52 61 72 21 1A 07
+  if (
+    bytes.byteLength >= 7 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x61 &&
+    bytes[2] === 0x72 &&
+    bytes[3] === 0x21 &&
+    bytes[4] === 0x1a &&
+    bytes[5] === 0x07
+  ) {
+    return 'rar';
+  }
+  // TAR: "ustar" at byte offset 257
+  if (
+    bytes.byteLength >= 263 &&
+    bytes[257] === 0x75 &&
+    bytes[258] === 0x73 &&
+    bytes[259] === 0x74 &&
+    bytes[260] === 0x61 &&
+    bytes[261] === 0x72
+  ) {
+    return 'tar';
+  }
+  return null;
+}
+
+export function classifyConverterCategory(
+  filename: string,
+  bytes?: Uint8Array | null,
+): Exclude<ConverterCategory, 'all'> {
+  const lower = String(filename ?? '').trim().toLowerCase().split(/[?#]/)[0];
+  const ext = getFileExtension(lower);
+  if (ext === 'zip' || ext === 'zipx') return 'zip';
+  if (
+    ext === 'tar' ||
+    ext === 'tgz' ||
+    ext === 'tbz2' ||
+    ext === 'txz' ||
+    lower.endsWith('.tar.gz') ||
+    lower.endsWith('.tar.bz2') ||
+    lower.endsWith('.tar.xz') ||
+    lower.endsWith('.tar.zst')
+  ) {
+    return 'tar';
+  }
+  if (ext === '7z') return '7z';
+  if (ext === 'rar' || ext === 'r00') return 'rar';
+
+  const sig = detectArchiveSignature(bytes);
+  if (sig) return sig;
+  return 'other';
+}
+
+export function matchesConverterFormatPreset(
+  item: { name: string; bytes?: Uint8Array | null },
+  preset: ConverterFormatPresetId = 'all',
+): boolean {
+  if (!preset || preset === 'all') return true;
+  if (preset === 'archives') {
+    return classifyConverterCategory(item.name, item.bytes) !== 'other';
+  }
+  const def = PRESET_MAP.get(preset);
+  if (!def) return true;
+  const ext = getFileExtension(item.name);
+  return def.extensions.includes(ext);
+}
+
+export function filterConverterItems<
+  T extends { name: string; bytes?: Uint8Array; tool?: string; status?: string; outputDetail?: string },
+>(
+  items: T[],
+  category: ConverterCategory,
+  query: string,
+  formatPreset: ConverterFormatPresetId = 'all',
+): T[] {
+  const needle = String(query ?? '').trim().toLowerCase();
+  return items.filter((item) => {
+    const itemCat = classifyConverterCategory(item.name, item.bytes);
+    if (category !== 'all' && itemCat !== category) {
+      return false;
+    }
+    if (!matchesConverterFormatPreset(item, formatPreset)) {
+      return false;
+    }
+    if (!needle) return true;
+    const ext = getFileExtension(item.name);
+    const haystack = [
+      item.name,
+      itemCat,
+      ext,
+      item.tool ?? '',
+      item.status ?? '',
+      item.outputDetail ?? '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(needle);
+  });
+}
+
 export function detectToolForFilename(filename: string): BrowserToolId {
-  const ext = getFileExtension(filename);
+  const lower = String(filename ?? '').trim().toLowerCase().split(/[?#]/)[0];
+  const ext = getFileExtension(lower);
   if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'svg', 'avif', 'ico'].includes(ext)) {
     return 'image';
   }
   if (ext === 'zip') {
     return 'zip';
+  }
+  if (
+    ext === 'tar' ||
+    ext === 'tgz' ||
+    ext === 'tbz2' ||
+    ext === 'txz' ||
+    ext === '7z' ||
+    ext === 'rar' ||
+    lower.endsWith('.tar.gz') ||
+    lower.endsWith('.tar.bz2') ||
+    lower.endsWith('.tar.xz')
+  ) {
+    return 'converter';
   }
   if (ext === 'pdf') {
     return 'pdf-reader';
@@ -241,8 +454,14 @@ export function normalizeWinAnsiText(raw: string): string {
     .replace(/–/g, '-')
     .replace(/…/g, '...')
     .replace(/•/g, '*')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/↔/g, '<->')
+    .replace(/[✓✔]/g, 'OK')
+    .replace(/[✗✘]/g, 'ERR')
+    .replace(/×/g, 'x')
     .replace(/\u00a0/g, ' ')
-    .replace(/[^\x0A\x20-\x7E\xA1-\xFF]/g, '?');
+    .replace(/[^\x0A\x20-\x7E\xA1-\xFF]/g, '');
 }
 
 export async function exportTextToPdfBytes(
@@ -413,6 +632,31 @@ export async function rotatePdfBytes(
   return doc.save({ useObjectStreams: true });
 }
 
+export async function reorderAndRotatePdfBytes(
+  pdfBytes: Uint8Array,
+  pageOperations: Array<{ originalIndex: number; rotationDelta: number }>,
+): Promise<Uint8Array> {
+  const src = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const total = src.getPageCount();
+  const validOps = pageOperations.filter((op) => op.originalIndex >= 0 && op.originalIndex < total);
+  if (validOps.length === 0) {
+    throw new Error('No valid pages specified for reordering.');
+  }
+
+  const indices = validOps.map((op) => op.originalIndex);
+  const out = await PDFDocument.create();
+  const copiedPages = await out.copyPages(src, indices);
+
+  for (let i = 0; i < copiedPages.length; i++) {
+    const page = copiedPages[i];
+    const op = validOps[i];
+    const currentRot = page.getRotation().angle;
+    page.setRotation(degrees((currentRot + (op.rotationDelta % 360)) % 360));
+    out.addPage(page);
+  }
+  return out.save({ useObjectStreams: true });
+}
+
 export async function imagesToPdfBytes(
   images: Array<{ bytes: Uint8Array; mimeType: 'image/png' | 'image/jpeg' }>,
   options: { pageSize?: 'fit' | 'a4' | 'letter'; marginPt?: number } = {},
@@ -493,6 +737,7 @@ export async function watermarkAndCompressPdfBytes(
     for (const page of doc.getPages()) {
       const { width, height } = page.getSize();
       const textWidth = font.widthOfTextAtSize(wm, size);
+      page.pushOperators(pushGraphicsState(), beginMarkedContent('SPWatermark'));
       page.drawText(wm, {
         x: Math.max(24, (width - textWidth * 0.7) / 2),
         y: height * 0.42,
@@ -502,6 +747,7 @@ export async function watermarkAndCompressPdfBytes(
         opacity,
         rotate: degrees(32),
       });
+      page.pushOperators(endMarkedContent(), popGraphicsState());
     }
   }
 
@@ -562,9 +808,36 @@ export async function inspectZipBytes(zipBytes: Uint8Array): Promise<{
   return { entries, totalUncompressed, totalCompressed };
 }
 
+export function computeProgressPercent(
+  completed: number,
+  total: number,
+  minPct = 0,
+  maxPct = 100,
+): number {
+  const safeMin = Math.max(0, Math.min(100, minPct));
+  const safeMax = Math.max(safeMin, Math.min(100, maxPct));
+  if (!Number.isFinite(total) || total <= 0) return safeMax;
+  const ratio = Math.max(0, Math.min(1, completed / total));
+  return Math.round(safeMin + ratio * (safeMax - safeMin));
+}
+
+export function formatProgressSummary(
+  completed: number,
+  total: number,
+  percent: number,
+): string {
+  const clampedPct = Math.max(0, Math.min(100, Math.round(percent)));
+  if (total > 0) {
+    const clampedDone = Math.max(0, Math.min(total, Math.round(completed)));
+    return `${clampedPct}% · ${clampedDone}/${total}`;
+  }
+  return `${clampedPct}%`;
+}
+
 export async function buildZipBytes(
   entries: Array<{ path: string; data: Uint8Array; dir?: boolean }>,
   compressionLevel = 6,
+  onProgress?: (percent: number, currentFile: string | null) => void,
 ): Promise<Uint8Array> {
   const zip = new JSZip();
   const level = Math.max(0, Math.min(9, Math.round(compressionLevel)));
@@ -577,11 +850,18 @@ export async function buildZipBytes(
       zip.file(cleanPath, item.data);
     }
   }
-  return zip.generateAsync({
-    type: 'uint8array',
-    compression: level === 0 ? 'STORE' : 'DEFLATE',
-    compressionOptions: level === 0 ? undefined : { level },
-  });
+  return zip.generateAsync(
+    {
+      type: 'uint8array',
+      compression: level === 0 ? 'STORE' : 'DEFLATE',
+      compressionOptions: level === 0 ? undefined : { level },
+    },
+    onProgress
+      ? (metadata) => {
+          onProgress(metadata.percent, metadata.currentFile ?? null);
+        }
+      : undefined,
+  );
 }
 
 export async function extractZipEntryBytes(
@@ -592,6 +872,157 @@ export async function extractZipEntryBytes(
   const file = zip.file(entryPath);
   if (!file || file.dir) return null;
   return file.async('uint8array');
+}
+
+function writeAsciiField(target: Uint8Array, offset: number, length: number, value: string): void {
+  const encoder = new TextEncoder();
+  const encoded = encoder.encode(value);
+  const count = Math.min(length, encoded.length);
+  for (let i = 0; i < count; i++) {
+    target[offset + i] = encoded[i];
+  }
+}
+
+function writeOctalField(target: Uint8Array, offset: number, length: number, num: number): void {
+  const digitsLen = length - 1;
+  const oct = Math.max(0, Math.floor(num)).toString(8).padStart(digitsLen, '0');
+  const sliced = oct.slice(-digitsLen);
+  writeAsciiField(target, offset, digitsLen, sliced);
+  target[offset + digitsLen] = 0;
+}
+
+/**
+ * Encodes files and directories into a POSIX USTAR `.tar` archive buffer.
+ */
+export function buildTarBytes(
+  entries: Array<{ path: string; data: Uint8Array; dir?: boolean }>,
+  onProgress?: (percent: number, currentFile: string | null) => void,
+): Uint8Array {
+  const blocks: Uint8Array[] = [];
+  const total = entries.length;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  for (let i = 0; i < total; i++) {
+    const item = entries[i];
+    let cleanPath = item.path.replace(/^\/+/, '').replace(/\.\.\//g, '');
+    if (!cleanPath) continue;
+    const isDir = Boolean(item.dir || cleanPath.endsWith('/'));
+    if (isDir && !cleanPath.endsWith('/')) cleanPath += '/';
+    const payload = isDir ? new Uint8Array(0) : item.data;
+
+    let namePart = cleanPath;
+    let prefixPart = '';
+    if (new TextEncoder().encode(cleanPath).length > 100) {
+      const slashIdx = cleanPath.lastIndexOf('/');
+      if (slashIdx > 0) {
+        prefixPart = cleanPath.slice(0, slashIdx).slice(0, 155);
+        namePart = cleanPath.slice(slashIdx + 1).slice(0, 100);
+      } else {
+        namePart = cleanPath.slice(0, 100);
+      }
+    }
+
+    const header = new Uint8Array(512);
+    writeAsciiField(header, 0, 100, namePart);
+    writeOctalField(header, 100, 8, isDir ? 0o755 : 0o644);
+    writeOctalField(header, 108, 8, 0);
+    writeOctalField(header, 116, 8, 0);
+    writeOctalField(header, 124, 12, payload.byteLength);
+    writeOctalField(header, 136, 12, nowSec);
+    // Checksum field filled with spaces before calculation
+    for (let c = 148; c < 156; c++) header[c] = 0x20;
+    header[156] = isDir ? 0x35 : 0x30; // '5' dir, '0' file
+    writeAsciiField(header, 257, 6, 'ustar');
+    header[262] = 0;
+    writeAsciiField(header, 263, 2, '00');
+    if (prefixPart) {
+      writeAsciiField(header, 345, 155, prefixPart);
+    }
+
+    let sum = 0;
+    for (let b = 0; b < 512; b++) sum += header[b];
+    const chkStr = sum.toString(8).padStart(6, '0').slice(-6);
+    writeAsciiField(header, 148, 6, chkStr);
+    header[154] = 0;
+    header[155] = 0x20;
+
+    blocks.push(header);
+    if (payload.byteLength > 0) {
+      const paddedLen = Math.ceil(payload.byteLength / 512) * 512;
+      const dataBlock = new Uint8Array(paddedLen);
+      dataBlock.set(payload);
+      blocks.push(dataBlock);
+    }
+
+    if (onProgress) {
+      onProgress(Math.round(((i + 1) / Math.max(1, total)) * 100), cleanPath);
+    }
+  }
+
+  // Two 512-byte zero blocks terminate a TAR stream
+  blocks.push(new Uint8Array(1024));
+  const totalBytes = blocks.reduce((acc, b) => acc + b.byteLength, 0);
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const b of blocks) {
+    out.set(b, offset);
+    offset += b.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Parses an uncompressed POSIX USTAR `.tar` archive into individual entries.
+ */
+export function parseTarBytes(
+  tarBytes: Uint8Array,
+): Array<{ path: string; data: Uint8Array; dir: boolean; size: number }> {
+  const results: Array<{ path: string; data: Uint8Array; dir: boolean; size: number }> = [];
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let offset = 0;
+
+  while (offset + 512 <= tarBytes.byteLength) {
+    const header = tarBytes.subarray(offset, offset + 512);
+    let allZero = true;
+    for (let i = 0; i < 512; i++) {
+      if (header[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const readString = (start: number, len: number): string => {
+      const slice = header.subarray(start, start + len);
+      const nul = slice.indexOf(0);
+      return decoder.decode(nul >= 0 ? slice.subarray(0, nul) : slice).trim();
+    };
+
+    const name = readString(0, 100);
+    const prefix = readString(345, 155);
+    const fullPath = prefix ? `${prefix}/${name}` : name;
+    const sizeRaw = readString(124, 12).replace(/\0/g, '').trim();
+    const size = sizeRaw ? parseInt(sizeRaw, 8) || 0 : 0;
+    const typeFlag = String.fromCharCode(header[156] || 0x30);
+    const isDir = typeFlag === '5' || fullPath.endsWith('/');
+
+    offset += 512;
+    const paddedSize = Math.ceil(size / 512) * 512;
+    if (fullPath && fullPath !== './') {
+      const data = isDir
+        ? new Uint8Array(0)
+        : tarBytes.slice(offset, Math.min(tarBytes.byteLength, offset + size));
+      results.push({
+        path: fullPath.replace(/^\/+/, ''),
+        data,
+        dir: isDir,
+        size: data.byteLength,
+      });
+    }
+    offset += paddedSize;
+  }
+
+  return results;
 }
 
 function decodeXmlEntities(raw: string): string {

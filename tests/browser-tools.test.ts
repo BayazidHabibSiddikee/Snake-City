@@ -5,21 +5,30 @@ import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 
 import {
+  CONVERTER_FORMAT_PRESETS,
+  buildTarBytes,
   buildZipBytes,
+  classifyConverterCategory,
+  computeProgressPercent,
   computeSavingsLabel,
+  detectArchiveSignature,
   detectToolForFilename,
   encodePngsToIco,
   exportTextToPdfBytes,
   extractOdtBytes,
   extractZipEntryBytes,
+  filterConverterItems,
   formatFileSize,
+  formatProgressSummary,
   getToolsRouteForId,
   inspectZipBytes,
   isBrowserToolsUrl,
+  matchesConverterFormatPreset,
   mergePdfBytes,
   parseOdtXmlContent,
   parsePageRanges,
   parseSpreadsheetBytes,
+  parseTarBytes,
   parseToolsRoute,
   renderMarkdownToSafeHtml,
   rotatePdfBytes,
@@ -62,6 +71,10 @@ describe('Browser File, Archive, PDF & Document Tools', () => {
     assert.equal(formatFileSize(512), '512 B');
     assert.equal(formatFileSize(2048), '2.0 KB');
     assert.equal(computeSavingsLabel(1000, 750), '1000 B -> 750 B (-25%)');
+    assert.equal(computeProgressPercent(2, 4, 10, 90), 50);
+    assert.equal(computeProgressPercent(5, 4, 10, 90), 90);
+    assert.equal(formatProgressSummary(3, 5, 62), '62% · 3/5');
+    assert.equal(formatProgressSummary(0, 0, 104), '100%');
   });
 
   it('parses page ranges accurately with bounds and deduplication', () => {
@@ -86,16 +99,22 @@ describe('Browser File, Archive, PDF & Document Tools', () => {
     assert.equal(ico.byteLength, 6 + 32 + png16.byteLength + png256.byteLength);
   });
 
-  it('builds, inspects, and extracts entries from ZIP archives', async () => {
+  it('builds, inspects, and extracts entries from ZIP archives with progress updates', async () => {
     const hello = new TextEncoder().encode('Hello Serpent Peaks');
     const nested = new TextEncoder().encode('Nested note text');
+    const progressEvents: number[] = [];
     const zipBytes = await buildZipBytes(
       [
         { path: 'readme.txt', data: hello },
         { path: 'docs/notes.md', data: nested },
       ],
       6,
+      (percent) => {
+        progressEvents.push(percent);
+      },
     );
+    assert.ok(progressEvents.length > 0);
+    assert.equal(progressEvents[progressEvents.length - 1], 100);
 
     const inspected = await inspectZipBytes(zipBytes);
     assert.equal(inspected.entries.filter((e) => !e.dir).length, 2);
@@ -180,4 +199,127 @@ describe('Browser File, Archive, PDF & Document Tools', () => {
     assert.equal(sheets[0].rows[1][0], 'Jade Valley');
     assert.match(spreadsheetRowsToCsv(sheets[0].rows), /Jade Valley,1/);
   });
+
+  it('categorizes ZIP, TAR, 7Z, and RAR formats, verifies binary signatures, and filters converter queues', () => {
+    assert.equal(classifyConverterCategory('assets.zip'), 'zip');
+    assert.equal(classifyConverterCategory('backup.tar'), 'tar');
+    assert.equal(classifyConverterCategory('release.tar.gz'), 'tar');
+    assert.equal(classifyConverterCategory('bundle.7z'), '7z');
+    assert.equal(classifyConverterCategory('legacy.rar'), 'rar');
+    assert.equal(classifyConverterCategory('report.docx'), 'other');
+
+    assert.equal(detectToolForFilename('backup.tar.gz'), 'converter');
+    assert.equal(detectToolForFilename('bundle.7z'), 'converter');
+    assert.equal(detectToolForFilename('legacy.rar'), 'converter');
+
+    assert.equal(detectArchiveSignature(new Uint8Array([0x50, 0x4b, 0x03, 0x04])), 'zip');
+    assert.equal(detectArchiveSignature(new Uint8Array([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])), '7z');
+    assert.equal(detectArchiveSignature(new Uint8Array([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01])), 'rar');
+    // Fallback to binary signature when extension is omitted
+    assert.equal(
+      classifyConverterCategory('unnamed-archive', new Uint8Array([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])),
+      '7z',
+    );
+
+    const queue = [
+      { name: 'assets.zip', status: 'queued' },
+      { name: 'source.tar.gz', status: 'done', outputDetail: 'TAR bundled' },
+      { name: 'models.7z', status: 'queued' },
+      { name: 'saves.rar', status: 'error' },
+      { name: 'crest.png', status: 'queued' },
+    ];
+    assert.equal(filterConverterItems(queue, 'all', '').length, 5);
+    assert.deepEqual(
+      filterConverterItems(queue, 'tar', '').map((q) => q.name),
+      ['source.tar.gz'],
+    );
+    assert.deepEqual(
+      filterConverterItems(queue, '7z', '').map((q) => q.name),
+      ['models.7z'],
+    );
+    assert.deepEqual(
+      filterConverterItems(queue, 'rar', 'error').map((q) => q.name),
+      ['saves.rar'],
+    );
+    assert.deepEqual(
+      filterConverterItems(queue, 'all', 'crest').map((q) => q.name),
+      ['crest.png'],
+    );
+  });
+
+  it('filters queued files accurately using pre-configured quick-format presets', () => {
+    assert.ok(CONVERTER_FORMAT_PRESETS.some((p) => p.id === 'images'));
+    assert.ok(CONVERTER_FORMAT_PRESETS.some((p) => p.id === 'pdf'));
+    assert.ok(CONVERTER_FORMAT_PRESETS.some((p) => p.id === 'documents'));
+    assert.ok(CONVERTER_FORMAT_PRESETS.some((p) => p.id === 'spreadsheets'));
+    assert.ok(CONVERTER_FORMAT_PRESETS.some((p) => p.id === 'archives'));
+
+    const mixedQueue = [
+      { name: 'summit.webp' },
+      { name: 'crest.png' },
+      { name: 'scroll.pdf' },
+      { name: 'notes.docx' },
+      { name: 'readme.md' },
+      { name: 'ledger.xlsx' },
+      { name: 'telemetry.csv' },
+      { name: 'assets.zip' },
+      { name: 'bundle.7z' },
+    ];
+
+    assert.equal(matchesConverterFormatPreset({ name: 'summit.webp' }, 'images'), true);
+    assert.equal(matchesConverterFormatPreset({ name: 'scroll.pdf' }, 'images'), false);
+    assert.equal(matchesConverterFormatPreset({ name: 'bundle.7z' }, 'archives'), true);
+
+    assert.deepEqual(
+      filterConverterItems(mixedQueue, 'all', '', 'images').map((q) => q.name),
+      ['summit.webp', 'crest.png'],
+    );
+    assert.deepEqual(
+      filterConverterItems(mixedQueue, 'all', '', 'pdf').map((q) => q.name),
+      ['scroll.pdf'],
+    );
+    assert.deepEqual(
+      filterConverterItems(mixedQueue, 'all', '', 'documents').map((q) => q.name),
+      ['notes.docx', 'readme.md'],
+    );
+    assert.deepEqual(
+      filterConverterItems(mixedQueue, 'all', '', 'spreadsheets').map((q) => q.name),
+      ['ledger.xlsx', 'telemetry.csv'],
+    );
+    assert.deepEqual(
+      filterConverterItems(mixedQueue, 'all', '', 'archives').map((q) => q.name),
+      ['assets.zip', 'bundle.7z'],
+    );
+    assert.deepEqual(
+      filterConverterItems(mixedQueue, 'all', 'crest', 'images').map((q) => q.name),
+      ['crest.png'],
+    );
+  });
+
+  it('builds and parses POSIX USTAR TAR archives cleanly', () => {
+    const fileA = new TextEncoder().encode('Peak Trial Notes');
+    const fileB = new TextEncoder().encode('Jade Valley coordinates');
+    const progress: number[] = [];
+
+    const tarBytes = buildTarBytes(
+      [
+        { path: 'notes/', data: new Uint8Array(0), dir: true },
+        { path: 'notes/trial.txt', data: fileA },
+        { path: 'coords.txt', data: fileB },
+      ],
+      (pct) => progress.push(pct),
+    );
+
+    assert.equal(detectArchiveSignature(tarBytes), 'tar');
+    assert.equal(progress[progress.length - 1], 100);
+
+    const parsed = parseTarBytes(tarBytes);
+    assert.equal(parsed.length, 3);
+    assert.equal(parsed[0].dir, true);
+    assert.equal(parsed[1].path, 'notes/trial.txt');
+    assert.equal(new TextDecoder().decode(parsed[1].data), 'Peak Trial Notes');
+    assert.equal(parsed[2].path, 'coords.txt');
+    assert.equal(new TextDecoder().decode(parsed[2].data), 'Jade Valley coordinates');
+  });
 });
+

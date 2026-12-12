@@ -326,6 +326,8 @@ export function isTrackableHistoryUrl(rawUrl: string): boolean {
     lower === 'chrome://pdf-tools' ||
     lower === 'chrome://pdf-reader' ||
     lower === 'chrome://doc-reader' ||
+    lower === 'chrome://batch-converter' ||
+    lower === 'chrome://session-report' ||
     lower === 'serpent://newtab' ||
     lower === 'serpent://settings' ||
     lower === 'serpent://history' ||
@@ -335,7 +337,9 @@ export function isTrackableHistoryUrl(rawUrl: string): boolean {
     lower === 'serpent://zip-tools' ||
     lower === 'serpent://pdf-tools' ||
     lower === 'serpent://pdf-reader' ||
-    lower === 'serpent://doc-reader'
+    lower === 'serpent://doc-reader' ||
+    lower === 'serpent://batch-converter' ||
+    lower === 'serpent://session-report'
   ) {
     return false;
   }
@@ -668,6 +672,8 @@ export function resolveOmniboxInput(
       'pdf-tools': 'PDF Toolkit',
       'pdf-reader': 'PDF Reader',
       'doc-reader': 'Document Reader & Converter',
+      'batch-converter': 'Batch Format Converter',
+      'session-report': 'Session Telemetry & Logs Report',
     };
     return {
       url: `chrome://${slug}`,
