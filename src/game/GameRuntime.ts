@@ -11,6 +11,7 @@ export interface GameRuntimeOptions {
   autoStartInSanctuary?: boolean;
   onSwitchToMainMenu?: () => void;
   onSwitchToStandaloneBrowser?: () => void;
+  onSwitchToArena?: () => void;
 }
 
 /**
@@ -70,7 +71,11 @@ export function mountGameRuntime(
     },
   );
 
-  ui = new GameUI(root, game);
+  ui = new GameUI(root, game, {
+    onEnterMultiplayerArena: () => {
+      options.onSwitchToArena?.();
+    },
+  });
 
   const webglCanvas = game.world.renderer.domElement;
   const onWebglContextLost = (ev: Event) => {
@@ -209,6 +214,12 @@ export function mountGameRuntime(
         ui.closeOpenInfoModals();
       }
       game.togglePhotoMode();
+      return;
+    }
+
+    if (e.key === 'F7' && !e.repeat) {
+      e.preventDefault();
+      ui?.toggleVfxEditorModal();
       return;
     }
 

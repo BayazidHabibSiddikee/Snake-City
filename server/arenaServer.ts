@@ -1,0 +1,1341 @@
+import type { Server as HttpServer } from 'node:http';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  applyCardStudyUpdateToDeck,
+  normalizeRoomCode,
+  sanitizeDisplayText,
+  sanitizeSyncedAnkiDeckInput,
+  type SyncedAnkiDeckState,
+} from '../src/ankiSync.ts';
+import { isArenaMapId } from '../src/arena/arenaMaps.ts';
+import {
+  DEFAULT_ARENA_ELO,
+  balanceLobbyParticipants,
+  clampElo,
+  computeQueueEloTolerance,
+  computeRankedEloUpdates,
+  getArenaRankTier,
+  selectBalancedQueueCohort,
+  type RankedParticipantStats,
+} from '../src/arena/arenaRanked.ts';
+import { createArenaMatchState, stepArenaMatch } from '../src/arena/arenaSimulation.ts';
+import {
+  ARENA_FACTIONS,
+  MAX_ARENA_PLAYERS,
+  type ArenaClientMessage,
+  type ArenaFactionId,
+  type ArenaInputFrame,
+  type ArenaLobbyBalanceSummary,
+  type ArenaLobbyPlayerSummary,
+  type ArenaMapId,
+  type ArenaMatchMode,
+  type ArenaMatchState,
+  type ArenaPublicRoomListing,
+  type ArenaQueueType,
+  type ArenaRankedPlayerProfile,
+  type ArenaRoomSnapshot,
+  type ArenaServerMessage,
+  type SkillSlotIndex,
+} from '../src/arena/arenaTypes.ts';
+
+interface ConnectedClient {
+  id: string;
+  profileId: string;
+  ws: WebSocket;
+  roomCode: string | null;
+  ankiRooms: Set<string>;
+  peerName: string;
+  surface: 'arena' | 'ocrianano';
+}
+
+interface RoomPlayer {
+  slot: number;
+  clientId: string;
+  profileId: string;
+  name: string;
+  faction: ArenaFactionId;
+  elo: number;
+  ready: boolean;
+  connected: boolean;
+  latestInput: ArenaInputFrame;
+  queuedCastSlot: SkillSlotIndex | null;
+  queuedGuard: boolean;
+}
+
+interface ArenaRoom {
+  roomCode: string;
+  isPublic: boolean;
+  queueType: ArenaQueueType;
+  mapId: ArenaMapId;
+  matchMode: ArenaMatchMode;
+  maxPlayers: number;
+  hostId: string;
+  createdAtMs: number;
+  players: Array<RoomPlayer | null>;
+  match: ArenaMatchState | null;
+  eloScored: boolean;
+}
+
+interface RankedQueueEntry {
+  clientId: string;
+  profileId: string;
+  name: string;
+  faction: ArenaFactionId;
+  matchMode: ArenaMatchMode;
+  targetPlayers: number;
+  preferredMapId: ArenaMapId;
+  elo: number;
+  queuedAtMs: number;
+}
+
+interface AnkiRoomChannel {
+  roomCode: string;
+  deck: SyncedAnkiDeckState | null;
+  subscribers: Set<string>;
+}
+
+const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const TICK_MS = 40; // 25 Hz server-authoritative combat loop
+
+function generateRoomCode(existing: Map<string, ArenaRoom>): string {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    let code = '';
+    for (let i = 0; i < 6; i += 1) {
+      code += ROOM_CODE_CHARS[Math.floor(Math.random() * ROOM_CODE_CHARS.length)];
+    }
+    if (!existing.has(code)) return code;
+  }
+  return `AR${Date.now().toString(36).slice(-4).toUpperCase()}`;
+}
+
+function sanitizePlayerName(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.replace(/[\r\n\t<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 22);
+  return cleaned || fallback;
+}
+
+function parseFaction(raw: unknown, fallback: ArenaFactionId = 'human'): ArenaFactionId {
+  return raw === 'soul_hall' ? 'soul_hall' : raw === 'human' ? 'human' : fallback;
+}
+
+function parseMatchMode(raw: unknown, fallback: ArenaMatchMode = 'ffa'): ArenaMatchMode {
+  return raw === 'faction' ? 'faction' : raw === 'ffa' ? 'ffa' : fallback;
+}
+
+function sanitizeMaxPlayers(raw: unknown, fallback = MAX_ARENA_PLAYERS): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Math.max(2, Math.min(MAX_ARENA_PLAYERS, Math.round(raw)));
+}
+
+function neutralInput(): ArenaInputFrame {
+  return { moveX: 0, moveZ: 0, aimHeading: 0, castSlot: null, guardPressed: false };
+}
+
+function sanitizeInputFrame(raw: unknown): ArenaInputFrame {
+  if (!raw || typeof raw !== 'object') return neutralInput();
+  const r = raw as Partial<ArenaInputFrame>;
+  const moveX = typeof r.moveX === 'number' && Number.isFinite(r.moveX) ? Math.max(-1, Math.min(1, r.moveX)) : 0;
+  const moveZ = typeof r.moveZ === 'number' && Number.isFinite(r.moveZ) ? Math.max(-1, Math.min(1, r.moveZ)) : 0;
+  const aimHeading = typeof r.aimHeading === 'number' && Number.isFinite(r.aimHeading) ? r.aimHeading : 0;
+  const castSlot: SkillSlotIndex | null =
+    r.castSlot === 0 || r.castSlot === 1 || r.castSlot === 2 || r.castSlot === 3 ? r.castSlot : null;
+  const guardPressed = Boolean(r.guardPressed);
+  return { moveX, moveZ, aimHeading, castSlot, guardPressed };
+}
+
+function parseQueueType(raw: unknown, fallback: ArenaQueueType = 'casual'): ArenaQueueType {
+  return raw === 'ranked' ? 'ranked' : raw === 'casual' ? 'casual' : fallback;
+}
+
+function sanitizeProfileId(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96);
+  return cleaned.length >= 2 ? cleaned : fallback;
+}
+
+export interface ArenaWsHandle {
+  wss: WebSocketServer;
+  close: () => void;
+}
+
+export interface ArenaWsOptions {
+  matchmakingGraceMs?: number;
+  matchmakingIntervalMs?: number;
+}
+
+export function attachArenaWebSocketServer(
+  httpServer: HttpServer,
+  options: ArenaWsOptions = {},
+): ArenaWsHandle {
+  const matchmakingGraceMs =
+    typeof options.matchmakingGraceMs === 'number' && options.matchmakingGraceMs >= 0
+      ? options.matchmakingGraceMs
+      : 4500;
+  const matchmakingIntervalMs =
+    typeof options.matchmakingIntervalMs === 'number' && options.matchmakingIntervalMs >= 40
+      ? options.matchmakingIntervalMs
+      : 250;
+
+  const wss = new WebSocketServer({
+    server: httpServer,
+    path: '/ws/arena',
+    maxPayload: 262_144, // 256 KB allows full Ocrianano Anki flashcard decks
+  });
+
+  const clients = new Map<string, ConnectedClient>();
+  const rooms = new Map<string, ArenaRoom>();
+  const ankiChannels = new Map<string, AnkiRoomChannel>();
+  const rankedQueue = new Map<string, RankedQueueEntry>();
+  const profilesById = new Map<string, ArenaRankedPlayerProfile>();
+  let nextClientSeq = 1;
+
+  const getActivePlayers = (room: ArenaRoom): RoomPlayer[] =>
+    room.players.filter((p): p is RoomPlayer => p !== null);
+
+  const getOrCreateAnkiChannel = (roomCode: string): AnkiRoomChannel => {
+    const existing = ankiChannels.get(roomCode);
+    if (existing) return existing;
+    const created: AnkiRoomChannel = {
+      roomCode,
+      deck: null,
+      subscribers: new Set<string>(),
+    };
+    ankiChannels.set(roomCode, created);
+    return created;
+  };
+
+  const getAnkiAudienceIds = (roomCode: string): Set<string> => {
+    const ids = new Set<string>();
+    const room = rooms.get(roomCode);
+    if (room) {
+      for (const p of room.players) {
+        if (p) ids.add(p.clientId);
+      }
+    }
+    const ch = ankiChannels.get(roomCode);
+    if (ch) {
+      for (const subId of ch.subscribers) {
+        ids.add(subId);
+      }
+    }
+    return ids;
+  };
+
+  const cleanupAnkiChannelIfEmpty = (roomCode: string) => {
+    if (rooms.has(roomCode)) return;
+    const ch = ankiChannels.get(roomCode);
+    if (ch && ch.subscribers.size === 0) {
+      ankiChannels.delete(roomCode);
+    }
+  };
+
+  const resolveOrCreateProfile = (
+    client: ConnectedClient,
+    hints?: {
+      profileId?: unknown;
+      elo?: unknown;
+      matchesPlayed?: unknown;
+      wins?: unknown;
+      losses?: unknown;
+    },
+  ): ArenaRankedPlayerProfile => {
+    const pid = sanitizeProfileId(hints?.profileId, client.profileId || client.id);
+    client.profileId = pid;
+    const existing = profilesById.get(pid);
+    if (existing) return existing;
+
+    const initialElo =
+      typeof hints?.elo === 'number' && Number.isFinite(hints.elo)
+        ? clampElo(hints.elo)
+        : DEFAULT_ARENA_ELO;
+    const matchesPlayed =
+      typeof hints?.matchesPlayed === 'number' && Number.isFinite(hints.matchesPlayed)
+        ? Math.max(0, Math.min(100_000, Math.round(hints.matchesPlayed)))
+        : 0;
+    const wins =
+      typeof hints?.wins === 'number' && Number.isFinite(hints.wins)
+        ? Math.max(0, Math.min(matchesPlayed, Math.round(hints.wins)))
+        : 0;
+    const losses =
+      typeof hints?.losses === 'number' && Number.isFinite(hints.losses)
+        ? Math.max(0, Math.min(matchesPlayed, Math.round(hints.losses)))
+        : 0;
+
+    const created: ArenaRankedPlayerProfile = {
+      profileId: pid,
+      elo: initialElo,
+      peakElo: initialElo,
+      matchesPlayed,
+      wins,
+      losses,
+      rankTier: getArenaRankTier(initialElo).label,
+    };
+    profilesById.set(pid, created);
+    return created;
+  };
+
+  const computeRoomBalance = (room: ArenaRoom): ArenaLobbyBalanceSummary => {
+    const active = getActivePlayers(room);
+    return balanceLobbyParticipants(
+      active.map((p) => ({
+        id: p.clientId,
+        name: p.name,
+        elo: p.elo,
+        preferredFaction: p.faction,
+      })),
+      room.matchMode,
+    ).summary;
+  };
+
+  const applyDynamicLobbyBalancing = (room: ArenaRoom): ArenaLobbyBalanceSummary => {
+    const active = getActivePlayers(room);
+    const balanced = balanceLobbyParticipants(
+      active.map((p) => ({
+        id: p.clientId,
+        name: p.name,
+        elo: p.elo,
+        preferredFaction: p.faction,
+      })),
+      room.matchMode,
+    );
+    const byId = new Map(active.map((p) => [p.clientId, p]));
+    room.players = Array.from({ length: MAX_ARENA_PLAYERS }, () => null);
+    for (const assign of balanced.assignments) {
+      const rp = byId.get(assign.id);
+      if (!rp) continue;
+      rp.slot = assign.slot;
+      if (room.matchMode === 'faction') {
+        rp.faction = assign.faction;
+      }
+      room.players[assign.slot] = rp;
+    }
+    return balanced.summary;
+  };
+
+  const serializeRoom = (room: ArenaRoom): ArenaRoomSnapshot => {
+    const players: ArenaLobbyPlayerSummary[] = [];
+    for (const p of room.players) {
+      if (!p) continue;
+      players.push({
+        slot: p.slot,
+        id: p.clientId,
+        name: p.name,
+        faction: p.faction,
+        ready: p.ready,
+        connected: p.connected,
+        elo: p.elo,
+        rankTier: getArenaRankTier(p.elo).label,
+      });
+    }
+    const ch = ankiChannels.get(room.roomCode);
+    return {
+      roomCode: room.roomCode,
+      isPublic: room.isPublic,
+      queueType: room.queueType,
+      mapId: room.mapId,
+      matchMode: room.matchMode,
+      maxPlayers: room.maxPlayers,
+      hostId: room.hostId,
+      players,
+      balanceSummary: computeRoomBalance(room),
+      match: room.match,
+      ankiDeck: ch?.deck ?? null,
+      ankiPeerCount: getAnkiAudienceIds(room.roomCode).size,
+    };
+  };
+
+  const sendToClient = (client: ConnectedClient | undefined, msg: ArenaServerMessage) => {
+    if (!client || client.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      client.ws.send(JSON.stringify(msg));
+    } catch {
+      // ignore closed socket error
+    }
+  };
+
+  const broadcastAnkiMessage = (roomCode: string, msg: ArenaServerMessage) => {
+    for (const targetId of getAnkiAudienceIds(roomCode)) {
+      sendToClient(clients.get(targetId), msg);
+    }
+  };
+
+  const broadcastRoomState = (room: ArenaRoom) => {
+    const payload: ArenaServerMessage = {
+      type: 'room_state',
+      room: serializeRoom(room),
+    };
+    for (const p of room.players) {
+      if (p) sendToClient(clients.get(p.clientId), payload);
+    }
+  };
+
+  const listPublicRooms = (): ArenaPublicRoomListing[] => {
+    const out: ArenaPublicRoomListing[] = [];
+    for (const room of rooms.values()) {
+      if (!room.isPublic) continue;
+      const active = getActivePlayers(room);
+      const host = active.find((p) => p.clientId === room.hostId) ?? active[0];
+      if (!host) continue;
+      const ch = ankiChannels.get(room.roomCode);
+      const balance = computeRoomBalance(room);
+      out.push({
+        roomCode: room.roomCode,
+        hostName: host.name,
+        hostFaction: host.faction,
+        queueType: room.queueType,
+        mapId: room.mapId,
+        matchMode: room.matchMode,
+        playerCount: active.length,
+        maxPlayers: room.maxPlayers,
+        averageElo: balance.averageElo,
+        phase: room.match?.phase ?? 'lobby',
+        createdAtMs: room.createdAtMs,
+        ankiCardCount: ch?.deck?.cards.length ?? 0,
+      });
+    }
+    out.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return out.slice(0, 24);
+  };
+
+  const finalizeRankedMatchElo = (room: ArenaRoom) => {
+    const match = room.match;
+    if (!match || match.phase !== 'finished' || room.eloScored) return;
+    if (room.queueType !== 'ranked') return;
+    room.eloScored = true;
+
+    const statsMap = new Map<string, RankedParticipantStats>();
+    for (const p of getActivePlayers(room)) {
+      const prof = profilesById.get(p.profileId);
+      statsMap.set(p.clientId, {
+        profileId: p.profileId,
+        elo: prof?.elo ?? p.elo,
+        matchesPlayed: prof?.matchesPlayed ?? 0,
+      });
+    }
+    for (const f of match.fighters) {
+      if (!statsMap.has(f.id)) {
+        const clientRec = clients.get(f.id);
+        const pid = clientRec?.profileId ?? f.id;
+        const prof = profilesById.get(pid);
+        statsMap.set(f.id, {
+          profileId: pid,
+          elo: prof?.elo ?? f.elo ?? DEFAULT_ARENA_ELO,
+          matchesPlayed: prof?.matchesPlayed ?? 0,
+        });
+      }
+    }
+
+    const updates = computeRankedEloUpdates(match, statsMap);
+    match.eloUpdates = updates;
+
+    for (const u of updates) {
+      const pid = u.profileId;
+      const existing = profilesById.get(pid) ?? {
+        profileId: pid,
+        elo: u.oldElo,
+        peakElo: u.oldElo,
+        matchesPlayed: 0,
+        wins: 0,
+        losses: 0,
+        rankTier: getArenaRankTier(u.oldElo).label,
+      };
+      const isWinner =
+        match.winnerSlot !== 'draw' &&
+        (match.matchMode === 'faction'
+          ? match.winnerFaction === u.faction
+          : match.winnerSlot === u.slot);
+      const isDraw = match.winnerSlot === 'draw';
+      const nextProfile: ArenaRankedPlayerProfile = {
+        profileId: pid,
+        elo: u.newElo,
+        peakElo: Math.max(existing.peakElo, u.newElo),
+        matchesPlayed: existing.matchesPlayed + 1,
+        wins: existing.wins + (isWinner ? 1 : 0),
+        losses: existing.losses + (!isWinner && !isDraw ? 1 : 0),
+        rankTier: u.tierLabel,
+      };
+      profilesById.set(pid, nextProfile);
+
+      const rp = room.players.find((pl) => pl?.clientId === u.id);
+      if (rp) rp.elo = u.newElo;
+      const fighter = match.fighters[u.slot];
+      if (fighter) fighter.elo = u.newElo;
+
+      sendToClient(clients.get(u.id), {
+        type: 'elo_profile_updated',
+        profile: nextProfile,
+      });
+    }
+  };
+
+  const resolveMatchAfterDisconnect = (room: ArenaRoom, departedName: string, reason: string) => {
+    const match = room.match;
+    if (!match || (match.phase !== 'countdown' && match.phase !== 'fighting')) return;
+
+    const alive = match.fighters.filter((f) => f.alive);
+    if (match.matchMode === 'faction') {
+      const aliveHumans = alive.filter((f) => f.faction === 'human');
+      const aliveSouls = alive.filter((f) => f.faction === 'soul_hall');
+      if (alive.length === 0) {
+        match.phase = 'finished';
+        match.winnerSlot = 'draw';
+        match.winnerFaction = null;
+        match.winReason = `${departedName} left · Draw`;
+      } else if (aliveHumans.length > 0 && aliveSouls.length === 0) {
+        const mvp = aliveHumans[0];
+        match.phase = 'finished';
+        match.winnerSlot = mvp.slot;
+        match.winnerFaction = 'human';
+        match.winReason =
+          match.fighters.length === 2
+            ? `${mvp.name} Wins (${reason})`
+            : `Human Cultivators Victory (${reason})`;
+      } else if (aliveSouls.length > 0 && aliveHumans.length === 0) {
+        const mvp = aliveSouls[0];
+        match.phase = 'finished';
+        match.winnerSlot = mvp.slot;
+        match.winnerFaction = 'soul_hall';
+        match.winReason =
+          match.fighters.length === 2
+            ? `${mvp.name} Wins (${reason})`
+            : `Hall of Soul Victory (${reason})`;
+      }
+    } else {
+      if (alive.length === 0) {
+        match.phase = 'finished';
+        match.winnerSlot = 'draw';
+        match.winnerFaction = null;
+        match.winReason = `${departedName} left · Draw`;
+      } else if (alive.length === 1) {
+        const champ = alive[0];
+        match.phase = 'finished';
+        match.winnerSlot = champ.slot;
+        match.winnerFaction = champ.faction;
+        match.winReason = `${champ.name} (${ARENA_FACTIONS[champ.faction].name}) Wins (${reason})`;
+      }
+    }
+  };
+
+  const removeClientFromRoom = (client: ConnectedClient, reason = 'Opponent left the arena.') => {
+    const code = client.roomCode;
+    if (!code) return;
+    client.roomCode = null;
+    const room = rooms.get(code);
+    if (!room) return;
+
+    const slotIdx = room.players.findIndex((p) => p?.clientId === client.id);
+    const departing = slotIdx !== -1 ? room.players[slotIdx] : null;
+    if (slotIdx !== -1) {
+      room.players[slotIdx] = null;
+    }
+
+    const active = getActivePlayers(room);
+    if (active.length === 0) {
+      rooms.delete(code);
+      const ch = ankiChannels.get(code);
+      if (ch && ch.subscribers.size > 0) {
+        broadcastAnkiMessage(code, {
+          type: 'anki_deck_state',
+          roomCode: code,
+          deck: ch.deck,
+          peerCount: getAnkiAudienceIds(code).size,
+          reason: 'Battle room duelists disconnected.',
+        });
+      }
+      cleanupAnkiChannelIfEmpty(code);
+      return;
+    }
+
+    if (room.hostId === client.id) {
+      room.hostId = active[0].clientId;
+    }
+
+    if (room.match && (room.match.phase === 'countdown' || room.match.phase === 'fighting')) {
+      const fighter = room.match.fighters.find((f) => f.id === client.id);
+      if (fighter && fighter.alive) {
+        fighter.alive = false;
+        fighter.hp = 0;
+        room.match.killFeed.unshift(`${fighter.name} retreated from the arena.`);
+        if (room.match.killFeed.length > 6) room.match.killFeed.length = 6;
+      }
+      resolveMatchAfterDisconnect(room, departing?.name ?? 'Warrior', reason);
+      const resolvedPhase = room.match.phase as ArenaMatchState['phase'];
+      if (resolvedPhase === 'finished') {
+        finalizeRankedMatchElo(room);
+      }
+    } else if (active.length < 2) {
+      room.match = null;
+      active[0].ready = false;
+    }
+
+    broadcastRoomState(room);
+  };
+
+  const unsubscribeAnkiRoom = (client: ConnectedClient, roomCodeRaw?: string) => {
+    const targetCodes = roomCodeRaw ? [normalizeRoomCode(roomCodeRaw)] : Array.from(client.ankiRooms);
+    for (const code of targetCodes) {
+      if (!code) continue;
+      client.ankiRooms.delete(code);
+      const ch = ankiChannels.get(code);
+      if (ch) {
+        ch.subscribers.delete(client.id);
+        const room = rooms.get(code);
+        if (room) {
+          broadcastRoomState(room);
+        } else {
+          cleanupAnkiChannelIfEmpty(code);
+        }
+      }
+    }
+  };
+
+  const isClientAuthorizedForAnkiRoom = (client: ConnectedClient, roomCode: string): boolean => {
+    if (client.roomCode === roomCode) return true;
+    return client.ankiRooms.has(roomCode);
+  };
+
+  const resolveActorName = (client: ConnectedClient, roomCode: string): string => {
+    const room = rooms.get(roomCode);
+    const p = room?.players.find((pl) => pl?.clientId === client.id);
+    if (p) return p.name;
+    return client.peerName || 'Ocrianano';
+  };
+
+  const tryStartRoomMatch = (room: ArenaRoom, broadcast = true) => {
+    const active = getActivePlayers(room);
+    if (active.length < 2) return;
+    if (room.queueType === 'ranked') {
+      applyDynamicLobbyBalancing(room);
+    }
+    const balancedActive = getActivePlayers(room);
+    for (const p of balancedActive) {
+      p.queuedCastSlot = null;
+      p.queuedGuard = false;
+    }
+    room.eloScored = false;
+    room.match = createArenaMatchState(
+      room.mapId,
+      balancedActive.map((p) => ({
+        id: p.clientId,
+        name: p.name,
+        faction: p.faction,
+        elo: p.elo,
+      })),
+      {
+        startImmediately: false,
+        matchMode: room.matchMode,
+        queueType: room.queueType,
+      },
+    );
+    if (broadcast) {
+      broadcastRoomState(room);
+    }
+  };
+
+  const compactRoomSlots = (room: ArenaRoom) => {
+    const active = getActivePlayers(room);
+    room.players = Array.from({ length: MAX_ARENA_PLAYERS }, () => null);
+    active.forEach((p, idx) => {
+      p.slot = idx;
+      room.players[idx] = p;
+    });
+  };
+
+  const broadcastRankedQueueStatuses = () => {
+    const now = Date.now();
+    const list = Array.from(rankedQueue.values()).sort((a, b) => a.queuedAtMs - b.queuedAtMs);
+    list.forEach((entry, idx) => {
+      const waitSec = Math.max(0, Math.round((now - entry.queuedAtMs) / 1000));
+      const tol = computeQueueEloTolerance(waitSec);
+      const compatible = list.filter((other) => {
+        if (other.matchMode !== entry.matchMode) return false;
+        const otherWait = Math.max(0, (now - other.queuedAtMs) / 1000);
+        return Math.abs(other.elo - entry.elo) <= Math.max(tol, computeQueueEloTolerance(otherWait));
+      });
+      const avgElo = Math.round(
+        compatible.reduce((acc, c) => acc + c.elo, 0) / Math.max(1, compatible.length),
+      );
+      const estimatedWaitSec =
+        compatible.length >= entry.targetPlayers
+          ? 0
+          : compatible.length >= 2
+            ? Math.max(1, Math.ceil((matchmakingGraceMs - (now - compatible[0].queuedAtMs)) / 1000))
+            : Math.max(2, Math.ceil(matchmakingGraceMs / 1000));
+
+      sendToClient(clients.get(entry.clientId), {
+        type: 'ranked_queue_status',
+        status: {
+          queued: true,
+          matchMode: entry.matchMode,
+          targetPlayers: entry.targetPlayers,
+          queuePosition: idx + 1,
+          compatibleCount: compatible.length,
+          waitSec,
+          currentTolerance: tol,
+          averageQueueElo: avgElo,
+          estimatedWaitSec,
+        },
+      });
+    });
+  };
+
+  const removeFromRankedQueue = (client: ConnectedClient, notify = false) => {
+    const removed = rankedQueue.delete(client.id);
+    if (notify) {
+      sendToClient(client, {
+        type: 'ranked_queue_status',
+        status: {
+          queued: false,
+          matchMode: 'ffa',
+          targetPlayers: MAX_ARENA_PLAYERS,
+          queuePosition: 0,
+          compatibleCount: 0,
+          waitSec: 0,
+          currentTolerance: 150,
+          averageQueueElo: DEFAULT_ARENA_ELO,
+          estimatedWaitSec: 0,
+        },
+      });
+    }
+    if (removed && rankedQueue.size > 0) {
+      broadcastRankedQueueStatuses();
+    }
+  };
+
+  const processRankedQueue = () => {
+    if (rankedQueue.size < 2) {
+      if (rankedQueue.size === 1) broadcastRankedQueueStatuses();
+      return;
+    }
+
+    const now = Date.now();
+    let formedAny = false;
+
+    while (rankedQueue.size >= 2) {
+      const candidates = Array.from(rankedQueue.values()).map((e) => ({
+        id: e.clientId,
+        elo: e.elo,
+        matchMode: e.matchMode,
+        targetPlayers: e.targetPlayers,
+        queuedAtMs: e.queuedAtMs,
+      }));
+      const cohort = selectBalancedQueueCohort(candidates, now, matchmakingGraceMs);
+      if (!cohort || cohort.length < 2) break;
+
+      const entries = cohort
+        .map((c) => rankedQueue.get(c.id))
+        .filter((e): e is RankedQueueEntry => Boolean(e));
+      if (entries.length < 2) break;
+
+      for (const e of entries) {
+        rankedQueue.delete(e.clientId);
+      }
+
+      // Vote on map preference among matched warriors
+      const mapCounts = new Map<ArenaMapId, number>();
+      for (const e of entries) {
+        mapCounts.set(e.preferredMapId, (mapCounts.get(e.preferredMapId) ?? 0) + 1);
+      }
+      let chosenMap: ArenaMapId = entries[0].preferredMapId;
+      let bestMapVotes = -1;
+      for (const [mId, votes] of mapCounts.entries()) {
+        if (votes > bestMapVotes) {
+          bestMapVotes = votes;
+          chosenMap = mId;
+        }
+      }
+
+      const matchMode = entries[0].matchMode;
+      const balanced = balanceLobbyParticipants(
+        entries.map((e) => ({
+          id: e.clientId,
+          name: e.name,
+          elo: e.elo,
+          preferredFaction: e.faction,
+        })),
+        matchMode,
+      );
+
+      const entryById = new Map(entries.map((e) => [e.clientId, e]));
+      const roomCode = generateRoomCode(rooms);
+      const players = Array.from<RoomPlayer | null>({ length: MAX_ARENA_PLAYERS }).fill(null);
+      let hostId = entries[0].clientId;
+
+      for (const assign of balanced.assignments) {
+        const entry = entryById.get(assign.id);
+        if (!entry) continue;
+        if (assign.slot === 0) hostId = entry.clientId;
+        players[assign.slot] = {
+          slot: assign.slot,
+          clientId: entry.clientId,
+          profileId: entry.profileId,
+          name: entry.name,
+          faction: assign.faction,
+          elo: entry.elo,
+          ready: true,
+          connected: true,
+          latestInput: neutralInput(),
+          queuedCastSlot: null,
+          queuedGuard: false,
+        };
+      }
+
+      const room: ArenaRoom = {
+        roomCode,
+        isPublic: false,
+        queueType: 'ranked',
+        mapId: chosenMap,
+        matchMode,
+        maxPlayers: entries.length,
+        hostId,
+        createdAtMs: now,
+        players,
+        match: null,
+        eloScored: false,
+      };
+      rooms.set(roomCode, room);
+      getOrCreateAnkiChannel(roomCode);
+
+      for (const p of getActivePlayers(room)) {
+        const cli = clients.get(p.clientId);
+        if (cli) cli.roomCode = roomCode;
+      }
+
+      // Initialize ranked match countdown immediately for the balanced cohort
+      tryStartRoomMatch(room, false);
+      const snapshot = serializeRoom(room);
+
+      for (const p of getActivePlayers(room)) {
+        const cli = clients.get(p.clientId);
+        if (!cli) continue;
+        sendToClient(cli, {
+          type: 'ranked_queue_status',
+          status: {
+            queued: false,
+            matchMode,
+            targetPlayers: entries.length,
+            queuePosition: 0,
+            compatibleCount: entries.length,
+            waitSec: 0,
+            currentTolerance: 150,
+            averageQueueElo: balanced.summary.averageElo,
+            estimatedWaitSec: 0,
+          },
+        });
+        sendToClient(cli, {
+          type: 'ranked_match_found',
+          yourSlot: p.slot,
+          room: snapshot,
+          balanceSummary: balanced.summary,
+        });
+        sendToClient(cli, {
+          type: 'room_joined',
+          yourSlot: p.slot,
+          room: snapshot,
+        });
+      }
+
+      formedAny = true;
+    }
+
+    if (rankedQueue.size > 0 && !formedAny) {
+      broadcastRankedQueueStatuses();
+    } else if (rankedQueue.size > 0) {
+      broadcastRankedQueueStatuses();
+    }
+  };
+
+  const handleMessage = (client: ConnectedClient, msg: ArenaClientMessage) => {
+    switch (msg.type) {
+      case 'list_rooms': {
+        sendToClient(client, { type: 'room_list', rooms: listPublicRooms() });
+        break;
+      }
+
+      case 'register_profile': {
+        if (msg.name) {
+          client.peerName = sanitizePlayerName(msg.name, client.peerName);
+        }
+        const profile = resolveOrCreateProfile(client, msg);
+        sendToClient(client, { type: 'elo_profile_updated', profile });
+        break;
+      }
+
+      case 'join_ranked_queue': {
+        if (client.roomCode) removeClientFromRoom(client);
+        const name = sanitizePlayerName(msg.name, 'Cultivator');
+        client.peerName = name;
+        const faction = parseFaction(msg.faction, 'human');
+        const matchMode = parseMatchMode(msg.matchMode, 'ffa');
+        const targetPlayers = sanitizeMaxPlayers(msg.targetPlayers, MAX_ARENA_PLAYERS);
+        const preferredMapId: ArenaMapId = isArenaMapId(msg.preferredMapId)
+          ? msg.preferredMapId
+          : 'crimson_graveyard';
+        const profile = resolveOrCreateProfile(client, msg);
+
+        rankedQueue.set(client.id, {
+          clientId: client.id,
+          profileId: profile.profileId,
+          name,
+          faction,
+          matchMode,
+          targetPlayers,
+          preferredMapId,
+          elo: profile.elo,
+          queuedAtMs: Date.now(),
+        });
+        processRankedQueue();
+        break;
+      }
+
+      case 'leave_ranked_queue': {
+        removeFromRankedQueue(client, true);
+        break;
+      }
+
+      case 'create_room': {
+        removeFromRankedQueue(client, false);
+        if (client.roomCode) removeClientFromRoom(client);
+        const roomCode = generateRoomCode(rooms);
+        const faction = parseFaction(msg.faction, 'human');
+        const mapId: ArenaMapId = isArenaMapId(msg.mapId) ? msg.mapId : 'crimson_graveyard';
+        const maxPlayers = sanitizeMaxPlayers(msg.maxPlayers, MAX_ARENA_PLAYERS);
+        const matchMode = parseMatchMode(msg.matchMode, 'ffa');
+        const queueType = parseQueueType(msg.queueType, 'casual');
+        const name = sanitizePlayerName(msg.name, 'Cultivator');
+        client.peerName = name;
+        const profile = resolveOrCreateProfile(client, msg);
+
+        const player0: RoomPlayer = {
+          slot: 0,
+          clientId: client.id,
+          profileId: profile.profileId,
+          name,
+          faction,
+          elo: profile.elo,
+          ready: false,
+          connected: true,
+          latestInput: neutralInput(),
+          queuedCastSlot: null,
+          queuedGuard: false,
+        };
+        const players = Array.from<RoomPlayer | null>({ length: MAX_ARENA_PLAYERS }).fill(null);
+        players[0] = player0;
+        const room: ArenaRoom = {
+          roomCode,
+          isPublic: msg.isPublic !== false,
+          queueType,
+          mapId,
+          matchMode,
+          maxPlayers,
+          hostId: client.id,
+          createdAtMs: Date.now(),
+          players,
+          match: null,
+          eloScored: false,
+        };
+        rooms.set(roomCode, room);
+        getOrCreateAnkiChannel(roomCode);
+        client.roomCode = roomCode;
+        sendToClient(client, {
+          type: 'room_joined',
+          yourSlot: 0,
+          room: serializeRoom(room),
+        });
+        break;
+      }
+
+      case 'join_room': {
+        removeFromRankedQueue(client, false);
+        const targetCode = normalizeRoomCode(msg.roomCode);
+        const room = rooms.get(targetCode);
+        if (!room) {
+          sendToClient(client, { type: 'error', message: `Room "${targetCode}" not found.` });
+          return;
+        }
+        if (room.match && (room.match.phase === 'countdown' || room.match.phase === 'fighting')) {
+          sendToClient(client, {
+            type: 'error',
+            message: `Room "${targetCode}" is currently in battle. Wait for the round to finish.`,
+          });
+          return;
+        }
+        let openIdx = -1;
+        for (let i = 0; i < room.maxPlayers; i += 1) {
+          if (room.players[i] === null) {
+            openIdx = i;
+            break;
+          }
+        }
+        if (openIdx === -1) {
+          sendToClient(client, {
+            type: 'error',
+            message: `Room "${targetCode}" is already full (${room.maxPlayers}/${room.maxPlayers}).`,
+          });
+          return;
+        }
+        if (client.roomCode) removeClientFromRoom(client);
+
+        const activeBefore = getActivePlayers(room);
+        const humanCount = activeBefore.filter((p) => p.faction === 'human').length;
+        const soulCount = activeBefore.filter((p) => p.faction === 'soul_hall').length;
+        const defaultFaction: ArenaFactionId = soulCount < humanCount ? 'soul_hall' : 'human';
+        const faction = parseFaction(msg.faction, defaultFaction);
+        const name = sanitizePlayerName(msg.name, `Challenger ${openIdx + 1}`);
+        client.peerName = name;
+        const profile = resolveOrCreateProfile(client, msg);
+        room.players[openIdx] = {
+          slot: openIdx,
+          clientId: client.id,
+          profileId: profile.profileId,
+          name,
+          faction,
+          elo: profile.elo,
+          ready: false,
+          connected: true,
+          latestInput: neutralInput(),
+          queuedCastSlot: null,
+          queuedGuard: false,
+        };
+        if (room.match && room.match.phase === 'finished') {
+          room.match = null;
+          room.eloScored = false;
+          for (const p of room.players) {
+            if (p) p.ready = false;
+          }
+        }
+        client.roomCode = targetCode;
+        sendToClient(client, {
+          type: 'room_joined',
+          yourSlot: openIdx,
+          room: serializeRoom(room),
+        });
+        broadcastRoomState(room);
+        // Notify Ocrianano peers in the same room of updated peerCount
+        const ch = ankiChannels.get(targetCode);
+        if (ch && ch.subscribers.size > 0) {
+          const peerCount = getAnkiAudienceIds(targetCode).size;
+          for (const subId of ch.subscribers) {
+            if (subId === client.id) continue;
+            sendToClient(clients.get(subId), {
+              type: 'anki_deck_state',
+              roomCode: targetCode,
+              deck: ch.deck,
+              peerCount,
+            });
+          }
+        }
+        break;
+      }
+
+      case 'leave_room': {
+        removeClientFromRoom(client);
+        break;
+      }
+
+      case 'update_selection': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room) return;
+        const player = room.players.find((p) => p?.clientId === client.id);
+        if (!player) return;
+
+        if (room.match && (room.match.phase === 'countdown' || room.match.phase === 'fighting')) {
+          return;
+        }
+
+        if (msg.faction !== undefined) {
+          player.faction = parseFaction(msg.faction, player.faction);
+        }
+        if (room.hostId === client.id) {
+          if (msg.mapId !== undefined && isArenaMapId(msg.mapId)) {
+            room.mapId = msg.mapId;
+          }
+          if (msg.matchMode !== undefined) {
+            room.matchMode = parseMatchMode(msg.matchMode, room.matchMode);
+          }
+          if (msg.maxPlayers !== undefined) {
+            const activeCount = getActivePlayers(room).length;
+            room.maxPlayers = Math.max(activeCount, sanitizeMaxPlayers(msg.maxPlayers, room.maxPlayers));
+            compactRoomSlots(room);
+          }
+        }
+        if (typeof msg.ready === 'boolean') {
+          player.ready = msg.ready;
+        }
+        broadcastRoomState(room);
+
+        const active = getActivePlayers(room);
+        if (active.length >= 2 && active.every((p) => p.ready)) {
+          tryStartRoomMatch(room);
+        }
+        break;
+      }
+
+      case 'balance_lobby': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room || room.hostId !== client.id) return;
+        if (room.match && (room.match.phase === 'countdown' || room.match.phase === 'fighting')) {
+          return;
+        }
+        applyDynamicLobbyBalancing(room);
+        broadcastRoomState(room);
+        break;
+      }
+
+      case 'start_match': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room || room.hostId !== client.id) return;
+        const active = getActivePlayers(room);
+        if (active.length < 2) {
+          sendToClient(client, { type: 'error', message: 'Waiting for at least 2 players to start battle.' });
+          return;
+        }
+        tryStartRoomMatch(room);
+        break;
+      }
+
+      case 'rematch': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room) return;
+        const active = getActivePlayers(room);
+        if (active.length < 2) {
+          room.match = null;
+          if (active[0]) active[0].ready = false;
+          broadcastRoomState(room);
+          return;
+        }
+        tryStartRoomMatch(room);
+        break;
+      }
+
+      case 'input': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room || !room.match) return;
+        const player = room.players.find((p) => p?.clientId === client.id);
+        if (!player) return;
+        const frame = sanitizeInputFrame(msg.frame);
+        player.latestInput = frame;
+        if (frame.castSlot !== null && player.queuedCastSlot === null) {
+          player.queuedCastSlot = frame.castSlot;
+        }
+        if (frame.guardPressed) {
+          player.queuedGuard = true;
+        }
+        break;
+      }
+
+      case 'anki_subscribe': {
+        const roomCode = normalizeRoomCode(msg.roomCode);
+        if (!roomCode) {
+          sendToClient(client, { type: 'error', message: 'Valid battle room code required for Anki sync.' });
+          return;
+        }
+        client.peerName = sanitizeDisplayText(msg.name, 22, client.peerName || 'Ocrianano');
+        if (msg.surface === 'arena' || msg.surface === 'ocrianano') {
+          client.surface = msg.surface;
+        }
+        const ch = getOrCreateAnkiChannel(roomCode);
+        ch.subscribers.add(client.id);
+        client.ankiRooms.add(roomCode);
+
+        const peerCount = getAnkiAudienceIds(roomCode).size;
+        sendToClient(client, {
+          type: 'anki_subscribed',
+          roomCode,
+          deck: ch.deck,
+          peerCount,
+          roomExists: rooms.has(roomCode),
+        });
+        const room = rooms.get(roomCode);
+        if (room) {
+          broadcastRoomState(room);
+        }
+        break;
+      }
+
+      case 'anki_unsubscribe': {
+        unsubscribeAnkiRoom(client, msg.roomCode);
+        break;
+      }
+
+      case 'anki_push_deck': {
+        const roomCode = normalizeRoomCode(msg.roomCode);
+        if (!roomCode) return;
+        if (!isClientAuthorizedForAnkiRoom(client, roomCode)) {
+          sendToClient(client, {
+            type: 'error',
+            message: `Join or subscribe to Room "${roomCode}" before pushing an Anki deck.`,
+          });
+          return;
+        }
+        const ch = getOrCreateAnkiChannel(roomCode);
+        const actorName = resolveActorName(client, roomCode);
+        const sanitized = sanitizeSyncedAnkiDeckInput(
+          roomCode,
+          msg,
+          actorName,
+          ch.deck?.revision ?? 0,
+        );
+        if (!sanitized) {
+          sendToClient(client, {
+            type: 'error',
+            message: 'Anki deck must include at least one valid flashcard.',
+          });
+          return;
+        }
+        ch.deck = sanitized;
+        const peerCount = getAnkiAudienceIds(roomCode).size;
+        broadcastAnkiMessage(roomCode, {
+          type: 'anki_deck_state',
+          roomCode,
+          deck: sanitized,
+          peerCount,
+          reason: `Deck "${sanitized.deckName}" synced by ${actorName}`,
+        });
+        const room = rooms.get(roomCode);
+        if (room) {
+          broadcastRoomState(room);
+        }
+        break;
+      }
+
+      case 'anki_study_card': {
+        const roomCode = normalizeRoomCode(msg.roomCode);
+        if (!roomCode) return;
+        if (!isClientAuthorizedForAnkiRoom(client, roomCode)) return;
+        const ch = ankiChannels.get(roomCode);
+        if (!ch || !ch.deck) return;
+
+        const actorName = resolveActorName(client, roomCode);
+        const res = applyCardStudyUpdateToDeck(ch.deck, {
+          cardId: String(msg.cardId ?? ''),
+          deckId: msg.deckId,
+          flipped: msg.flipped,
+          rating: msg.rating,
+          mastery: msg.mastery,
+          actorName,
+          updatedAtMs: msg.updatedAtMs,
+        });
+        if (!res || !res.applied) return;
+
+        ch.deck = res.deck;
+        const peerCount = getAnkiAudienceIds(roomCode).size;
+        broadcastAnkiMessage(roomCode, {
+          type: 'anki_card_synced',
+          roomCode,
+          deckId: res.deck.deckId,
+          revision: res.deck.revision,
+          card: res.card,
+          actorName,
+          peerCount,
+        });
+        break;
+      }
+    }
+  };
+
+  wss.on('connection', (ws) => {
+    const id = `duelist-${nextClientSeq++}-${Math.random().toString(36).slice(2, 6)}`;
+    const client: ConnectedClient = {
+      id,
+      profileId: id,
+      ws,
+      roomCode: null,
+      ankiRooms: new Set<string>(),
+      peerName: 'Cultivator',
+      surface: 'arena',
+    };
+    clients.set(client.id, client);
+
+    sendToClient(client, {
+      type: 'welcome',
+      clientId: client.id,
+      serverTimeMs: Date.now(),
+    });
+
+    ws.on('message', (rawData) => {
+      try {
+        const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
+        const parsed = JSON.parse(text) as ArenaClientMessage;
+        if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
+          handleMessage(client, parsed);
+        }
+      } catch {
+        sendToClient(client, { type: 'error', message: 'Malformed arena message payload.' });
+      }
+    });
+
+    ws.on('close', () => {
+      removeFromRankedQueue(client, false);
+      unsubscribeAnkiRoom(client);
+      removeClientFromRoom(client);
+      clients.delete(client.id);
+    });
+  });
+
+  const matchmakingTimer = setInterval(() => {
+    if (rankedQueue.size > 0) {
+      processRankedQueue();
+    }
+  }, matchmakingIntervalMs);
+
+  const tickTimer = setInterval(() => {
+    const now = Date.now();
+    for (const room of rooms.values()) {
+      if (!room.match) continue;
+      if (room.match.phase !== 'countdown' && room.match.phase !== 'fighting') continue;
+      const active = getActivePlayers(room);
+      if (active.length === 0) continue;
+
+      const playerById = new Map<string, RoomPlayer>();
+      for (const p of active) {
+        playerById.set(p.clientId, p);
+      }
+
+      const inputs: ArenaInputFrame[] = room.match.fighters.map((f) => {
+        const p = playerById.get(f.id);
+        if (!p) return neutralInput();
+        const frame: ArenaInputFrame = {
+          ...p.latestInput,
+          castSlot: p.queuedCastSlot,
+          guardPressed: p.queuedGuard,
+        };
+        p.queuedCastSlot = null;
+        p.queuedGuard = false;
+        return frame;
+      });
+
+      stepArenaMatch(room.match, TICK_MS / 1000, inputs);
+
+      const postStepPhase = room.match.phase as ArenaMatchState['phase'];
+      if (postStepPhase === 'finished') {
+        finalizeRankedMatchElo(room);
+      }
+
+      const snapMsg: ArenaServerMessage = {
+        type: 'match_snapshot',
+        match: room.match,
+        serverTimeMs: now,
+      };
+      for (const p of active) {
+        sendToClient(clients.get(p.clientId), snapMsg);
+      }
+
+      if (postStepPhase === 'finished') {
+        broadcastRoomState(room);
+      }
+    }
+  }, TICK_MS);
+
+  return {
+    wss,
+    close: () => {
+      clearInterval(matchmakingTimer);
+      clearInterval(tickTimer);
+      for (const client of clients.values()) {
+        client.ws.close();
+      }
+      wss.close();
+    },
+  };
+}

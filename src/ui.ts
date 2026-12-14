@@ -58,6 +58,7 @@ import {
   loadSavedMobileControlMode,
   type MobileControlMode,
 } from './game/controller/mobile';
+import type { ParticleVfxEditorModal } from './components/ParticleVfxEditorModal';
 import { classifyLeaderboardError } from './components/globalLeaderboardHelpers';
 import { renderHumanityGrowthChart } from './humanityChart';
 import {
@@ -602,9 +603,13 @@ export class GameUI {
   private soulEchoRosterListEl!: HTMLElement;
   private soulEchoDossierEl!: HTMLElement;
   private pauseSoulEchoArenaBtn!: HTMLButtonElement;
+  private pauseMultiplayerArenaBtn!: HTMLButtonElement;
   private pauseExitArenaBtn!: HTMLButtonElement;
+  private onEnterMultiplayerArena?: () => void;
   private soulEchoFilter: 'all' | 'player' | 'ancestral' = 'all';
   private selectedSoulEchoId: string | null = null;
+  private vfxEditorModal: ParticleVfxEditorModal | null = null;
+  private vfxEditorLoading = false;
 
   // Cinematic Photo Mode Dock & Capture Tray
   private pausePhotoModeBtn!: HTMLButtonElement;
@@ -671,9 +676,14 @@ export class GameUI {
   private tutorialShown = false;
   private graphicsQuality: 'low' | 'medium' | 'high' = 'high';
 
-  constructor(root: HTMLElement, game: SnakeGameController) {
+  constructor(
+    root: HTMLElement,
+    game: SnakeGameController,
+    options: { onEnterMultiplayerArena?: () => void } = {},
+  ) {
     this.root = root;
     this.game = game;
+    this.onEnterMultiplayerArena = options.onEnterMultiplayerArena;
     this.buildDOM();
     this.bindEvents();
     // First-run tutorial (guard localStorage in case embedded iframe blocks storage)
@@ -1385,8 +1395,10 @@ export class GameUI {
             <button type="button" class="secondary-cta" id="pausePortalBrowserBtn">Portal Browser (G)</button>
             <button type="button" class="secondary-cta" id="pauseLootReliquaryBtn">Loot Reliquary (I)</button>
             <button type="button" class="secondary-cta" id="pauseSoulEchoArenaBtn">Soul Echo Arena (F2)</button>
+            <button type="button" class="secondary-cta" id="pauseMultiplayerArenaBtn">1v1 Battle Arena (Multiplayer)</button>
             <button type="button" class="ghost-btn hidden" id="pauseExitArenaBtn">Exit Spectral Arena</button>
             <button type="button" class="secondary-cta" id="pausePhotoModeBtn">Cinematic Photo Mode (F6)</button>
+            <button type="button" class="secondary-cta" id="pauseVfxEditorBtn">Qi &amp; Elemental VFX Studio (F7)</button>
             <button type="button" class="secondary-cta" id="pauseSoulArchivesBtn">Soul Clan Archives (N)</button>
             <button type="button" class="secondary-cta" id="pauseSettingsBtn">Settings</button>
             <button type="button" class="secondary-cta" id="pauseBestiaryBtn">Bestiary Catalog</button>
@@ -2518,6 +2530,7 @@ export class GameUI {
     this.soulEchoRosterListEl = uiLayer.querySelector('#soulEchoRosterList')!;
     this.soulEchoDossierEl = uiLayer.querySelector('#soulEchoDossier')!;
     this.pauseSoulEchoArenaBtn = uiLayer.querySelector('#pauseSoulEchoArenaBtn')!;
+    this.pauseMultiplayerArenaBtn = uiLayer.querySelector('#pauseMultiplayerArenaBtn')!;
     this.pauseExitArenaBtn = uiLayer.querySelector('#pauseExitArenaBtn')!;
 
     this.pausePhotoModeBtn = uiLayer.querySelector('#pausePhotoModeBtn')!;
@@ -2912,6 +2925,10 @@ export class GameUI {
       this.pauseModal.classList.add('hidden');
       this.openSoulEchoArenaModal();
     });
+    this.pauseMultiplayerArenaBtn.addEventListener('click', () => {
+      this.pauseModal.classList.add('hidden');
+      this.onEnterMultiplayerArena?.();
+    });
     this.pauseExitArenaBtn.addEventListener('click', () => {
       this.pauseModal.classList.add('hidden');
       this.game.exitSoulEchoArena('Returned to the mountain.');
@@ -2919,6 +2936,10 @@ export class GameUI {
     this.pausePhotoModeBtn.addEventListener('click', () => {
       this.pauseModal.classList.add('hidden');
       this.game.enterPhotoMode();
+    });
+    this.root.querySelector('#pauseVfxEditorBtn')?.addEventListener('click', () => {
+      this.pauseModal.classList.add('hidden');
+      void this.openVfxEditorModal();
     });
     this.bindPhotoModeEvents();
 
@@ -4929,7 +4950,8 @@ export class GameUI {
       !this.foundryConsoleModal.classList.contains('hidden') ||
       !this.settingsModal.classList.contains('hidden') ||
       !this.journeyModal.classList.contains('hidden') ||
-      !this.evolutionSummaryModal.classList.contains('hidden');
+      !this.evolutionSummaryModal.classList.contains('hidden') ||
+      Boolean(this.vfxEditorModal?.isOpen());
     this.game.setModalFreeze(anyBlockingModal);
   }
 
@@ -4955,6 +4977,8 @@ export class GameUI {
   }
 
   public destroy(): void {
+    this.vfxEditorModal?.destroy();
+    this.vfxEditorModal = null;
     this.mobileController?.destroy();
     this.mobileController = null;
     this.portalToolsWorkspace?.destroy();
@@ -5235,8 +5259,48 @@ export class GameUI {
       !this.lootReliquaryModal.classList.contains('hidden') ||
       !this.portalAtlasModal.classList.contains('hidden') ||
       !this.foundryConsoleModal.classList.contains('hidden') ||
-      !this.settingsModal.classList.contains('hidden')
+      !this.settingsModal.classList.contains('hidden') ||
+      Boolean(this.vfxEditorModal?.isOpen())
     );
+  }
+
+  public async openVfxEditorModal(): Promise<void> {
+    const subj = this.game.getEvolutionLevel() >= 8 ? 'human' : 'serpent';
+    if (this.vfxEditorModal) {
+      this.vfxEditorModal.open(subj);
+      this.syncModalFreeze();
+      return;
+    }
+    if (this.vfxEditorLoading) return;
+    this.vfxEditorLoading = true;
+    try {
+      const { ParticleVfxEditorModal } = await import('./components/ParticleVfxEditorModal');
+      this.vfxEditorModal = new ParticleVfxEditorModal({
+        mountTarget: this.root,
+        initialSubject: subj,
+        onClose: () => {
+          this.syncModalFreeze();
+        },
+        onNotify: (msg) => {
+          this.showToast(msg);
+        },
+      });
+      this.vfxEditorModal.open(subj);
+      this.syncModalFreeze();
+    } catch (err) {
+      console.error('Failed to open Particle VFX Studio:', err);
+    } finally {
+      this.vfxEditorLoading = false;
+    }
+  }
+
+  public toggleVfxEditorModal(): void {
+    if (this.vfxEditorModal?.isOpen()) {
+      this.vfxEditorModal.close();
+      this.syncModalFreeze();
+    } else {
+      void this.openVfxEditorModal();
+    }
   }
 
   public isPortalBrowserOpen(): boolean {
@@ -5255,6 +5319,7 @@ export class GameUI {
     if (!this.evolutionSummaryModal.classList.contains('hidden')) {
       this.handleEvolutionSummaryPrimary();
     }
+    this.vfxEditorModal?.close();
     this.closeMinimapMarkerPopover();
     this.closeGlobalRankingModal();
     this.portalBrowserModal.classList.add('hidden');

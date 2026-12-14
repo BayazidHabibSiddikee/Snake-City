@@ -179,5 +179,113 @@ service cloud.firestore {
         && isValidId(userId)
         && isOwner(userId);
     }
+
+    // --- Pillar 2: Validation Blueprint for ArenaRankedProfile ---
+    // Synchronized verbatim with firebase-blueprint.json
+    function isValidArenaRanking(data) {
+      return data.keys().hasAll([
+          'userId',
+          'displayName',
+          'elo',
+          'peakElo',
+          'rankTier',
+          'matchesPlayed',
+          'wins',
+          'losses',
+          'kills',
+          'preferredFaction',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'elo',
+          'peakElo',
+          'rankTier',
+          'matchesPlayed',
+          'wins',
+          'losses',
+          'kills',
+          'preferredFaction',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 32
+        && data.displayName.matches('^[a-zA-Z0-9_ \\-\'.!()\\[\\]]{1,32}$')
+        && data.elo is int
+        && data.elo >= 400
+        && data.elo <= 3200
+        && data.peakElo is int
+        && data.peakElo >= 400
+        && data.peakElo <= 3200
+        && data.peakElo >= data.elo
+        && data.rankTier is string
+        && data.rankTier.size() >= 1
+        && data.rankTier.size() <= 32
+        && data.matchesPlayed is int
+        && data.matchesPlayed >= 0
+        && data.matchesPlayed <= 100000
+        && data.wins is int
+        && data.wins >= 0
+        && data.wins <= 100000
+        && data.losses is int
+        && data.losses >= 0
+        && data.losses <= 100000
+        && data.kills is int
+        && data.kills >= 0
+        && data.kills <= 500000
+        && data.preferredFaction is string
+        && data.preferredFaction.size() <= 16
+        && data.preferredFaction in ['human', 'soul_hall']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Public Ranked Battle Arena Elo Ladder (Zero PII) ---
+    match /arenaRankings/{userId} {
+      allow get: if isValidId(userId) && (resource == null || existing().elo >= 400);
+
+      allow list: if existing().elo >= 400 && request.query.limit <= 100;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidArenaRanking(incoming())
+        && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidArenaRanking(incoming())
+        && isOwner(userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'elo',
+            'peakElo',
+            'rankTier',
+            'matchesPlayed',
+            'wins',
+            'losses',
+            'kills',
+            'preferredFaction',
+            'updatedAt'
+          ])
+          && incoming().matchesPlayed >= existing().matchesPlayed
+          && incoming().matchesPlayed <= existing().matchesPlayed + 20
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId);
+    }
   }
 }

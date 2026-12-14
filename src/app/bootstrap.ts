@@ -171,6 +171,9 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
           onSwitchToStandaloneBrowser: () => {
             void launchMode('browser', false);
           },
+          onSwitchToArena: () => {
+            void launchMode('arena', false);
+          },
         });
         activeSubsystem = {
           mode: 'game',
@@ -217,6 +220,39 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
         return;
       }
 
+      if (mode === 'arena') {
+        pageFlip.cancel();
+        loaderEl = renderLoadingTransition(
+          rootElement,
+          'Entering 1v1 Battle Arena',
+          'Loading Crimson Buried Graveyard, Human & Hall of Soul duelists, and live match lobby…',
+        );
+        const { mountArenaRuntime } = await import('../arena/ArenaRuntime');
+        if (seq !== transitionSeq) {
+          loaderEl.remove();
+          return;
+        }
+        unmountCurrent();
+        syncModeQueryParam(mode);
+        const params = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+        const initialRoomCode = params.get('room') ?? undefined;
+        const arenaHandle = mountArenaRuntime(rootElement, {
+          initialRoomCode,
+          onExitToMenu: () => {
+            void launchMode('menu', false);
+          },
+          onEnterCultivationWorld: () => {
+            void launchMode('game', true);
+          },
+        });
+        activeSubsystem = {
+          mode: 'arena',
+          destroy: () => arenaHandle.destroy(),
+          captureSnapshot: () => arenaHandle.captureViewportSnapshot(),
+        };
+        return;
+      }
+
       if (prevMode === 'game') {
         usedPageFlip = true;
         const worldSnap =
@@ -241,6 +277,9 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
         },
         onOpenQuickBrowser: () => {
           void launchMode('browser', false);
+        },
+        onEnterBattleArena: () => {
+          void launchMode('arena', false);
         },
       });
       activeSubsystem = { mode: 'menu', destroy: () => shell.destroy() };

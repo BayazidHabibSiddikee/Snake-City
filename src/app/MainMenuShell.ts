@@ -3,6 +3,7 @@ import gameWorldArtUrl from '../assets/images/card_game_world_1795775370616.jpg'
 import browserWorldArtUrl from '../assets/images/card_browser_world_1795775371271.jpg';
 import type { GlobalLeaderboardModal } from '../components/GlobalLeaderboardModal';
 import type { MenuBestiaryModal } from '../components/MenuBestiaryModal';
+import type { ParticleVfxEditorModal } from '../components/ParticleVfxEditorModal';
 
 interface SavedJourneyPreview {
   hasProgress: boolean;
@@ -86,6 +87,8 @@ export class MainMenuShell {
   private leaderboardLoading = false;
   private bestiaryModal: MenuBestiaryModal | null = null;
   private bestiaryLoading = false;
+  private vfxEditorModal: ParticleVfxEditorModal | null = null;
+  private vfxEditorLoading = false;
   private destroyed = false;
 
   constructor(
@@ -93,6 +96,7 @@ export class MainMenuShell {
     callbacks: {
       onEnterSnakeCity: () => void;
       onOpenQuickBrowser: () => void;
+      onEnterBattleArena?: () => void;
     },
   ) {
     this.root = root;
@@ -132,6 +136,7 @@ export class MainMenuShell {
             }</button>
             <button type="button" class="scm-nav-link scm-nav-action" id="scmNavLeaderboardBtn">Leaderboard</button>
             <a href="#scmControls" class="scm-nav-link">Controls</a>
+            <button type="button" class="scm-nav-link scm-nav-action" id="scmNavArenaBtn">Battle Arena</button>
             <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBrowserBtn">Portal Browser</button>
           </nav>
           <div class="scm-topbar-cta">
@@ -155,6 +160,9 @@ export class MainMenuShell {
                   <path d="M4.5 10H15.5M15.5 10L10.75 5.25M15.5 10L10.75 14.75" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
               </button>
+              <button type="button" class="scm-btn-secondary" id="scmArenaHeroBtn">
+                Battle Arena (2–8P)
+              </button>
               <button type="button" class="scm-btn-secondary" id="scmQuickBrowserBtn">
                 Open Portal Browser
               </button>
@@ -168,6 +176,10 @@ export class MainMenuShell {
               </button>
               <button type="button" class="scm-inline-link" id="scmHeroLeaderboardBtn">
                 Global Leaderboard
+                <span aria-hidden="true">→</span>
+              </button>
+              <button type="button" class="scm-inline-link" id="scmHeroVfxBtn">
+                Particle VFX Studio
                 <span aria-hidden="true">→</span>
               </button>
             </div>
@@ -224,6 +236,26 @@ export class MainMenuShell {
                 <div class="scm-card-footer">
                   <button type="button" class="scm-card-cta scm-card-cta-alt" id="scmCardBrowserBtn">
                     Launch Browser
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+
+            <article class="scm-world-card">
+              <div class="scm-card-media scm-media-arena">
+                <div class="scm-card-media-scrim" aria-hidden="true"></div>
+              </div>
+              <div class="scm-card-body">
+                <p class="scm-card-meta">Up to 8 Players · Human vs Hall of Soul · 4 Battle Maps</p>
+                <h2 class="scm-card-title">03. Multiplayer Battle Arena</h2>
+                <p class="scm-card-copy">
+                  Choose Human Cultivator or Member of Hall of Soul with definite combat skills and battle
+                  with up to 8 players across the Crimson Buried Graveyard surrounded by sunken bones and skeletal ruins.
+                </p>
+                <div class="scm-card-footer">
+                  <button type="button" class="scm-card-cta scm-card-cta-crimson" id="scmCardArenaBtn">
+                    Enter Battle Arena
                     <span aria-hidden="true">→</span>
                   </button>
                 </div>
@@ -315,6 +347,11 @@ export class MainMenuShell {
       void this.openBestiaryPanel();
     };
 
+    const openArena = () => {
+      if (this.destroyed) return;
+      callbacks.onEnterBattleArena?.();
+    };
+
     this.container.querySelector('#scmEnterWorldBtn')?.addEventListener('click', enterWorld);
     this.container.querySelector('#scmTopPlayBtn')?.addEventListener('click', enterWorld);
     this.container.querySelector('#scmCardEnterWorldBtn')?.addEventListener('click', enterWorld);
@@ -323,11 +360,18 @@ export class MainMenuShell {
     this.container.querySelector('#scmNavBrowserBtn')?.addEventListener('click', openBrowser);
     this.container.querySelector('#scmCardBrowserBtn')?.addEventListener('click', openBrowser);
 
+    this.container.querySelector('#scmArenaHeroBtn')?.addEventListener('click', openArena);
+    this.container.querySelector('#scmNavArenaBtn')?.addEventListener('click', openArena);
+    this.container.querySelector('#scmCardArenaBtn')?.addEventListener('click', openArena);
+
     this.container.querySelector('#scmNavBestiaryBtn')?.addEventListener('click', openBestiary);
     this.container.querySelector('#scmHeroBestiaryBtn')?.addEventListener('click', openBestiary);
 
     this.container.querySelector('#scmNavLeaderboardBtn')?.addEventListener('click', openLeaderboard);
     this.container.querySelector('#scmHeroLeaderboardBtn')?.addEventListener('click', openLeaderboard);
+    this.container.querySelector('#scmHeroVfxBtn')?.addEventListener('click', () => {
+      if (!this.destroyed) void this.openVfxStudioPanel();
+    });
 
     // Smooth-scroll internal section anchors within the scrollable menu shell
     this.container.querySelectorAll<HTMLAnchorElement>('a[href^="#"]').forEach((link) => {
@@ -397,6 +441,29 @@ export class MainMenuShell {
     }
   }
 
+  private async openVfxStudioPanel(): Promise<void> {
+    if (this.destroyed) return;
+    if (this.vfxEditorModal) {
+      this.vfxEditorModal.open();
+      return;
+    }
+    if (this.vfxEditorLoading) return;
+    this.vfxEditorLoading = true;
+    try {
+      const { ParticleVfxEditorModal } = await import('../components/ParticleVfxEditorModal');
+      if (this.destroyed) return;
+      this.vfxEditorModal = new ParticleVfxEditorModal({
+        mountTarget: this.container,
+        initialSubject: 'serpent',
+      });
+      this.vfxEditorModal.open('serpent');
+    } catch (err) {
+      console.error('Failed to load Particle VFX Studio:', err);
+    } finally {
+      this.vfxEditorLoading = false;
+    }
+  }
+
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -407,6 +474,10 @@ export class MainMenuShell {
     if (this.bestiaryModal) {
       this.bestiaryModal.destroy();
       this.bestiaryModal = null;
+    }
+    if (this.vfxEditorModal) {
+      this.vfxEditorModal.destroy();
+      this.vfxEditorModal = null;
     }
     this.container.remove();
   }

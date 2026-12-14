@@ -1,6 +1,7 @@
 import { SoundEngine } from './audio';
 import { HapticFeedbackEngine } from './game/engine/HapticFeedback';
 import type { CombatLogInput } from './combatLog';
+import { resolveMagicTierElementStyle } from './avatarQiParticles';
 import {
   NewTabCultivationSnapshot,
   NewTabSuggestedPortal,
@@ -2159,6 +2160,19 @@ export class SnakeGameController {
       this.currentSpeed = Math.max(0.45, this.currentSpeed - recoil.speedDrop);
 
       this.world.triggerGunRecoil(recoil.visualStrength);
+      this.world.spawnElementalSpellBurst({
+        x: muzzlePos ? muzzlePos.x : this.headX + kickDirX * 1.1,
+        y: muzzlePos ? muzzlePos.y : baseY,
+        z: muzzlePos ? muzzlePos.z : this.headZ + kickDirZ * 1.1,
+        style: resolveMagicTierElementStyle(this.level, 'cannon'),
+        radius: 2.6,
+        durationSec: 0.42,
+        heading: aimHeading,
+        directionalCone: true,
+        primaryColorHex: 0xffd24d,
+        secondaryColorHex: magic.manaColorHex,
+        intensity: 1.15,
+      });
       this.sound.playGunshot(this.level);
       this.haptics.trigger('cast_primary', 1.12);
     } else {
@@ -2167,6 +2181,19 @@ export class SnakeGameController {
       const castX = this.headX + Math.sin(this.heading) * 1.1;
       const castZ = this.headZ + Math.cos(this.heading) * 1.1;
       this.world.spawnBurst(castX, baseY, castZ, magic.manaColorHex, 8 + Math.min(8, this.level));
+      this.world.spawnElementalSpellBurst({
+        x: castX,
+        y: baseY,
+        z: castZ,
+        style: resolveMagicTierElementStyle(this.level, 'primary'),
+        radius: 2.8 + this.level * 0.12,
+        durationSec: 0.48,
+        heading: aimHeading,
+        directionalCone: true,
+        primaryColorHex: magic.manaColorHex,
+        secondaryColorHex: 0xffe48f,
+        intensity: 0.95,
+      });
       this.world.triggerSoulSkillEffect(
         castX,
         baseY - 0.35,
@@ -2283,6 +2310,17 @@ export class SnakeGameController {
       magic.manaColorHex,
       18 + this.level * 2,
     );
+    this.world.spawnElementalSpellBurst({
+      x: this.headX,
+      y: this.headY + 0.65,
+      z: this.headZ,
+      style: resolveMagicTierElementStyle(this.level, 'shockwave'),
+      radius: Math.max(4.5, magic.shockwaveRadius * 0.72),
+      durationSec: 0.68,
+      primaryColorHex: magic.manaColorHex,
+      secondaryColorHex: 0xe0f7ff,
+      intensity: 1.25,
+    });
     this.world.triggerSoulSkillEffect(this.headX, this.headY + 0.6, this.headZ, 0.74);
   }
 
@@ -2332,6 +2370,19 @@ export class SnakeGameController {
       magic.manaColorHex,
       24,
     );
+    this.world.spawnElementalSpellBurst({
+      x: this.headX,
+      y: this.headY + 0.85,
+      z: this.headZ,
+      style: resolveMagicTierElementStyle(this.level, 'dash'),
+      radius: 4.8,
+      durationSec: 0.56,
+      heading: this.heading,
+      directionalCone: true,
+      primaryColorHex: magic.manaColorHex,
+      secondaryColorHex: 0xffe066,
+      intensity: 1.3,
+    });
     this.world.triggerSoulSkillEffect(this.headX, this.headY + 0.7, this.headZ, 0.84);
     this.emitHud();
   }
@@ -2474,6 +2525,17 @@ export class SnakeGameController {
     this.world.triggerCultivationMoveShake('ultimate', 0.9 + (this.level / 12) * 0.4);
     this.world.spawnBurst(this.headX, this.headY + 1.4, this.headZ, 0xff9f43, 44);
     this.world.spawnBurst(this.headX, this.headY + 1.8, this.headZ, magic.manaColorHex, 32);
+    this.world.spawnElementalSpellBurst({
+      x: this.headX,
+      y: this.headY + 0.65,
+      z: this.headZ,
+      style: 'flame_lotus',
+      radius: Math.max(7.0, magic.ultimateRadius * 0.78),
+      durationSec: 0.96,
+      primaryColorHex: 0xff6b35,
+      secondaryColorHex: 0xffd24d,
+      intensity: 1.65,
+    });
     this.world.triggerSoulSkillEffect(this.headX, this.headY + 0.9, this.headZ, 1.0);
     this.onToast(`${magic.ultimateSkillName}!`);
     this.emitHud();
@@ -5937,6 +5999,19 @@ export class SnakeGameController {
             if (strike.triggeredStaggerBonus) {
               this.world.spawnBurst(b.x, b.y + 1.25, b.z, 0xfde047, 12);
             }
+            if (p.style === 'lotus' || p.style === 'bullet' || strike.triggeredStaggerBonus) {
+              this.world.spawnElementalSpellBurst({
+                x: p.x,
+                y: p.y,
+                z: p.z,
+                style: p.style === 'lotus' ? 'flame_lotus' : resolveMagicTierElementStyle(this.level, 'impact'),
+                radius: p.style === 'lotus' ? 5.2 : 2.8,
+                durationSec: p.style === 'lotus' ? 0.72 : 0.45,
+                primaryColorHex: p.colorHex,
+                secondaryColorHex: 0xffe48f,
+                intensity: p.style === 'lotus' ? 1.35 : 0.9,
+              });
+            }
             this.damageBeast(b, strike.damage, {
               isCrit: strike.triggeredStaggerBonus || p.style === 'lotus',
               critLabel: strike.triggeredStaggerBonus
@@ -6018,6 +6093,17 @@ export class SnakeGameController {
               this.hitstopTimer = Math.max(this.hitstopTimer, 0.022);
               this.world.spawnBurst(p.x, p.y, p.z, 0xffd166, 12);
             }
+            this.world.spawnElementalSpellBurst({
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              style: p.style === 'lotus' ? 'flame_lotus' : resolveMagicTierElementStyle(this.level, 'impact'),
+              radius: p.style === 'lotus' ? 5.0 : 2.9,
+              durationSec: p.style === 'lotus' ? 0.7 : 0.46,
+              primaryColorHex: p.colorHex,
+              secondaryColorHex: 0xfde047,
+              intensity: p.style === 'lotus' ? 1.35 : 0.95,
+            });
             this.damageSoulEchoOpponent(
               p.damage,
               p.vx,

@@ -22,3 +22,10 @@ declare module '*?url' {
   export default src;
 }
 
+declare module 'sql.js/dist/sql-wasm-inline.js' {
+  import type { Config, SqlJsStatic } from 'sql.js';
+  const initSqlJsInline: (config?: Config) => Promise<SqlJsStatic>;
+  export default initSqlJsInline;
+}
+
+

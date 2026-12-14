@@ -1,9 +1,9 @@
-export type AppStartupMode = 'menu' | 'game' | 'browser';
+export type AppStartupMode = 'menu' | 'game' | 'browser' | 'arena';
 
 const BROWSER_SETTINGS_KEY = 'SERPENT_PEAKS_BROWSER_SETTINGS_V1';
 
 /**
- * Determines the initial application subsystem ('menu', 'game', or 'browser')
+ * Determines the initial application subsystem ('menu', 'game', 'browser', or 'arena')
  * without importing Three.js, GameUI, or the browser shell.
  */
 export function resolveInitialStartupMode(
@@ -15,6 +15,7 @@ export function resolveInitialStartupMode(
     const explicit = params.get('mode')?.trim().toLowerCase();
     if (explicit === 'browser') return 'browser';
     if (explicit === 'game') return 'game';
+    if (explicit === 'arena') return 'arena';
     if (explicit === 'menu') return 'menu';
   } catch {
     // ignore malformed query string
@@ -42,7 +43,7 @@ export function syncModeQueryParam(mode: AppStartupMode): void {
   if (typeof window === 'undefined' || !window.history?.replaceState) return;
   try {
     const url = new URL(window.location.href);
-    if (mode === 'browser' || mode === 'game') {
+    if (mode === 'browser' || mode === 'game' || mode === 'arena') {
       url.searchParams.set('mode', mode);
     } else {
       url.searchParams.delete('mode');

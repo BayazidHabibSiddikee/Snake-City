@@ -75,6 +75,21 @@ import {
   encryptPdfBytes,
   hasEffectivePdfProtection,
 } from '../pdfSecurity';
+import { buildAnkiApkgBytes } from '../ankiExport';
+import {
+  type AnkiStudyRating,
+  OCRI_LOCAL_DECK_STORAGE_KEY,
+  type SyncedAnkiCard,
+  computeDeckMasteryStats,
+  deriveStableCardId,
+  normalizeRoomCode,
+  readStoredActiveArenaRoom,
+  writeStoredActiveArenaRoom,
+} from '../ankiSync';
+import {
+  AnkiDeckSyncClient,
+  type AnkiDeckSyncClientSnapshot,
+} from '../ankiWsClient';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -303,10 +318,45 @@ export class BrowserToolsWorkspace {
     "• Newton's Second Law: F = ma (Force equals mass times acceleration).\n" +
     "• Wave-Particle Duality: Light and matter exhibit both wave and particle characteristics.\n" +
     "• Schrödinger Equation: Governs quantum state evolution over time.";
-  private ocriFlashcards: Array<{ q: string; a: string; flipped: boolean }> = [
-    { q: "What does Newton's Second Law state?", a: "F = ma (Force equals mass times acceleration).", flipped: false },
-    { q: "What is wave-particle duality?", a: "The concept that light and matter exhibit both wave-like and particle-like properties.", flipped: false },
-    { q: "What does the Schrödinger equation govern?", a: "How quantum states change over time in a physical system.", flipped: false },
+  private ocriDeckId = 'ocri_sample_quantum';
+  private ocriDeckRevision = 0;
+  private ocriFlashcards: SyncedAnkiCard[] = [
+    {
+      id: deriveStableCardId("What does Newton's Second Law state?", "F = ma (Force equals mass times acceleration).", 0),
+      q: "What does Newton's Second Law state?",
+      a: "F = ma (Force equals mass times acceleration).",
+      tags: ['ocrianano', 'physics'],
+      flipped: false,
+      mastery: 0,
+      reviewCount: 0,
+      lastRating: null,
+      lastReviewedBy: null,
+      updatedAtMs: 0,
+    },
+    {
+      id: deriveStableCardId("What is wave-particle duality?", "The concept that light and matter exhibit both wave-like and particle-like properties.", 1),
+      q: "What is wave-particle duality?",
+      a: "The concept that light and matter exhibit both wave-like and particle-like properties.",
+      tags: ['ocrianano', 'quantum'],
+      flipped: false,
+      mastery: 0,
+      reviewCount: 0,
+      lastRating: null,
+      lastReviewedBy: null,
+      updatedAtMs: 0,
+    },
+    {
+      id: deriveStableCardId("What does the Schrödinger equation govern?", "How quantum states change over time in a physical system.", 2),
+      q: "What does the Schrödinger equation govern?",
+      a: "How quantum states change over time in a physical system.",
+      tags: ['ocrianano', 'quantum'],
+      flipped: false,
+      mastery: 0,
+      reviewCount: 0,
+      lastRating: null,
+      lastReviewedBy: null,
+      updatedAtMs: 0,
+    },
   ];
   private ocriQuiz: Array<{ q: string; options: string[]; correctIdx: number; selectedIdx: number | null }> = [
     {
@@ -329,6 +379,11 @@ export class BrowserToolsWorkspace {
   ];
   private ocriActiveTab: 'text' | 'summary' | 'flashcards' | 'quiz' = 'summary';
   private ocriBusy = false;
+  private ocriSyncClient: AnkiDeckSyncClient | null = null;
+  private ocriSyncRoomInput = '';
+  private ocriSyncPeerName = 'Scholar';
+  private ocriSyncSnapshot: AnkiDeckSyncClientSnapshot | null = null;
+  private ocriAddCardOpen = false;
 
   // Status banner & active operation progress
   private statusText = 'Drop any image, ZIP archive, PDF, or office document to begin.';
@@ -369,6 +424,9 @@ export class BrowserToolsWorkspace {
     this.activeTool = tool;
     if (tool === 'report') {
       this.conversionLogs = loadConversionLogs();
+    }
+    if (tool === 'ocrianano') {
+      this.initOcriSyncIfNeeded();
     }
     if (this.progressState.phase !== 'running' && this.progressState.scope !== tool) {
       this.dismissProgress();
@@ -6850,7 +6908,7 @@ export class BrowserToolsWorkspace {
     }
     this.ocriSummary = summaryBullets.join('\n');
 
-    const flashcards: Array<{ q: string; a: string; flipped: boolean }> = [];
+    const flashcards: SyncedAnkiCard[] = [];
     for (let i = 0; i < lines.length && flashcards.length < 6; i += Math.max(1, Math.floor(lines.length / 5))) {
       const sentence = lines[i].replace(/^#+\s*/, '').trim();
       if (sentence.length > 15) {
@@ -6859,18 +6917,42 @@ export class BrowserToolsWorkspace {
           const pivot = Math.floor(words.length / 2);
           const q = `What is the key concept regarding: "${words.slice(0, pivot).join(' ')}..."?`;
           const a = sentence;
-          flashcards.push({ q, a, flipped: false });
+          flashcards.push({
+            id: deriveStableCardId(q, a, flashcards.length),
+            q,
+            a,
+            tags: ['ocrianano', 'serpent-peaks'],
+            flipped: false,
+            mastery: 0,
+            reviewCount: 0,
+            lastRating: null,
+            lastReviewedBy: null,
+            updatedAtMs: Date.now(),
+          });
         }
       }
     }
     if (flashcards.length === 0) {
+      const q = 'What is the primary topic of this study note?';
+      const a = text.slice(0, 200) || 'General study document.';
       flashcards.push({
-        q: 'What is the primary topic of this study note?',
-        a: text.slice(0, 200) || 'General study document.',
+        id: deriveStableCardId(q, a, 0),
+        q,
+        a,
+        tags: ['ocrianano', 'serpent-peaks'],
         flipped: false,
+        mastery: 0,
+        reviewCount: 0,
+        lastRating: null,
+        lastReviewedBy: null,
+        updatedAtMs: Date.now(),
       });
     }
     this.ocriFlashcards = flashcards;
+    this.ocriDeckId = `deck_${deriveStableCardId(this.ocriName, flashcards[0].q, flashcards.length)}`;
+    this.ocriDeckRevision = 0;
+    this.persistOcriDeckSnapshot();
+    this.pushOcriDeckToBattleRoom();
 
     const quiz: Array<{ q: string; options: string[]; correctIdx: number; selectedIdx: number | null }> = [];
     if (lines.length >= 2) {
@@ -6887,6 +6969,163 @@ export class BrowserToolsWorkspace {
       });
     }
     this.ocriQuiz = quiz;
+  }
+
+  private persistOcriDeckSnapshot(): void {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      const deckName = `Ocrianano :: ${stripFileExtension(this.ocriName || 'Study Notes')}`;
+      const payload = {
+        deckId: this.ocriDeckId,
+        deckName,
+        sourceName: this.ocriName,
+        cards: this.ocriFlashcards,
+        updatedAtMs: Date.now(),
+      };
+      window.localStorage.setItem(OCRI_LOCAL_DECK_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  private ensureOcriSyncClient(): AnkiDeckSyncClient {
+    if (this.ocriSyncClient) return this.ocriSyncClient;
+    this.ocriSyncClient = new AnkiDeckSyncClient({
+      onStatusChange: (snap) => {
+        this.ocriSyncSnapshot = snap;
+        if (this.activeTool === 'ocrianano' && !this.destroyed) {
+          this.updateOcriSyncStatusUi();
+        }
+      },
+      onRoomList: () => {
+        if (this.activeTool === 'ocrianano' && !this.destroyed) {
+          this.render();
+        }
+      },
+      onDeckState: (deck, reason) => {
+        if (this.destroyed) return;
+        if (deck) {
+          this.ocriDeckId = deck.deckId;
+          this.ocriDeckRevision = deck.revision;
+          this.ocriName = deck.sourceName || deck.deckName;
+          this.ocriFlashcards = deck.cards.map((c) => ({ ...c, tags: [...c.tags] }));
+          this.persistOcriDeckSnapshot();
+          if (reason && reason !== 'initial_sync') {
+            this.setStatus(reason, 'ok');
+          } else if (reason === 'initial_sync') {
+            this.setStatus(`Synced "${deck.deckName}" (${deck.cards.length} cards) from Room ${deck.roomCode}.`, 'ok');
+          }
+          if (this.activeTool === 'ocrianano') {
+            this.render();
+          }
+        } else if (reason === 'initial_sync' && this.ocriFlashcards.length > 0) {
+          // Battle room has no deck yet -> automatically seed it with Ocrianano's active deck
+          this.pushOcriDeckToBattleRoom();
+        }
+      },
+      onCardSynced: (payload) => {
+        if (this.destroyed) return;
+        if (payload.deckId !== this.ocriDeckId) return;
+        const idx = this.ocriFlashcards.findIndex((c) => c.id === payload.card.id);
+        if (idx !== -1) {
+          this.ocriFlashcards[idx] = { ...payload.card, tags: [...payload.card.tags] };
+          this.ocriDeckRevision = payload.revision;
+          this.persistOcriDeckSnapshot();
+          if (this.activeTool === 'ocrianano') {
+            this.render();
+          }
+        }
+      },
+      onError: (message) => {
+        if (!this.destroyed) {
+          this.setStatus(`Anki WebSocket Sync: ${message}`, 'error');
+        }
+      },
+    });
+    this.ocriSyncSnapshot = this.ocriSyncClient.getSnapshot();
+    return this.ocriSyncClient;
+  }
+
+  private initOcriSyncIfNeeded(): void {
+    const client = this.ensureOcriSyncClient();
+    const stored = readStoredActiveArenaRoom();
+    if (stored && !this.ocriSyncRoomInput) {
+      this.ocriSyncRoomInput = stored.roomCode;
+      this.ocriSyncPeerName = stored.playerName || this.ocriSyncPeerName;
+      if (!client.getSnapshot().roomCode) {
+        client.connectAndSubscribe(stored.roomCode, this.ocriSyncPeerName);
+        return;
+      }
+    }
+    client.requestOpenRooms();
+  }
+
+  private connectOcriSyncRoom(roomCodeRaw: string): void {
+    const code = normalizeRoomCode(roomCodeRaw);
+    if (!code) {
+      this.setStatus('Enter a valid Battle Room code (e.g. from the 1v1 Arena Lobby) to sync.', 'error');
+      return;
+    }
+    this.ocriSyncRoomInput = code;
+    const client = this.ensureOcriSyncClient();
+    writeStoredActiveArenaRoom(code, this.ocriSyncPeerName);
+    client.connectAndSubscribe(code, this.ocriSyncPeerName || 'Scholar');
+    this.render();
+  }
+
+  private pushOcriDeckToBattleRoom(): boolean {
+    const client = this.ocriSyncClient;
+    if (!client) return false;
+    const snap = client.getSnapshot();
+    if (!snap.roomCode || this.ocriFlashcards.length === 0) return false;
+    const deckName = `Ocrianano :: ${stripFileExtension(this.ocriName || 'Study Notes')}`;
+    return client.pushDeck({
+      deckId: this.ocriDeckId,
+      deckName,
+      sourceName: this.ocriName,
+      cards: this.ocriFlashcards,
+      updatedAtMs: Date.now(),
+    });
+  }
+
+  private applyLocalOcriCardRating(cardIdx: number, rating: AnkiStudyRating): void {
+    const card = this.ocriFlashcards[cardIdx];
+    if (!card) return;
+    const now = Date.now();
+    if (rating === 'again') card.mastery = 0;
+    else if (rating === 'hard') card.mastery = Math.max(1, card.mastery);
+    else if (rating === 'good') card.mastery = Math.min(5, card.mastery + 1);
+    else if (rating === 'easy') card.mastery = Math.min(5, card.mastery + 2);
+    card.reviewCount += 1;
+    card.lastRating = rating;
+    card.lastReviewedBy = this.ocriSyncPeerName || 'Scholar';
+    card.updatedAtMs = now;
+    this.persistOcriDeckSnapshot();
+    this.ocriSyncClient?.studyCard({
+      deckId: this.ocriDeckId,
+      cardId: card.id,
+      flipped: card.flipped,
+      rating,
+      updatedAtMs: now,
+    });
+    this.render();
+  }
+
+  private updateOcriSyncStatusUi(): void {
+    const badge = this.stageEl.querySelector<HTMLElement>('#ocriWsStatusBadge');
+    const note = this.stageEl.querySelector<HTMLElement>('#ocriWsNoteText');
+    const snap = this.ocriSyncSnapshot;
+    if (!badge || !snap) return;
+    badge.className = `bt-ocri-ws-badge is-${snap.status}`;
+    badge.textContent =
+      snap.status === 'connected' && snap.roomCode
+        ? `WS Live · Room ${snap.roomCode} (${snap.peerCount} synced)`
+        : snap.status === 'connecting' || snap.status === 'reconnecting'
+          ? `WS ${snap.status}...`
+          : 'WS Offline';
+    if (note) {
+      note.textContent = snap.lastEventNote;
+    }
   }
 
   private async exportOcriStudyPdf(): Promise<void> {
@@ -6921,24 +7160,150 @@ export class BrowserToolsWorkspace {
     }
   }
 
+  private async exportOcriAnkiApkg(): Promise<void> {
+    if (this.ocriFlashcards.length === 0) {
+      this.setStatus('Generate or load flashcards before exporting an Anki (.apkg) deck.', 'error');
+      return;
+    }
+    try {
+      this.ocriBusy = true;
+      this.render();
+      this.setStatus('Ocrianano: Packaging Anki deck (.apkg)...', 'neutral');
+      await this.yieldFrame();
+
+      const deckName = `Ocrianano :: ${stripFileExtension(this.ocriName || 'Study Notes')}`;
+      const fileName = `${stripFileExtension(this.ocriName || 'study-notes')}-ocrianano-deck.apkg`;
+      const result = await buildAnkiApkgBytes({
+        deckName,
+        cards: this.ocriFlashcards.map((fc) => ({
+          q: fc.q,
+          a: fc.a,
+          tags: ['ocrianano', 'serpent-peaks'],
+        })),
+      });
+
+      this.triggerDownload(fileName, result.bytes, 'application/apkg');
+      this.appendConversionLog({
+        suite: 'doc-reader',
+        operation: 'Ocrianano Anki Export',
+        sourceName: this.ocriName,
+        targetFormat: 'APKG',
+        inputBytes: new TextEncoder().encode(this.ocriText).byteLength,
+        outputBytes: result.bytes.byteLength,
+        itemCount: result.cardCount,
+        status: 'success',
+        detail: `Exported ${result.cardCount} flashcards to ${fileName}`,
+      });
+      this.setStatus(
+        `Exported ${result.cardCount} flashcards to ${fileName} (${formatFileSize(result.bytes.byteLength)}).`,
+        'ok',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setStatus(`Anki (.apkg) export failed: ${msg}`, 'error');
+    } finally {
+      this.ocriBusy = false;
+      this.render();
+    }
+  }
+
   private renderOcriStage(): void {
+    const syncSnap = this.ocriSyncSnapshot ?? this.ocriSyncClient?.getSnapshot() ?? {
+      status: 'disconnected' as const,
+      roomCode: '',
+      peerName: this.ocriSyncPeerName,
+      peerCount: 0,
+      roomExists: false,
+      lastEventNote: 'Enter a Battle Room code to sync Anki flashcards live',
+      openRooms: [],
+    };
+    const isSynced = syncSnap.status === 'connected' && Boolean(syncSnap.roomCode);
+    const stats = computeDeckMasteryStats({
+      roomCode: syncSnap.roomCode || 'LOCAL',
+      deckId: this.ocriDeckId,
+      deckName: this.ocriName,
+      sourceName: this.ocriName,
+      revision: this.ocriDeckRevision,
+      updatedAtMs: Date.now(),
+      lastSyncedBy: this.ocriSyncPeerName,
+      cards: this.ocriFlashcards,
+    });
+
     this.stageEl.innerHTML = `
       <div class="bt-ocri-workspace">
         <header class="bt-ocri-header">
           <div class="bt-ocri-title-box">
             <h2>Ocrianano — AI &amp; Deterministic Study Assistant &amp; OCR</h2>
-            <p>Extracts text from PDFs, DOCX, ODT, and documents, builds smart summaries, interactive flashcards, and practice quizzes.</p>
+            <p>Extracts text from PDFs, DOCX, ODT, and documents, builds smart summaries, interactive flashcards, and syncs decks live across multiplayer battle rooms.</p>
           </div>
           <div class="bt-ocri-actions">
             <input type="file" id="ocriFileInput" class="hidden" accept=".pdf,.txt,.md,.docx,.odt,.rtf" />
             <button type="button" class="bt-primary-btn" id="ocriUploadBtn">📂 Load PDF / Study Doc</button>
             <button type="button" class="bt-ghost-btn" id="ocriExportPdfBtn" ${!this.ocriText ? 'disabled' : ''}>💾 Export Study PDF</button>
+            <button type="button" class="bt-ghost-btn" id="ocriExportAnkiBtn" ${this.ocriFlashcards.length === 0 || this.ocriBusy ? 'disabled' : ''}>🗂️ Export Anki (.apkg)</button>
           </div>
         </header>
 
+        <section class="bt-ocri-sync-bar" aria-label="Multiplayer Battle Room WebSocket Sync">
+          <div class="bt-ocri-sync-left">
+            <span class="bt-ocri-ws-badge is-${syncSnap.status}" id="ocriWsStatusBadge">${
+              isSynced
+                ? `WS Live · Room ${this.escapeHtml(syncSnap.roomCode)} (${syncSnap.peerCount} synced)`
+                : syncSnap.status === 'connecting' || syncSnap.status === 'reconnecting'
+                  ? `WS ${syncSnap.status}...`
+                  : 'WS Offline'
+            }</span>
+            <span class="bt-ocri-ws-note" id="ocriWsNoteText">${this.escapeHtml(syncSnap.lastEventNote)}</span>
+          </div>
+          <div class="bt-ocri-sync-controls">
+            <input
+              type="text"
+              id="ocriSyncPeerNameInput"
+              class="bt-ocri-sync-input is-name"
+              maxlength="22"
+              placeholder="Study Name"
+              value="${this.escapeHtml(this.ocriSyncPeerName)}"
+            />
+            <input
+              type="text"
+              id="ocriSyncRoomInput"
+              class="bt-ocri-sync-input"
+              maxlength="8"
+              placeholder="Room Code"
+              value="${this.escapeHtml(this.ocriSyncRoomInput || syncSnap.roomCode)}"
+            />
+            <button type="button" class="bt-primary-btn bt-ocri-sync-btn" id="ocriWsConnectBtn">${
+              syncSnap.roomCode && normalizeRoomCode(this.ocriSyncRoomInput || syncSnap.roomCode) === syncSnap.roomCode
+                ? 'Re-Sync Room'
+                : 'Sync Room'
+            }</button>
+            ${
+              syncSnap.roomCode
+                ? `<button type="button" class="bt-ghost-btn" id="ocriWsPushDeckBtn" ${this.ocriFlashcards.length === 0 ? 'disabled' : ''}>Push Deck</button>
+                   <button type="button" class="bt-ghost-btn" id="ocriWsDisconnectBtn">Disconnect</button>`
+                : `<button type="button" class="bt-ghost-btn" id="ocriWsRefreshRoomsBtn">Find Rooms</button>`
+            }
+          </div>
+          ${
+            syncSnap.openRooms.length > 0
+              ? `<div class="bt-ocri-room-pills">
+                  <span class="bt-ocri-room-pills-label">Live Battle Rooms:</span>
+                  ${syncSnap.openRooms
+                    .slice(0, 5)
+                    .map(
+                      (r) => `<button type="button" class="bt-ocri-room-pill ${syncSnap.roomCode === r.roomCode ? 'is-active' : ''}" data-ocri-pick-room="${this.escapeHtml(r.roomCode)}">
+                        ${this.escapeHtml(r.roomCode)} · ${this.escapeHtml(r.hostName)} (${r.playerCount}/2${r.ankiCardCount ? ` · ${r.ankiCardCount} cards` : ''})
+                      </button>`,
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
+        </section>
+
         <div class="bt-ocri-meta-bar">
           <span class="bt-ocri-doc-badge">Current: <strong>${this.escapeHtml(this.ocriName)}</strong></span>
-          <span class="bt-ocri-stat">${this.ocriText.length} characters · ${this.ocriFlashcards.length} flashcards · ${this.ocriQuiz.length} quiz questions</span>
+          <span class="bt-ocri-stat">${this.ocriText.length} chars · ${this.ocriFlashcards.length} flashcards (${stats.mastered}/${stats.total} mastered) · ${this.ocriQuiz.length} quiz questions</span>
         </div>
 
         <nav class="bt-ocri-tabs">
@@ -6966,8 +7331,95 @@ export class BrowserToolsWorkspace {
       fileInput.value = '';
     });
 
+    const roomInput = this.stageEl.querySelector<HTMLInputElement>('#ocriSyncRoomInput');
+    roomInput?.addEventListener('input', () => {
+      this.ocriSyncRoomInput = normalizeRoomCode(roomInput.value);
+      roomInput.value = this.ocriSyncRoomInput;
+    });
+    roomInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.connectOcriSyncRoom(roomInput.value);
+      }
+    });
+
+    const peerInput = this.stageEl.querySelector<HTMLInputElement>('#ocriSyncPeerNameInput');
+    peerInput?.addEventListener('input', () => {
+      this.ocriSyncPeerName = peerInput.value.slice(0, 22);
+    });
+
+    this.stageEl.querySelector('#ocriWsConnectBtn')?.addEventListener('click', () => {
+      this.connectOcriSyncRoom(roomInput?.value || this.ocriSyncRoomInput || syncSnap.roomCode);
+    });
+
+    this.stageEl.querySelector('#ocriWsPushDeckBtn')?.addEventListener('click', () => {
+      if (this.pushOcriDeckToBattleRoom()) {
+        this.setStatus(`Pushed "${this.ocriName}" (${this.ocriFlashcards.length} cards) to Room ${syncSnap.roomCode}.`, 'ok');
+      }
+    });
+
+    this.stageEl.querySelector('#ocriWsDisconnectBtn')?.addEventListener('click', () => {
+      this.ocriSyncClient?.disconnect();
+      this.ocriSyncRoomInput = '';
+      writeStoredActiveArenaRoom(null);
+      this.render();
+    });
+
+    this.stageEl.querySelector('#ocriWsRefreshRoomsBtn')?.addEventListener('click', () => {
+      this.ensureOcriSyncClient().requestOpenRooms();
+    });
+
+    this.stageEl.querySelectorAll<HTMLButtonElement>('[data-ocri-pick-room]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.ocriPickRoom;
+        if (code) this.connectOcriSyncRoom(code);
+      });
+    });
+
     this.stageEl.querySelector('#ocriExportPdfBtn')?.addEventListener('click', () => {
       void this.exportOcriStudyPdf();
+    });
+
+    this.stageEl.querySelector('#ocriExportAnkiBtn')?.addEventListener('click', () => {
+      void this.exportOcriAnkiApkg();
+    });
+
+    this.stageEl.querySelector('#ocriTabExportAnkiBtn')?.addEventListener('click', () => {
+      void this.exportOcriAnkiApkg();
+    });
+
+    this.stageEl.querySelector('#ocriToggleAddCardBtn')?.addEventListener('click', () => {
+      this.ocriAddCardOpen = !this.ocriAddCardOpen;
+      this.render();
+    });
+
+    this.stageEl.querySelector('#ocriSaveNewCardBtn')?.addEventListener('click', () => {
+      const qEl = this.stageEl.querySelector<HTMLInputElement>('#ocriNewCardQ');
+      const aEl = this.stageEl.querySelector<HTMLInputElement>('#ocriNewCardA');
+      const q = (qEl?.value || '').trim();
+      const a = (aEl?.value || '').trim();
+      if (!q || !a) {
+        this.setStatus('Enter both a question and answer to add a flashcard.', 'error');
+        return;
+      }
+      const nextCard: SyncedAnkiCard = {
+        id: deriveStableCardId(q, a, this.ocriFlashcards.length),
+        q,
+        a,
+        tags: ['ocrianano', 'custom'],
+        flipped: false,
+        mastery: 0,
+        reviewCount: 0,
+        lastRating: null,
+        lastReviewedBy: this.ocriSyncPeerName || 'Scholar',
+        updatedAtMs: Date.now(),
+      };
+      this.ocriFlashcards.push(nextCard);
+      this.ocriAddCardOpen = false;
+      this.persistOcriDeckSnapshot();
+      this.pushOcriDeckToBattleRoom();
+      this.setStatus('Added flashcard and synced to battle room.', 'ok');
+      this.render();
     });
 
     this.stageEl.querySelectorAll('[data-ocri-tab]').forEach((btn) => {
@@ -6977,12 +7429,34 @@ export class BrowserToolsWorkspace {
       });
     });
 
-    this.stageEl.querySelectorAll('.ocri-flashcard').forEach((card) => {
-      card.addEventListener('click', () => {
-        const idx = Number((card as HTMLElement).dataset.cardIdx);
-        if (Number.isFinite(idx) && this.ocriFlashcards[idx]) {
-          this.ocriFlashcards[idx].flipped = !this.ocriFlashcards[idx].flipped;
+    this.stageEl.querySelectorAll<HTMLElement>('.ocri-flashcard').forEach((cardEl) => {
+      cardEl.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement)?.closest('[data-ocri-rate]')) return;
+        const idx = Number(cardEl.dataset.cardIdx);
+        const card = Number.isFinite(idx) ? this.ocriFlashcards[idx] : undefined;
+        if (card) {
+          card.flipped = !card.flipped;
+          card.updatedAtMs = Date.now();
+          card.lastReviewedBy = this.ocriSyncPeerName || 'Scholar';
+          this.persistOcriDeckSnapshot();
+          this.ocriSyncClient?.studyCard({
+            deckId: this.ocriDeckId,
+            cardId: card.id,
+            flipped: card.flipped,
+            updatedAtMs: card.updatedAtMs,
+          });
           this.render();
+        }
+      });
+    });
+
+    this.stageEl.querySelectorAll<HTMLButtonElement>('[data-ocri-rate]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.cardIdx);
+        const rating = btn.dataset.ocriRate as AnkiStudyRating;
+        if (Number.isFinite(idx) && rating) {
+          this.applyLocalOcriCardRating(idx, rating);
         }
       });
     });
@@ -7022,21 +7496,50 @@ export class BrowserToolsWorkspace {
       }
       return `
         <div class="bt-ocri-panel-inner">
-          <h3>Study Flashcards (Click card to flip)</h3>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <h3>Study Flashcards (Click card to flip · Rate to sync mastery live)</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="bt-ghost-btn" id="ocriToggleAddCardBtn">+ Add Card</button>
+              <button type="button" class="bt-ghost-btn" id="ocriTabExportAnkiBtn" ${this.ocriBusy ? 'disabled' : ''}>Export Deck (.apkg)</button>
+            </div>
+          </div>
+          ${
+            this.ocriAddCardOpen
+              ? `<div class="bt-ocri-add-card-form">
+                  <input type="text" id="ocriNewCardQ" class="bt-ocri-sync-input" placeholder="Question / Prompt..." maxlength="400" />
+                  <input type="text" id="ocriNewCardA" class="bt-ocri-sync-input" placeholder="Answer / Concept..." maxlength="800" />
+                  <button type="button" class="bt-primary-btn" id="ocriSaveNewCardBtn">Save &amp; Sync Card</button>
+                </div>`
+              : ''
+          }
           <div class="bt-flashcard-grid">
             ${this.ocriFlashcards
               .map(
                 (fc, idx) => `
-              <div class="ocri-flashcard ${fc.flipped ? 'is-flipped' : ''}" data-card-idx="${idx}">
+              <div class="ocri-flashcard ${fc.flipped ? 'is-flipped' : ''} ${fc.mastery >= 3 ? 'is-mastered' : ''}" data-card-idx="${idx}">
                 <div class="ocri-card-face ocri-card-front">
-                  <span class="ocri-card-badge">Card ${idx + 1}</span>
+                  <div class="ocri-card-head">
+                    <span class="ocri-card-badge">Card ${idx + 1}</span>
+                    <span class="ocri-card-mastery" title="Mastery ${fc.mastery}/5">★ ${fc.mastery}/5</span>
+                  </div>
                   <p>${this.escapeHtml(fc.q)}</p>
-                  <span class="ocri-flip-hint">Click to reveal answer</span>
+                  <div class="ocri-card-foot">
+                    <span class="ocri-flip-hint">Click to reveal answer</span>
+                    ${fc.lastReviewedBy ? `<span class="ocri-peer-tag">${this.escapeHtml(fc.lastReviewedBy)}</span>` : ''}
+                  </div>
                 </div>
                 <div class="ocri-card-face ocri-card-back">
-                  <span class="ocri-card-badge">Answer ${idx + 1}</span>
+                  <div class="ocri-card-head">
+                    <span class="ocri-card-badge">Answer ${idx + 1}</span>
+                    <span class="ocri-card-mastery">Reviews: ${fc.reviewCount}</span>
+                  </div>
                   <p>${this.escapeHtml(fc.a)}</p>
-                  <span class="ocri-flip-hint">Click to flip back</span>
+                  <div class="ocri-rate-row">
+                    <button type="button" class="ocri-rate-btn is-again" data-card-idx="${idx}" data-ocri-rate="again">Again</button>
+                    <button type="button" class="ocri-rate-btn is-hard" data-card-idx="${idx}" data-ocri-rate="hard">Hard</button>
+                    <button type="button" class="ocri-rate-btn is-good" data-card-idx="${idx}" data-ocri-rate="good">Good</button>
+                    <button type="button" class="ocri-rate-btn is-easy" data-card-idx="${idx}" data-ocri-rate="easy">Easy</button>
+                  </div>
                 </div>
               </div>
             `,
@@ -7151,6 +7654,8 @@ export class BrowserToolsWorkspace {
     if (this.destroyed) return;
     this.destroyed = true;
     this.clearProgressTimer();
+    this.ocriSyncClient?.destroy();
+    this.ocriSyncClient = null;
     if (this.pdfWmPreviewDebounceTimer !== null) {
       window.clearTimeout(this.pdfWmPreviewDebounceTimer);
       this.pdfWmPreviewDebounceTimer = null;

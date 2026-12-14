@@ -1,8 +1,10 @@
+import http from 'node:http';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { attachArenaWebSocketServer } from './server/arenaServer.ts';
 import {
   DailyBudgetTracker,
   fetchWithSafeRedirects,
@@ -641,7 +643,10 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  attachArenaWebSocketServer(httpServer);
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Serpent Peaks server running on http://0.0.0.0:${PORT}`);
   });
 }

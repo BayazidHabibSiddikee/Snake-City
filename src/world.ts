@@ -34,6 +34,16 @@ import {
 } from './combatText';
 import { BreakthroughParticleSystem } from './breakthroughParticles';
 import {
+  ElementalSpellBurstSystem,
+  QiAuraParticleSystem,
+  type ElementalBurstSpawnParams,
+} from './avatarQiParticles';
+import {
+  applyVfxConfigToAuraParams,
+  applyVfxConfigToBurstParams,
+  getActiveVfxConfig,
+} from './vfxConfig';
+import {
   PeakElementalParticleSystem,
   createPeakWeatherSample,
   samplePeakElementalWeather,
@@ -1000,6 +1010,10 @@ export class WorldEngine {
   private snakeBellyMat!: THREE.MeshStandardMaterial;
   private ascensionRig!: AscensionAvatarRig;
   private playerAuraRig!: PlayerAuraRig;
+  private qiAuraParticles!: QiAuraParticleSystem;
+  private readonly qiAuraTrailScratch: THREE.Vector3[] = Array.from({ length: 8 }, () => new THREE.Vector3());
+  private qiAuraCastSurge = 0;
+  private elementalBursts!: ElementalSpellBurstSystem;
   private traversalWakeRig!: TraversalWakeRig;
   private gaitPhase = 0;
   private snakeScaleMap!: THREE.Texture;
@@ -1424,9 +1438,13 @@ export class WorldEngine {
     this.ascensionRig.group.visible = false;
     this.snakeGroup.add(this.ascensionRig.group);
 
-    // Escalating Player Arcane Aura (orbiting rune shards + ground halo)
+    // Escalating Player Arcane Aura (orbiting rune shards + ground halo + dynamic particle Qi aura)
     this.playerAuraRig = createPlayerAuraRig();
     this.snakeGroup.add(this.playerAuraRig.group);
+
+    this.qiAuraParticles?.dispose();
+    this.qiAuraParticles = new QiAuraParticleSystem(176, this.renderer.getPixelRatio(), 4099);
+    this.snakeGroup.add(this.qiAuraParticles.points);
 
     // 3D Blizzard / Ashstorm Difficult Traversal Wake & Flank Drift Rig
     this.traversalWakeRig = createTraversalWakeRig();
@@ -1533,10 +1551,14 @@ export class WorldEngine {
   }
 
   private initCombatFxPools(): void {
+    this.elementalBursts?.dispose();
     this.combatFxGroup.clear();
     this.projectilePool = [];
     this.shockwavePool = [];
     this.groundFissurePool = [];
+
+    this.elementalBursts = new ElementalSpellBurstSystem(this.renderer.getPixelRatio(), 10, 144);
+    this.combatFxGroup.add(this.elementalBursts.group);
 
     for (let i = 0; i < MAX_FISSURES; i++) {
       const fRig = createGroundFissureVisual();
@@ -1930,6 +1952,13 @@ export class WorldEngine {
 
   private updateEvolutionExplosion(dt: number): void {
     this.breakthroughParticles?.update(dt);
+  }
+
+  public spawnElementalSpellBurst(params: ElementalBurstSpawnParams): void {
+    const customized = applyVfxConfigToBurstParams(params, getActiveVfxConfig());
+    if (!customized) return;
+    this.elementalBursts?.spawn(customized);
+    this.qiAuraCastSurge = Math.min(1.5, this.qiAuraCastSurge + (customized.intensity ?? 1.0) * 0.65);
   }
 
   public triggerShake(amount: number): void {
@@ -4621,6 +4650,66 @@ export class WorldEngine {
       }
     }
 
+    // 2c. Dynamic GPU Particle Qi Aura around Serpent Coils -> Ascended Human Silhouette
+    this.qiAuraCastSurge = Math.max(0, this.qiAuraCastSurge - dt * 2.4);
+    if (this.qiAuraParticles) {
+      this.qiAuraTrailScratch[0].set(snake.head.x, snake.head.y + 0.08, snake.head.z);
+      let anchorCount = 1;
+      if (showTail && snake.segments.length > 0) {
+        const usableSegs = Math.min(snake.segments.length, 28);
+        for (let a = 1; a < 8; a += 1) {
+          const segIdx = Math.min(
+            snake.segments.length - 1,
+            Math.floor((a / 7) * (usableSegs - 1)),
+          );
+          const sp = snake.segments[segIdx];
+          if (sp) {
+            this.qiAuraTrailScratch[anchorCount].set(sp.x, sp.y + 0.08, sp.z);
+            anchorCount += 1;
+          }
+        }
+      }
+      const humanBlend = Math.max(
+        stage.legsBlend,
+        stage.nagaTorsoBlend * 0.52,
+      );
+      const secondaryHex =
+        traversalStrain > 0.25
+          ? isAshTraversal
+            ? 0xfb923c
+            : 0xbae6fd
+          : evolutionLevel >= 10
+            ? 0xffd24d
+            : stage.scaleColorHex;
+      const density = 0.3 + (evolutionLevel / 12) * 0.7;
+      const boostAmount = snake.boostActive ? 1.15 : traversalStrain * 0.35;
+      const castSurge = Math.min(1.5, this.qiAuraCastSurge + (this.gunFlashTimer > 0 ? 0.55 : 0));
+      const auraOpacity =
+        gameMode === 'playing' || gameMode === 'paused' || gameMode === 'title'
+          ? (isFpvActive ? 0.58 : 0.94)
+          : 0.5;
+
+      this.qiAuraParticles.update(
+        applyVfxConfigToAuraParams(
+          {
+            dt,
+            timeSec: t,
+            trailAnchors: this.qiAuraTrailScratch,
+            trailCount: anchorCount,
+            primaryColorHex: magic.manaColorHex,
+            secondaryColorHex: secondaryHex,
+            humanBlend,
+            density,
+            boostAmount,
+            castSurge,
+            auraScale: 0.92 + (evolutionLevel / 12) * 0.38,
+            opacity: auraOpacity,
+          },
+          getActiveVfxConfig(),
+        ),
+      );
+    }
+
     // 3. Sync & Animate World Collectibles across the Continent
     let goldenIdx = 0;
     let normalIdx = 14;
@@ -4899,6 +4988,8 @@ export class WorldEngine {
       slot.discMat.color.setHex(sw.colorHex);
       slot.discMat.opacity = fade * 0.38;
     }
+
+    this.elementalBursts?.update(dt);
 
     // 5. Animate all 12 Summit Trial Shrines (highlighting the next target peak with a towering golden sky-beam!)
     for (let i = 0; i < this.landmarkVisuals.length; i++) {
@@ -5865,6 +5956,8 @@ export class WorldEngine {
     const nextDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
     this.renderer.setPixelRatio(nextDpr);
     this.breakthroughParticles?.setPixelRatio(nextDpr);
+    this.qiAuraParticles?.setPixelRatio(nextDpr);
+    this.elementalBursts?.setPixelRatio(nextDpr);
     if (this.weatherOverlayMat) {
       this.weatherOverlayMat.uniforms.uAspect.value = w / h;
     }
@@ -6005,6 +6098,8 @@ export class WorldEngine {
     this.mistTexture?.dispose();
     this.sparkGlowMap?.dispose();
     this.breakthroughParticles?.dispose();
+    this.qiAuraParticles?.dispose();
+    this.elementalBursts?.dispose();
     this.mistPoints?.geometry.dispose();
     this.mistMat?.dispose();
     this.rainLines?.geometry.dispose();

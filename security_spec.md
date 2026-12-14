@@ -29,3 +29,8 @@ All 12 payloads below MUST evaluate to `PERMISSION_DENIED`:
 10. **Immortal Field Mutation (`createdAt` / `userId`)**: Owner attempts `update` changing `"createdAt"` to `request.time` (different from `existing().createdAt`).
 11. **Invalid Enum Injection**: Attempts `create` with `"biome": "volcano"` or `"weather": "apocalypse"` or `"speedPreset": "godmode"`.
 12. **Unbounded Scraping List Query**: Client attempts `list` on `/globalRankings` with `limit(500)` or without a `score >= 0` bound.
+
+## 4. Arena Ranked Elo Profiles (`/arenaRankings/{userId}`)
+- **Ownership & Zero PII**: Document ID `{userId}` MUST equal `request.auth.uid`, payload `userId == request.auth.uid`, verified email required (`email_verified == true`), and strictly no PII fields (`hasAll` + `hasOnly`).
+- **Elo Domain Bounds**: `elo` and `peakElo` must be integers in `[400, 3200]` with `peakElo >= elo`, `preferredFaction in ['human', 'soul_hall']`, `matchesPlayed` monotonic (`+0..20` per sync), immutable `createdAt`, and server-enforced `request.time` timestamps.
+- **Query Bounds**: `allow list` requires `resource.data.elo >= 400` and `request.query.limit <= 100`.

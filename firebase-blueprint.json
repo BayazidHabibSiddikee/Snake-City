@@ -116,6 +116,87 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ArenaRankedProfile": {
+      "title": "Arena Ranked Elo Profile",
+      "description": "Public ranked Battle Arena Elo rating and combat record keyed by verified Firebase Auth UID. Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public duelist callsign displayed on the Ranked Arena ladder.",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_ \\-'.!()\\[\\]]{1,32}$"
+        },
+        "elo": {
+          "type": "number",
+          "description": "Current ranked Elo rating (400 to 3200)."
+        },
+        "peakElo": {
+          "type": "number",
+          "description": "Highest ranked Elo rating achieved (400 to 3200)."
+        },
+        "rankTier": {
+          "type": "string",
+          "description": "Cultivation Battle Arena tier label (e.g., Jade Adept, Celestial Dou Di).",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "matchesPlayed": {
+          "type": "number",
+          "description": "Total ranked Battle Arena matches completed (0 to 100000)."
+        },
+        "wins": {
+          "type": "number",
+          "description": "Total ranked victories (0 to 100000)."
+        },
+        "losses": {
+          "type": "number",
+          "description": "Total ranked losses (0 to 100000)."
+        },
+        "kills": {
+          "type": "number",
+          "description": "Cumulative ranked arena knockouts (0 to 500000)."
+        },
+        "preferredFaction": {
+          "type": "string",
+          "description": "Preferred Battle Arena faction.",
+          "enum": ["human", "soul_hall"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the duelist entered the ranked ladder."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest ranked match update."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "elo",
+        "peakElo",
+        "rankTier",
+        "matchesPlayed",
+        "wins",
+        "losses",
+        "kills",
+        "preferredFaction",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -124,6 +205,12 @@
         "$ref": "#/entities/GlobalRankingEntry"
       },
       "description": "Public Global Ranking leaderboard documents keyed by Firebase Auth UID. Any player may read bounded top entries to compare cultivation progress; only the verified owner may create, update, or remove their own record."
+    },
+    "/arenaRankings/{userId}": {
+      "schema": {
+        "$ref": "#/entities/ArenaRankedProfile"
+      },
+      "description": "Public Ranked Battle Arena Elo leaderboard records keyed by Firebase Auth UID. Any player may read bounded top Elo records; only the verified owner may create, update, or remove their own record."
     }
   }
 }
