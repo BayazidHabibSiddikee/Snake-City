@@ -33,6 +33,9 @@ import {
   type ArenaPublicRoomListing,
   type ArenaQueueType,
   type ArenaRankedPlayerProfile,
+  type ArenaRoomChatMessage,
+  type ArenaRoomFileTransfer,
+  type ArenaTicTacToeState,
   type ArenaRoomSnapshot,
   type ArenaServerMessage,
   type SkillSlotIndex,
@@ -74,6 +77,14 @@ interface ArenaRoom {
   players: Array<RoomPlayer | null>;
   match: ArenaMatchState | null;
   eloScored: boolean;
+  chatMessages: ArenaRoomChatMessage[];
+  ticTacToe: ArenaTicTacToeState;
+}
+
+interface RoomFileTransferState extends ArenaRoomFileTransfer {
+  roomCode: string;
+  receivedChunks: Set<number>;
+  expiresAtMs: number;
 }
 
 interface RankedQueueEntry {
@@ -112,6 +123,21 @@ function sanitizePlayerName(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
   const cleaned = raw.replace(/[\r\n\t<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 22);
   return cleaned || fallback;
+}
+
+function freshTicTacToeState(firstPlayerId: string | null = null): ArenaTicTacToeState {
+  return { board: Array(9).fill(null), nextPlayerId: firstPlayerId, xPlayerId: firstPlayerId, oPlayerId: null, winnerId: null, draw: false };
+}
+
+function ticTacToeWinner(board: ArenaTicTacToeState['board']): 'X' | 'O' | null {
+  const lines = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+  for (const [a, b, c] of lines) if (board[a] && board[a] === board[b] && board[a] === board[c]) return board[a];
+  return null;
+}
+
+function sanitizeRoomChatText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\r\n\t<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 600);
 }
 
 function parseFaction(raw: unknown, fallback: ArenaFactionId = 'human'): ArenaFactionId {
@@ -184,6 +210,7 @@ export function attachArenaWebSocketServer(
 
   const clients = new Map<string, ConnectedClient>();
   const rooms = new Map<string, ArenaRoom>();
+  const fileTransfers = new Map<string, RoomFileTransferState>();
   const ankiChannels = new Map<string, AnkiRoomChannel>();
   const rankedQueue = new Map<string, RankedQueueEntry>();
   const profilesById = new Map<string, ArenaRankedPlayerProfile>();
@@ -341,6 +368,8 @@ export function attachArenaWebSocketServer(
       match: room.match,
       ankiDeck: ch?.deck ?? null,
       ankiPeerCount: getAnkiAudienceIds(room.roomCode).size,
+      chatMessages: room.chatMessages.slice(-80),
+      ticTacToe: room.ticTacToe,
     };
   };
 
@@ -366,6 +395,37 @@ export function attachArenaWebSocketServer(
     };
     for (const p of room.players) {
       if (p) sendToClient(clients.get(p.clientId), payload);
+    }
+  };
+
+  const broadcastRoomChat = (room: ArenaRoom, senderClient: ConnectedClient, kind: ArenaRoomChatMessage['kind'], text: string) => {
+    const clean = sanitizeRoomChatText(text);
+    if (!clean) return;
+    const sender = getActivePlayers(room).find((p) => p.clientId === senderClient.id);
+    const message: ArenaRoomChatMessage = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      senderId: sender?.clientId ?? senderClient.id,
+      senderName: sender?.name ?? senderClient.peerName,
+      kind,
+      text: clean,
+      createdAtMs: Date.now(),
+    };
+    room.chatMessages.push(message);
+    if (room.chatMessages.length > 100) room.chatMessages.splice(0, room.chatMessages.length - 100);
+    for (const p of room.players) {
+      if (p) sendToClient(clients.get(p.clientId), { type: 'room_chat', message });
+    }
+  };
+
+  const broadcastFileMessage = (room: ArenaRoom, senderId: string, msg: ArenaServerMessage) => {
+    for (const p of room.players) {
+      if (p && p.clientId !== senderId) sendToClient(clients.get(p.clientId), msg);
+    }
+  };
+
+  const broadcastTicTacToe = (room: ArenaRoom) => {
+    for (const p of room.players) {
+      if (p) sendToClient(clients.get(p.clientId), { type: 'room_ttt_state', state: room.ticTacToe });
     }
   };
 
@@ -792,6 +852,8 @@ export function attachArenaWebSocketServer(
         players,
         match: null,
         eloScored: false,
+        chatMessages: [],
+        ticTacToe: freshTicTacToeState(hostId),
       };
       rooms.set(roomCode, room);
       getOrCreateAnkiChannel(roomCode);
@@ -933,6 +995,8 @@ export function attachArenaWebSocketServer(
           players,
           match: null,
           eloScored: false,
+          chatMessages: [],
+          ticTacToe: freshTicTacToeState(client.id),
         };
         rooms.set(roomCode, room);
         getOrCreateAnkiChannel(roomCode);
@@ -1025,6 +1089,97 @@ export function attachArenaWebSocketServer(
             });
           }
         }
+        break;
+      }
+
+      case 'room_chat': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (room) broadcastRoomChat(room, client, 'message', msg.text);
+        break;
+      }
+
+      case 'room_poke': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (room) broadcastRoomChat(room, client, 'poke', `${client.peerName} poked the room 👋`);
+        break;
+      }
+
+      case 'room_ttt_reset': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room || room.hostId !== client.id) break;
+        room.ticTacToe = freshTicTacToeState(client.id);
+        broadcastTicTacToe(room);
+        break;
+      }
+
+      case 'room_ttt_move': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        const index = Number(msg.index);
+        if (!room || !Number.isInteger(index) || index < 0 || index > 8) break;
+        const state = room.ticTacToe;
+        if (state.winnerId || state.draw || state.board[index]) break;
+        const isFirstOAssignment = !state.oPlayerId && state.nextPlayerId === null && state.xPlayerId !== client.id;
+        if (!isFirstOAssignment && state.nextPlayerId !== client.id) break;
+        let mark: 'X' | 'O';
+        if (state.xPlayerId === client.id) mark = 'X';
+        else if (state.oPlayerId === client.id) mark = 'O';
+        else if (!state.oPlayerId) {
+          state.oPlayerId = client.id;
+          mark = 'O';
+        } else break;
+        state.board[index] = mark;
+        const winningMark = ticTacToeWinner(state.board);
+        if (winningMark) state.winnerId = winningMark === 'X' ? state.xPlayerId : state.oPlayerId;
+        else if (state.board.every(Boolean)) state.draw = true;
+        else state.nextPlayerId = mark === 'X' ? state.oPlayerId : state.xPlayerId;
+        broadcastTicTacToe(room);
+        break;
+      }
+
+      case 'room_file_offer': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room) break;
+        const fileName = sanitizeRoomChatText(msg.name).slice(0, 120);
+        const size = typeof msg.size === 'number' && Number.isFinite(msg.size) ? Math.max(0, Math.min(msg.size, 50 * 1024 * 1024 * 1024)) : 0;
+        const mime = sanitizeRoomChatText(msg.mime).slice(0, 80);
+        broadcastRoomChat(room, client, 'file', `${client.peerName} shared ${fileName || 'a file'} (${Math.round(size / 1024 / 1024)} MB, ${mime || 'unknown type'})`);
+        break;
+      }
+
+      case 'room_file_start': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        const name = sanitizeRoomChatText(msg.name).slice(0, 160);
+        const size = typeof msg.size === 'number' && Number.isFinite(msg.size) ? Math.max(0, Math.min(msg.size, 50 * 1024 * 1024 * 1024)) : 0;
+        const totalChunks = Number.isInteger(msg.totalChunks) ? Math.max(1, Math.min(msg.totalChunks, 250_000)) : 0;
+        const transferId = sanitizeRoomChatText(msg.transferId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+        if (!room || !name || !transferId || !totalChunks || size <= 0) return;
+        const transfer: RoomFileTransferState = {
+          transferId,
+          roomCode: room.roomCode,
+          senderId: client.id,
+          senderName: client.peerName,
+          name,
+          size,
+          mime: sanitizeRoomChatText(msg.mime).slice(0, 100) || 'application/octet-stream',
+          totalChunks,
+          receivedChunks: new Set<number>(),
+          expiresAtMs: Date.now() + 15 * 60_000,
+        };
+        fileTransfers.set(transferId, transfer);
+        broadcastFileMessage(room, client.id, { type: 'room_file_start', transfer });
+        break;
+      }
+
+      case 'room_file_chunk': {
+        const transfer = fileTransfers.get(msg.transferId);
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!transfer || !room || transfer.roomCode !== room.roomCode || transfer.senderId !== client.id) return;
+        if (Date.now() > transfer.expiresAtMs || !Number.isInteger(msg.index) || msg.index < 0 || msg.index >= transfer.totalChunks) return;
+        if (typeof msg.data !== 'string' || msg.data.length > 100_000) return;
+        if (transfer.receivedChunks.has(msg.index)) return;
+        transfer.receivedChunks.add(msg.index);
+        broadcastFileMessage(room, client.id, { type: 'room_file_chunk', transferId: transfer.transferId, index: msg.index, data: msg.data });
+        if (transfer.receivedChunks.size >= transfer.totalChunks) fileTransfers.delete(transfer.transferId);
         break;
       }
 

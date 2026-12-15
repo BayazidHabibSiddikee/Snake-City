@@ -104,7 +104,7 @@ export class MainMenuShell {
     const progress = readSavedJourneyPreview();
 
     this.container = document.createElement('div');
-    this.container.className = 'snake-city-menu-shell';
+    this.container.className = 'snake-city-menu-shell scm-simple-mode';
 
     const progressLine = progress.hasProgress
       ? `Stage ${progress.level} of 12 · ${progress.stageLabel} · ${progress.peaksCount}/12 Trial Peaks · Best ${progress.bestScore.toLocaleString()}`
@@ -128,15 +128,6 @@ export class MainMenuShell {
         <header class="scm-topbar">
           <a href="#scmHero" class="scm-brand" id="scmBrandLink">Serpent Peaks</a>
           <nav class="scm-nav" aria-label="Primary navigation">
-            <a href="#scmWorlds" class="scm-nav-link">Worlds</a>
-            <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBestiaryBtn">Bestiary${
-              progress.discoveredBeastsCount > 0
-                ? `<span class="scm-nav-badge">${progress.discoveredBeastsCount}</span>`
-                : ''
-            }</button>
-            <button type="button" class="scm-nav-link scm-nav-action" id="scmNavLeaderboardBtn">Leaderboard</button>
-            <a href="#scmControls" class="scm-nav-link">Controls</a>
-            <button type="button" class="scm-nav-link scm-nav-action" id="scmNavArenaBtn">Battle Arena</button>
             <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBrowserBtn">Portal Browser</button>
           </nav>
           <div class="scm-topbar-cta">
@@ -170,18 +161,6 @@ export class MainMenuShell {
 
             <div class="scm-progress-row">
               <p class="scm-progress-meta">${progressLine}</p>
-              <button type="button" class="scm-inline-link" id="scmHeroBestiaryBtn">
-                Bestiary (${progress.discoveredBeastsCount}/10)
-                <span aria-hidden="true">→</span>
-              </button>
-              <button type="button" class="scm-inline-link" id="scmHeroLeaderboardBtn">
-                Global Leaderboard
-                <span aria-hidden="true">→</span>
-              </button>
-              <button type="button" class="scm-inline-link" id="scmHeroVfxBtn">
-                Particle VFX Studio
-                <span aria-hidden="true">→</span>
-              </button>
             </div>
           </section>
 

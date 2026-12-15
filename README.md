@@ -12,3 +12,15 @@ A 3D WebGL mountain-climbing serpent-to-human cultivation game built with TypeSc
    `npm run dev`
 3. Type-check, test, and build:
    `npm run lint && npm test && npm run build`
+
+## Chromium browser mode
+
+With the dev server running, launch system Chromium with the real Study Material
+Bridge extension loaded:
+
+`npm run chromium`
+
+The Electron desktop shell is also available with `npm run desktop`. Electron
+downloads its bundled Chromium runtime on first use; if that download is not
+available in the environment, use `npm run chromium` with the installed system
+Chromium instead.

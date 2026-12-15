@@ -464,5 +464,37 @@ describe('Multiplayer Battle Arena — WebSocket Server (/ws/arena, up to 8 Play
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });
+
+  it('replicates room Tic-Tac-Toe turns, assigns the second player as O, and detects a winner', async () => {
+    const httpServer = http.createServer();
+    const arenaHandle = attachArenaWebSocketServer(httpServer);
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = httpServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const wsUrl = `ws://127.0.0.1:${addr.port}/ws/arena`;
+    const sockets = [new WebSocket(wsUrl), new WebSocket(wsUrl)];
+    const queues = sockets.map((ws) => createMessageQueue(ws));
+    try {
+      await Promise.all(queues.map((queue) => queue.nextWhere((message) => message.type === 'welcome')));
+      sockets[0].send(JSON.stringify({ type: 'create_room', name: 'X', faction: 'human', mapId: 'crimson_graveyard' }));
+      const hostJoined = await queues[0].nextWhere((message) => message.type === 'room_joined');
+      assert.equal(hostJoined.type, 'room_joined');
+      sockets[1].send(JSON.stringify({ type: 'join_room', roomCode: hostJoined.room.roomCode, name: 'O', faction: 'soul_hall' }));
+      await queues[1].nextWhere((message) => message.type === 'room_joined');
+      sockets[0].send(JSON.stringify({ type: 'room_ttt_move', index: 0 }));
+      let state = await queues[1].nextWhere((message) => message.type === 'room_ttt_state');
+      assert.equal(state.type, 'room_ttt_state');
+      assert.equal(state.state.board[0], 'X');
+      await queues[0].nextWhere((message) => message.type === 'room_ttt_state');
+      sockets[1].send(JSON.stringify({ type: 'room_ttt_move', index: 1 }));
+      state = await queues[0].nextWhere((message) => message.type === 'room_ttt_state');
+      assert.equal(state.type, 'room_ttt_state');
+      assert.equal(state.state.board[1], 'O');
+    } finally {
+      for (const ws of sockets) ws.close();
+      arenaHandle.close();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
 });
 

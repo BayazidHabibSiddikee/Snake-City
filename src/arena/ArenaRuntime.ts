@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import './roomChat.css';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ElementalSpellBurstSystem, type ElementalBurstStyle } from '../avatarQiParticles';
 import type { ParticleVfxEditorModal } from '../components/ParticleVfxEditorModal';
@@ -39,6 +40,8 @@ import {
   type ArenaPublicRoomListing,
   type ArenaRankedQueueStatus,
   type ArenaRoomSnapshot,
+  type ArenaRoomChatMessage,
+  type ArenaTicTacToeState,
   type ArenaServerMessage,
   type SkillSlotIndex,
 } from './arenaTypes';
@@ -265,9 +268,30 @@ export function mountArenaRuntime(
   let vfxEditorLoading = false;
   let roomAnkiDeck: SyncedAnkiDeckState | null = null;
   let roomAnkiPeerCount = 0;
+  let roomChatMessages: ArenaRoomChatMessage[] = [];
+  let ticTacToe: ArenaTicTacToeState = { board: Array(9).fill(null), nextPlayerId: null, xPlayerId: null, oPlayerId: null, winnerId: null, draw: false };
+  const incomingFileTransfers = new Map<string, { name: string; size: number; mime: string; totalChunks: number; chunks: Array<string | undefined>; received: number }>();
   let ankiCardIdx = 0;
   let ankiDrawerOpen = false;
   let ankiExportBusy = false;
+
+  const roomChatStorageKey = (roomCode: string): string => `SERPENT_PEAKS_ROOM_CHAT_${roomCode}`;
+  const loadRoomChatHistory = (roomCode: string): ArenaRoomChatMessage[] => {
+    try {
+      const raw = window.localStorage?.getItem(roomChatStorageKey(roomCode));
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((item): item is ArenaRoomChatMessage => item && typeof item.id === 'string' && typeof item.text === 'string' && typeof item.senderName === 'string').slice(-80) : [];
+    } catch {
+      return [];
+    }
+  };
+  const saveRoomChatHistory = (roomCode: string, messages: ArenaRoomChatMessage[]): void => {
+    try {
+      window.localStorage?.setItem(roomChatStorageKey(roomCode), JSON.stringify(messages.slice(-80)));
+    } catch {
+      // Local history is best-effort when storage is unavailable or full.
+    }
+  };
 
   const pushProfileRegistrationToServer = () => {
     sendWs({
@@ -632,6 +656,9 @@ export function mountArenaRuntime(
         selectedMaxPlayers = msg.room.maxPlayers;
         roomAnkiDeck = msg.room.ankiDeck;
         roomAnkiPeerCount = msg.room.ankiPeerCount;
+        roomChatMessages = [...loadRoomChatHistory(msg.room.roomCode), ...(msg.room.chatMessages ?? [])].slice(-80);
+        saveRoomChatHistory(msg.room.roomCode, roomChatMessages);
+        ticTacToe = msg.room.ticTacToe;
         ankiCardIdx = 0;
         writeStoredActiveArenaRoom(msg.room.roomCode, playerName);
         loadArenaMapVisuals(selectedMapId);
@@ -651,6 +678,8 @@ export function mountArenaRuntime(
         selectedMaxPlayers = msg.room.maxPlayers;
         roomAnkiDeck = msg.room.ankiDeck;
         roomAnkiPeerCount = msg.room.ankiPeerCount;
+        roomChatMessages = msg.room.chatMessages ?? roomChatMessages;
+        ticTacToe = msg.room.ticTacToe;
         if (roomAnkiDeck && ankiCardIdx >= roomAnkiDeck.cards.length) {
           ankiCardIdx = 0;
         }
@@ -667,6 +696,51 @@ export function mountArenaRuntime(
           localMatch = null;
         }
         renderHud();
+        break;
+      }
+      case 'room_chat':
+        roomChatMessages = [...roomChatMessages, msg.message].slice(-80);
+        if (activeRoom) saveRoomChatHistory(activeRoom.roomCode, roomChatMessages);
+        if (activeRoom) activeRoom = { ...activeRoom, chatMessages: roomChatMessages };
+        if (mode === 'lobby') renderHud();
+        break;
+      case 'room_ttt_state':
+        ticTacToe = msg.state;
+        if (mode === 'lobby') renderHud();
+        break;
+      case 'room_file_start':
+        incomingFileTransfers.set(msg.transfer.transferId, {
+          name: msg.transfer.name,
+          size: msg.transfer.size,
+          mime: msg.transfer.mime,
+          totalChunks: msg.transfer.totalChunks,
+          chunks: Array.from({ length: msg.transfer.totalChunks }),
+          received: 0,
+        });
+        statusNotice = `Receiving ${msg.transfer.name} from ${msg.transfer.senderName}…`;
+        if (mode === 'lobby') renderHud();
+        break;
+      case 'room_file_chunk': {
+        const transfer = incomingFileTransfers.get(msg.transferId);
+        if (!transfer || transfer.chunks[msg.index] !== undefined) break;
+        transfer.chunks[msg.index] = msg.data;
+        transfer.received += 1;
+        if (transfer.received >= transfer.totalChunks) {
+          const bytes = decodeBase64Chunks(transfer.chunks as string[]);
+          const blobBytes = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+          blobBytes.set(bytes);
+          const blob = new Blob([blobBytes.buffer], { type: transfer.mime || 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = transfer.name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+          incomingFileTransfers.delete(msg.transferId);
+          statusNotice = `Received ${transfer.name} (${Math.round(transfer.size / 1024 / 1024)} MB).`;
+        }
         break;
       }
       case 'match_snapshot':
@@ -1047,6 +1121,7 @@ export function mountArenaRuntime(
                       <div class="arena-anki-lobby-box" id="arenaLobbyAnkiBox">
                         ${buildRoomAnkiBoxMarkup()}
                       </div>
+                      ${buildRoomChatBoxMarkup()}
                     </div>
                   `
                   : `
@@ -1337,6 +1412,28 @@ export function mountArenaRuntime(
     });
 
     bindAnkiStudyBoxEvents(hudLayer.querySelector('#arenaLobbyAnkiBox'));
+    bindRoomMiniGameEvents(hudLayer);
+
+    hudLayer.querySelector('#arenaRoomChatForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const input = hudLayer.querySelector<HTMLInputElement>('#arenaRoomChatInput');
+      const text = input?.value.trim() ?? '';
+      if (!text) return;
+      sendWs({ type: 'room_chat', text });
+      if (input) input.value = '';
+    });
+    hudLayer.querySelector('#arenaRoomPokeBtn')?.addEventListener('click', () => {
+      sendWs({ type: 'room_poke', targetId: activeRoom?.hostId ?? '' });
+    });
+    hudLayer.querySelector('#arenaRoomFileBtn')?.addEventListener('click', () => {
+      const picker = document.createElement('input');
+      picker.type = 'file';
+      picker.onchange = () => {
+        const file = picker.files?.[0];
+        if (file) void sendRoomFile(file);
+      };
+      picker.click();
+    });
 
     hudLayer.querySelector('#arenaSoloPracticeBtn')?.addEventListener('click', () => {
       startPracticeMatch(2);
@@ -1344,6 +1441,47 @@ export function mountArenaRuntime(
     hudLayer.querySelector('#arenaEightPracticeBtn')?.addEventListener('click', () => {
       startPracticeMatch(8);
     });
+  }
+
+  async function sendRoomFile(file: File): Promise<void> {
+    if (!activeRoom || wsStatus !== 'connected') {
+      statusNotice = 'Connect to a room before sharing a file.';
+      renderHud();
+      return;
+    }
+    const chunkSize = 48 * 1024;
+    const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+    const transferId = `${myClientId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    sendWs({ type: 'room_file_start', transferId, name: file.name, size: file.size, mime: file.type || 'application/octet-stream', totalChunks });
+    for (let index = 0; index < totalChunks; index += 1) {
+      if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
+      while (ws.bufferedAmount > 2 * 1024 * 1024) await new Promise((resolve) => window.setTimeout(resolve, 25));
+      const bytes = new Uint8Array(await file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize)).arrayBuffer());
+      sendWs({ type: 'room_file_chunk', transferId, index, data: encodeBase64(bytes) });
+      statusNotice = `Sharing ${file.name} · ${Math.round(((index + 1) / totalChunks) * 100)}%`;
+      if (mode === 'lobby') renderHud();
+    }
+    statusNotice = `Shared ${file.name} with the room.`;
+    if (mode === 'lobby') renderHud();
+  }
+
+  function encodeBase64(bytes: Uint8Array): string {
+    let binary = '';
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) binary += String.fromCharCode(...bytes.subarray(i, i + step));
+    return btoa(binary);
+  }
+
+  function decodeBase64Chunks(chunks: string[]): Uint8Array {
+    const decoded = chunks.map((chunk) => atob(chunk));
+    const total = decoded.reduce((sum, item) => sum + item.length, 0);
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const item of decoded) {
+      for (let i = 0; i < item.length; i += 1) bytes[offset + i] = item.charCodeAt(i);
+      offset += item.length;
+    }
+    return bytes;
   }
 
   function buildRoomAnkiBoxMarkup(): string {
@@ -1392,6 +1530,35 @@ export function mountArenaRuntime(
         <button type="button" class="arena-mini-btn" id="arenaAnkiNextBtn">Next →</button>
       </div>
     `;
+  }
+
+  function buildRoomChatBoxMarkup(): string {
+    const messages = roomChatMessages.slice(-8);
+    return `
+      <div class="arena-room-chat-box">
+        ${buildRoomMiniGameMarkup()}
+        <div class="arena-anki-head"><span class="arena-anki-title">Room Chat &amp; Sharing</span><span class="arena-anki-badge">${activeRoom?.players.length ?? 0} nearby</span></div>
+        <div class="arena-room-chat-log">${messages.length === 0 ? '<p class="arena-empty-note">Say hello, poke a mate, or share a large file offer.</p>' : messages.map((m) => `<div class="arena-room-chat-message"><strong>${escapeHtml(m.senderName)}</strong><span>${escapeHtml(m.text)}</span></div>`).join('')}</div>
+        <form id="arenaRoomChatForm" class="arena-room-chat-form"><input id="arenaRoomChatInput" class="arena-input" maxlength="600" placeholder="Message the room…"/><button type="submit" class="arena-mini-btn">Send</button><button type="button" class="arena-mini-btn" id="arenaRoomPokeBtn">Poke</button><button type="button" class="arena-mini-btn" id="arenaRoomFileBtn">Share File</button></form>
+      </div>
+    `;
+  }
+
+  function buildRoomMiniGameMarkup(): string {
+    const board = ticTacToe.board.map((mark, index) => `<button type="button" class="arena-ttt-cell" data-ttt-index="${index}" ${mark || ticTacToe.winnerId || ticTacToe.draw ? 'disabled' : ''}>${mark ?? ''}</button>`).join('');
+    const status = ticTacToe.winnerId ? `Winner: ${ticTacToe.winnerId === myClientId ? 'you' : 'room mate'}` : ticTacToe.draw ? 'Draw game' : ticTacToe.nextPlayerId === myClientId ? 'Your turn' : 'Waiting for a room mate';
+    return `<div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Break Game · Tic-Tac-Toe</span><span class="arena-anki-badge">${status}</span></div><div class="arena-ttt-board">${board}</div><button type="button" class="arena-mini-btn" id="arenaTttResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>Reset game</button></div>`;
+  }
+
+  function bindRoomMiniGameEvents(container: Element | null): void {
+    if (!container) return;
+    container.querySelectorAll<HTMLButtonElement>('[data-ttt-index]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const index = Number(button.dataset.tttIndex);
+        if (Number.isInteger(index)) sendWs({ type: 'room_ttt_move', index });
+      });
+    });
+    container.querySelector('#arenaTttResetBtn')?.addEventListener('click', () => sendWs({ type: 'room_ttt_reset' }));
   }
 
   function bindAnkiStudyBoxEvents(container: Element | null): void {

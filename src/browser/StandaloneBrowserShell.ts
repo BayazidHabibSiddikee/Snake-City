@@ -2,6 +2,7 @@ import { PortalChromiumManager } from '../browser';
 import { getToolsRouteForId, parseToolsRoute } from '../browserTools';
 import { PortalOfflineCacheController, extractBookmarkCacheableUrls } from '../offlineCache';
 import { BrowserToolsWorkspace } from './BrowserToolsWorkspace';
+import { hasLocalVault, saveLocalVault, unlockLocalVault, type VaultRecord } from './localVault';
 
 /**
  * Lightweight Standalone Portal Browser shell mounted when starting in `?mode=browser`.
@@ -24,6 +25,8 @@ export class StandaloneBrowserShell {
   private readonly toolsWorkspace: BrowserToolsWorkspace;
   private readonly statusEl: HTMLSpanElement;
   private readonly messageHandler: (e: MessageEvent) => void;
+  private studyMode = false;
+  private vaultMaster: string | null = null;
   private lastFrameKey = '';
   private destroyed = false;
 
@@ -50,6 +53,9 @@ export class StandaloneBrowserShell {
         <div class="sbs-tabstrip" id="sbsTabStrip"></div>
         <div class="sbs-top-actions">
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
+          <button type="button" class="sbs-btn" id="sbsStudyModeBtn" title="Block general browsing while studying">Study: OFF</button>
+          <button type="button" class="sbs-btn" id="sbsExtensionsBtn" title="Manage browser extensions">Extensions</button>
+          <button type="button" class="sbs-btn" id="sbsVaultBtn" title="Open encrypted local password vault">Vault</button>
           ${onReturnToMainMenu ? '<button type="button" class="sbs-btn" id="sbsMainMenuBtn">Main Menu</button>' : ''}
           <button type="button" class="sbs-btn primary" id="sbsEnterWorldBtn">Enter Snake City</button>
         </div>
@@ -69,8 +75,31 @@ export class StandaloneBrowserShell {
         </form>
         <button type="button" class="sbs-nav-btn" id="sbsBookmarkBtn" title="Bookmark page">☆</button>
         <button type="button" class="sbs-nav-btn" id="sbsToolsBtn" title="Image, ZIP, PDF &amp; Document Tools (chrome://tools)">Tools</button>
-        <button type="button" class="sbs-nav-btn" id="sbsProxyBtn" title="Toggle Safe Proxy">Proxy: ON</button>
+        <button type="button" class="sbs-nav-btn" id="sbsMediaBtn" title="Control video and audio in the active page">Media</button>
+        <button type="button" class="sbs-nav-btn" id="sbsProxyBtn" title="Toggle privacy shield and ad blocking">Shield: ON</button>
       </div>
+      <div class="sbs-media-panel hidden" id="sbsMediaPanel" aria-label="Media controls">
+        <strong>Media control</strong>
+        <button type="button" class="sbs-nav-btn" data-media-action="play">Play</button>
+        <button type="button" class="sbs-nav-btn" data-media-action="pause">Pause</button>
+        <button type="button" class="sbs-nav-btn" data-media-action="mute">Mute</button>
+        <button type="button" class="sbs-nav-btn" data-media-action="volume-up">Volume +</button>
+        <button type="button" class="sbs-nav-btn" data-media-action="volume-down">Volume −</button>
+        <button type="button" class="sbs-nav-btn" data-media-action="download">Download Media</button>
+        <span id="sbsMediaStatus">No media detected</span>
+      </div>
+      <section class="sbs-utility-panel hidden" id="sbsExtensionsPanel">
+        <strong>Extensions</strong>
+        <span>SnakeCity runs extensions through explicit bridges inside the isolated browser.</span>
+        <div class="sbs-extension-card"><b>SnakeCity Study Material Bridge</b><small>ChatGPT · Gemini · Copilot material insertion</small><a class="sbs-nav-btn" href="/api/browser/extensions/studyfish/download" download="snakecity-studyfish-ai-bridge.zip">Download extension</a><button type="button" class="sbs-nav-btn" id="sbsExtensionGuideBtn">Setup guide</button></div>
+      </section>
+      <section class="sbs-utility-panel hidden" id="sbsVaultPanel">
+        <strong>Local Password Vault</strong>
+        <span id="sbsVaultStatus">${hasLocalVault() ? 'Vault locked' : 'Create an encrypted vault on this device'}</span>
+        <form id="sbsVaultUnlockForm" class="sbs-vault-form"><input id="sbsVaultMaster" type="password" minlength="8" placeholder="Master password" required><button type="submit" class="sbs-nav-btn">${hasLocalVault() ? 'Unlock' : 'Create'}</button></form>
+        <div id="sbsVaultEntries" class="sbs-vault-entries hidden"></div>
+        <form id="sbsVaultEntryForm" class="sbs-vault-form hidden"><input id="sbsVaultSite" placeholder="Site" required><input id="sbsVaultUsername" placeholder="Username" required><input id="sbsVaultPassword" type="password" placeholder="Password" required><button type="submit" class="sbs-nav-btn">Save login</button></form>
+      </section>
       <main class="sbs-viewport-wrap">
         <div id="sbsToolsPanel" class="sbs-tools-panel hidden"></div>
         <iframe
@@ -125,12 +154,22 @@ export class StandaloneBrowserShell {
         title?: string;
         action?: string;
         target?: string;
+        mediaUrl?: string;
+        mediaKind?: string;
+        playing?: boolean;
       } | null;
       if (!data || typeof data !== 'object') return;
       if (data.bridgeToken !== this.browser.getBridgeToken()) return;
 
       if (data.type === 'SERPENT_PORTAL_NAVIGATE' && typeof data.url === 'string') {
         this.navigate(data.url);
+      } else if (data.type === 'SERPENT_MEDIA_STATUS') {
+        const mediaStatus = this.container.querySelector('#sbsMediaStatus');
+        if (mediaStatus) mediaStatus.textContent = data.mediaKind ? `${data.mediaKind} · ${data.playing ? 'Playing' : 'Paused'}` : 'No media detected';
+      } else if (data.type === 'SERPENT_MEDIA_DOWNLOAD' && typeof data.mediaUrl === 'string') {
+        this.statusEl.textContent = 'Downloading media through the safe proxy…';
+        this.browser.createTab(`/api/browser/media-download?url=${encodeURIComponent(data.mediaUrl)}`);
+        this.render(true);
       } else if (data.type === 'SERPENT_PORTAL_TAB_LOADED') {
         this.browser.updateActiveTabMetadata(data.url, data.title);
         this.render(false);
@@ -158,6 +197,14 @@ export class StandaloneBrowserShell {
     this.container.querySelector('#sbsNewTabBtn')?.addEventListener('click', () => {
       this.browser.createTab('chrome://newtab');
       this.render(true);
+    });
+
+    this.container.querySelector('#sbsStudyModeBtn')?.addEventListener('click', () => {
+      this.studyMode = !this.studyMode;
+      this.statusEl.textContent = this.studyMode
+        ? 'Study Mode ON · General browsing and entertainment video sites are blocked'
+        : 'Study Mode OFF · Full browsing restored';
+      this.render(false);
     });
 
     this.container.querySelector('#sbsEnterWorldBtn')?.addEventListener('click', () => {
@@ -217,11 +264,107 @@ export class StandaloneBrowserShell {
       this.browser.toggleProxyMode();
       this.render(true);
     });
+
+    this.container.querySelector('#sbsMediaBtn')?.addEventListener('click', () => {
+      this.container.querySelector('#sbsMediaPanel')?.classList.toggle('hidden');
+    });
+    this.container.querySelector('#sbsExtensionsBtn')?.addEventListener('click', () => {
+      this.container.querySelector('#sbsExtensionsPanel')?.classList.toggle('hidden');
+    });
+    this.container.querySelector('#sbsVaultBtn')?.addEventListener('click', () => {
+      this.container.querySelector('#sbsVaultPanel')?.classList.toggle('hidden');
+    });
+    this.container.querySelector('#sbsExtensionGuideBtn')?.addEventListener('click', () => {
+      this.statusEl.textContent = 'Extension guide: load extensions/studyfish-ai-bridge as an unpacked extension in Chrome or Edge.';
+    });
+    this.container.querySelector('#sbsVaultUnlockForm')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const input = this.container.querySelector<HTMLInputElement>('#sbsVaultMaster');
+      const status = this.container.querySelector('#sbsVaultStatus');
+      const entries = this.container.querySelector<HTMLElement>('#sbsVaultEntries');
+      if (!input || !status || !entries) return;
+      try {
+        const records = hasLocalVault() ? await unlockLocalVault(input.value) : [];
+        if (!hasLocalVault()) await saveLocalVault(input.value, records);
+        this.vaultMaster = input.value;
+        status.textContent = records.length ? `Unlocked · ${records.length} saved login${records.length === 1 ? '' : 's'}` : 'Unlocked · no saved logins yet';
+        entries.innerHTML = records.length ? records.map((record) => `<div><b>${record.site.replace(/[<>&]/g, '')}</b><span>${record.username.replace(/[<>&]/g, '')}</span></div>`).join('') : '<small>No saved logins yet. Add one below; passwords remain encrypted locally.</small>';
+        entries.classList.remove('hidden');
+        this.container.querySelector('#sbsVaultEntryForm')?.classList.remove('hidden');
+        input.value = '';
+      } catch {
+        status.textContent = 'Unlock failed · the master password did not match';
+      }
+    });
+    this.container.querySelector('#sbsVaultEntryForm')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!this.vaultMaster) return;
+      const site = this.container.querySelector<HTMLInputElement>('#sbsVaultSite')?.value.trim() ?? '';
+      const username = this.container.querySelector<HTMLInputElement>('#sbsVaultUsername')?.value.trim() ?? '';
+      const password = this.container.querySelector<HTMLInputElement>('#sbsVaultPassword')?.value ?? '';
+      const status = this.container.querySelector('#sbsVaultStatus');
+      if (!site || !username || !password) return;
+      try {
+        const records = await unlockLocalVault(this.vaultMaster);
+        const next: VaultRecord[] = [...records.filter((record) => record.site !== site || record.username !== username), { site, username, password }];
+        await saveLocalVault(this.vaultMaster, next);
+        if (status) status.textContent = `Unlocked · ${next.length} saved login${next.length === 1 ? '' : 's'}`;
+        const entries = this.container.querySelector<HTMLElement>('#sbsVaultEntries');
+        if (entries) entries.innerHTML = next.map((record) => `<div><b>${record.site.replace(/[<>&]/g, '')}</b><span>${record.username.replace(/[<>&]/g, '')}</span></div>`).join('');
+        this.container.querySelectorAll<HTMLInputElement>('#sbsVaultSite, #sbsVaultUsername, #sbsVaultPassword').forEach((field) => { field.value = ''; });
+      } catch {
+        if (status) status.textContent = 'Could not save login';
+      }
+    });
+    this.container.querySelectorAll<HTMLButtonElement>('[data-media-action]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const action = button.dataset.mediaAction;
+        if (action) this.iframeEl.contentWindow?.postMessage({ type: 'SERPENT_MEDIA_CONTROL', action, bridgeToken: this.browser.getBridgeToken() }, '*');
+      });
+    });
   }
 
   private navigate(raw: string): void {
+    if (this.studyMode && !this.isAllowedDuringStudyMode(raw)) {
+      this.statusEl.textContent = 'Study Mode blocked this navigation. Open a document or use an approved study assistant.';
+      return;
+    }
+    this.statusEl.textContent = this.studyMode ? 'Study Mode · Opening approved study source…' : 'Opening portal…';
     this.browser.navigateActiveTab(raw);
     this.render(true);
+  }
+
+  private isAllowedDuringStudyMode(raw: string): boolean {
+    const value = raw.trim().toLowerCase();
+    if (value.startsWith('chrome://') || value.startsWith('serpent://')) return true;
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return false;
+    }
+    const host = url.hostname.toLowerCase();
+    if (['chatgpt.com', 'chat.openai.com', 'gemini.google.com', 'copilot.microsoft.com'].includes(host)) return true;
+
+    // Study Mode only permits known educational hosts. YouTube is deliberately
+    // narrowed to ordinary watch pages; Shorts, live streams, and feed routes
+    // cannot be opened from the study shell.
+    const educationalHosts = [
+      'khanacademy.org',
+      'ocw.mit.edu',
+      'openstax.org',
+      'edx.org',
+      'coursera.org',
+      'education.nationalgeographic.org',
+      'phet.colorado.edu',
+      'youtube.com',
+      'www.youtube.com',
+    ];
+    const hasEducationalHost = educationalHosts.some((allowedHost) => host === allowedHost || host.endsWith(`.${allowedHost}`));
+    if (!hasEducationalHost) return false;
+    if (url.pathname.includes('/shorts/') || url.pathname.includes('/reels/') || url.pathname.startsWith('/live') || url.pathname.startsWith('/feed')) return false;
+    if (host.endsWith('youtube.com') && url.pathname !== '/watch') return false;
+    return true;
   }
 
   private render(forceFrameReload: boolean): void {
@@ -268,7 +411,12 @@ export class StandaloneBrowserShell {
     const isSaved = this.browser.isBookmarked(active.url);
     this.bookmarkBtnEl.textContent = isSaved ? '★' : '☆';
     this.toolsBtnEl.classList.toggle('is-active', toolsRoute !== null);
-    this.proxyBtnEl.textContent = active.proxyMode ? 'Proxy: ON' : 'Direct';
+    this.proxyBtnEl.textContent = active.proxyMode ? 'Shield: ON' : 'Direct';
+    const studyBtn = this.container.querySelector<HTMLButtonElement>('#sbsStudyModeBtn');
+    if (studyBtn) {
+      studyBtn.textContent = this.studyMode ? 'Study: ON' : 'Study: OFF';
+      studyBtn.classList.toggle('is-active', this.studyMode);
+    }
 
     if (toolsRoute !== null) {
       this.toolsPanelEl.classList.remove('hidden');

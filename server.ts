@@ -1,9 +1,11 @@
 import http from 'node:http';
+import fs from 'node:fs';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { strToU8, zipSync } from 'fflate';
 import { attachArenaWebSocketServer } from './server/arenaServer.ts';
 import {
   DailyBudgetTracker,
@@ -368,6 +370,70 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/browser/extensions/studyfish/download', (_req: Request, res: Response) => {
+    const extensionRoots = [
+      path.resolve(__dirname, 'extensions', 'studyfish-ai-bridge'),
+      path.resolve(process.cwd(), 'extensions', 'studyfish-ai-bridge'),
+    ];
+    const extensionRoot = extensionRoots.find((candidate) => fs.existsSync(path.join(candidate, 'manifest.json')));
+    const files = ['manifest.json', 'content.js', 'README.md'];
+    try {
+      if (!extensionRoot) throw new Error('Extension files unavailable');
+      const archive = zipSync(Object.fromEntries(files.map((file) => [file, strToU8(fs.readFileSync(path.join(extensionRoot, file), 'utf8'))])));
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="snakecity-studyfish-ai-bridge.zip"');
+      res.send(Buffer.from(archive));
+    } catch {
+      res.status(404).send('Study Material Bridge package is unavailable.');
+    }
+  });
+
+  app.get('/api/browser/media-download', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).send('Missing media URL.');
+      return;
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const { response: upstream, finalUrl } = await fetchWithSafeRedirects(rawUrl, {
+        maxRedirects: MAX_PROXY_REDIRECTS,
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 SerpentPeaksPortal/2.5', Accept: 'video/*,audio/*,*/*;q=0.8' },
+      });
+      if (!upstream.body) throw new Error('Media response has no body');
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      const contentLength = Number(upstream.headers.get('content-length') || 0);
+      const maxBytes = 250 * 1024 * 1024;
+      if (contentLength > maxBytes) {
+        res.status(413).send('Media download exceeds the 250 MB browser limit.');
+        return;
+      }
+      const safeName = (new URL(finalUrl).pathname.split('/').pop() || 'snakecity-media').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120);
+      res.status(upstream.status).setHeader('Content-Type', contentType).setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      const reader = upstream.body.getReader();
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          if (!res.headersSent) res.status(413).send('Media download exceeds the 250 MB browser limit.');
+          else res.destroy();
+          return;
+        }
+        res.write(Buffer.from(value));
+      }
+      res.end();
+    } catch {
+      if (!res.headersSent) res.status(502).send('Media could not be downloaded through the safe proxy.');
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+
   app.get('/api/browser/proxy', async (req: Request, res: Response) => {
     const clientIp = getClientIp(req);
     const rate = proxyRateLimiter.check(`proxy:${clientIp}`);
@@ -508,6 +574,27 @@ async function startServer(): Promise<void> {
         }
       } catch (_) {}
     }, true);
+    window.addEventListener('message', function(e) {
+      var data = e.data;
+      if (!data || data.type !== 'SERPENT_MEDIA_CONTROL' || data.bridgeToken !== BRIDGE_TOKEN) return;
+      var media = document.querySelector('video, audio');
+      if (!media) {
+        postToParent({ type: 'SERPENT_MEDIA_STATUS', mediaKind: '', playing: false });
+        return;
+      }
+      try {
+        if (data.action === 'play') media.play();
+        else if (data.action === 'pause') media.pause();
+        else if (data.action === 'mute') media.muted = !media.muted;
+        else if (data.action === 'volume-up') media.volume = Math.min(1, media.volume + 0.1);
+        else if (data.action === 'volume-down') media.volume = Math.max(0, media.volume - 0.1);
+        else if (data.action === 'download' && media.currentSrc) {
+          postToParent({ type: 'SERPENT_MEDIA_DOWNLOAD', mediaUrl: media.currentSrc });
+          return;
+        }
+        postToParent({ type: 'SERPENT_MEDIA_STATUS', mediaKind: media.tagName.toLowerCase(), playing: !media.paused });
+      } catch (_) {}
+    });
   } catch (_) {}
 })();
 </script>`;
@@ -519,15 +606,23 @@ async function startServer(): Promise<void> {
 
       if (shieldEnabled) {
         rewrittenHtml = rewrittenHtml.replace(
-          /<script[^>]+src=["'][^"']*(?:googletagmanager|google-analytics|doubleclick|googlesyndication|adservice|facebook\.net\/[^"']*fbevents|hotjar|segment\.com\/analytics)[^"']*["'][^>]*>\s*<\/script>/gi,
-          '',
-        );
+        /<script[^>]+src=["'][^"']*(?:googletagmanager|google-analytics|doubleclick|googlesyndication|adservice|facebook\.net\/[^"']*fbevents|hotjar|segment\.com\/analytics)[^"']*["'][^>]*>\s*<\/script>/gi,
+        '',
+      );
+      rewrittenHtml = rewrittenHtml.replace(
+        /<iframe[^>]+(?:doubleclick|googlesyndication|adnxs|adform|adsystem)[^>]*>[\s\S]*?<\/iframe>/gi,
+        '',
+      );
       }
 
+      const shieldScript = shieldEnabled
+        ? `<style data-serpent-shield>ins.adsbygoogle,[id*="google_ads" i],[id*="ad-container" i],[class*="ad-container" i],[class*="advert" i],[class*="sponsor" i]{display:none!important}</style><script data-serpent-shield>(function(){try{var s='ins.adsbygoogle,[id*="google_ads" i],[id*="ad-container" i],[class*="ad-container" i],[class*="advert" i],[class*="sponsor" i]';var hide=function(){document.querySelectorAll(s).forEach(function(e){e.remove()})};hide();new MutationObserver(hide).observe(document.documentElement,{childList:true,subtree:true})}catch(_){}})();</script>`
+        : '';
+
       if (/<head[^>]*>/i.test(rewrittenHtml)) {
-        rewrittenHtml = rewrittenHtml.replace(/<head[^>]*>/i, (match) => `${match}${bridgeScript}`);
+        rewrittenHtml = rewrittenHtml.replace(/<head[^>]*>/i, (match) => `${match}${shieldScript}${bridgeScript}`);
       } else {
-        rewrittenHtml = `${bridgeScript}${rewrittenHtml}`;
+        rewrittenHtml = `${shieldScript}${bridgeScript}${rewrittenHtml}`;
       }
 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');

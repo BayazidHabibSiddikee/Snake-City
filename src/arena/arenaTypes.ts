@@ -344,6 +344,36 @@ export interface ArenaRoomSnapshot {
   match: ArenaMatchState | null;
   ankiDeck: SyncedAnkiDeckState | null;
   ankiPeerCount: number;
+  chatMessages: ArenaRoomChatMessage[];
+  ticTacToe: ArenaTicTacToeState;
+}
+
+export interface ArenaTicTacToeState {
+  board: Array<'X' | 'O' | null>;
+  nextPlayerId: string | null;
+  xPlayerId: string | null;
+  oPlayerId: string | null;
+  winnerId: string | null;
+  draw: boolean;
+}
+
+export interface ArenaRoomChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  kind: 'message' | 'poke' | 'file';
+  text: string;
+  createdAtMs: number;
+}
+
+export interface ArenaRoomFileTransfer {
+  transferId: string;
+  senderId: string;
+  senderName: string;
+  name: string;
+  size: number;
+  mime: string;
+  totalChunks: number;
 }
 
 export interface ArenaPublicRoomListing {
@@ -419,6 +449,13 @@ export type ArenaClientMessage =
   | { type: 'start_match' }
   | { type: 'rematch' }
   | { type: 'input'; frame: ArenaInputFrame }
+  | { type: 'room_chat'; text: string }
+  | { type: 'room_poke'; targetId: string }
+  | { type: 'room_file_offer'; name: string; size: number; mime: string }
+  | { type: 'room_file_start'; transferId: string; name: string; size: number; mime: string; totalChunks: number }
+  | { type: 'room_file_chunk'; transferId: string; index: number; data: string }
+  | { type: 'room_ttt_move'; index: number }
+  | { type: 'room_ttt_reset' }
   | { type: 'anki_subscribe'; roomCode: string; name?: string; surface?: 'arena' | 'ocrianano' }
   | { type: 'anki_unsubscribe'; roomCode?: string }
   | {
@@ -456,6 +493,10 @@ export type ArenaServerMessage =
   | { type: 'elo_profile_updated'; profile: ArenaRankedPlayerProfile }
   | { type: 'match_snapshot'; match: ArenaMatchState; serverTimeMs: number }
   | { type: 'room_closed'; reason: string }
+  | { type: 'room_chat'; message: ArenaRoomChatMessage }
+  | { type: 'room_file_start'; transfer: ArenaRoomFileTransfer }
+  | { type: 'room_file_chunk'; transferId: string; index: number; data: string }
+  | { type: 'room_ttt_state'; state: ArenaTicTacToeState }
   | {
       type: 'anki_subscribed';
       roomCode: string;

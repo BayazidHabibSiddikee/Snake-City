@@ -11182,6 +11182,12 @@ button:active {
   font-family: system-ui, -apple-system, sans-serif;
 }
 
+/* The first screen is intentionally action-first. Advanced destinations remain
+   reachable from the game and browser surfaces instead of competing with Play. */
+.scm-simple-mode .scm-worlds,
+.scm-simple-mode .scm-pillars,
+.scm-simple-mode .scm-controls { display: none; }
+
 .sbs-topbar {
   display: flex;
   align-items: center;
@@ -11341,6 +11347,42 @@ button:active {
   font-size: 0.72rem;
   color: #84b0a1;
 }
+
+.sbs-media-panel {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  background: #10202b;
+  border-bottom: 1px solid rgba(148, 197, 184, 0.14);
+  font-size: 0.75rem;
+}
+
+.sbs-media-panel.hidden { display: none; }
+.sbs-media-panel strong { color: #9ee7d0; margin-right: 4px; }
+.sbs-media-panel span { color: #91b8ab; margin-left: auto; }
+
+.sbs-utility-panel {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #10202b;
+  border-bottom: 1px solid rgba(148, 197, 184, 0.14);
+  font-size: 0.75rem;
+}
+.sbs-utility-panel.hidden { display: none; }
+.sbs-utility-panel > span { color: #91b8ab; }
+.sbs-extension-card { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px; border: 1px solid rgba(148,197,184,.16); border-radius: 8px; }
+.sbs-extension-card small { color: #91b8ab; }
+.sbs-extension-card a { color: #d4ece4; text-decoration: none; }
+.sbs-vault-form { display: flex; gap: 8px; max-width: 460px; }
+.sbs-vault-form.hidden { display: none; }
+.sbs-vault-form input { flex: 1; min-width: 180px; padding: 7px 9px; border-radius: 7px; border: 1px solid rgba(56,189,248,.32); background: #060e14; color: #f0f9ff; }
+.sbs-vault-entries { display: grid; gap: 5px; max-width: 460px; }
+.sbs-vault-entries.hidden { display: none; }
+.sbs-vault-entries div { display: flex; justify-content: space-between; padding: 7px 9px; background: rgba(6,14,20,.55); border-radius: 6px; }
+.sbs-vault-entries span { color: #91b8ab; }
 
 /* ==================== FORGOTTEN SOUL FOUNDRY CONSOLE & DEBUG HUD ==================== */
 .foundry-console-card {

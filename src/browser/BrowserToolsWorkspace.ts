@@ -5033,6 +5033,10 @@ export class BrowserToolsWorkspace {
             }
             <button type="button" class="bt-mini-btn" id="btReaderCopyTxtBtn" ${!this.readerAllowCopy ? 'disabled title="Text copying is restricted by PDF permissions"' : ''}>Copy Page Text</button>
             <button type="button" class="bt-mini-btn" id="btReaderExportTxtBtn" ${!this.readerAllowCopy ? 'disabled title="Text extraction is restricted by PDF permissions"' : ''}>Export .txt</button>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="ChatGPT">ChatGPT</button>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="Gemini">Gemini</button>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="Copilot">Copilot</button>
+            <button type="button" class="bt-mini-btn" id="btReaderShareSelectionBtn">Share Material</button>
             <button type="button" class="bt-mini-btn" id="btReaderToToolkitBtn">PDF Toolkit</button>
           </div>
         </div>
@@ -5181,6 +5185,62 @@ export class BrowserToolsWorkspace {
         this.pdfToolMode = 'split';
         void this.loadPdfIntoToolkitSingle(this.readerPdfName, this.readerPdfBytes, true);
       }
+    });
+    this.bindAiHandoffEvents(
+      () => this.extractPageTextCached(this.readerPageNum),
+      this.readerPdfName,
+      'pdf',
+      this.readerPdfBytes ?? undefined,
+    );
+  }
+
+  private bindAiHandoffEvents(
+    getText: () => Promise<string> | string,
+    documentName: string,
+    format: string,
+    documentBytes?: Uint8Array,
+  ): void {
+    this.stageEl.querySelectorAll<HTMLButtonElement>('[data-ai-assistant]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const assistant = button.dataset.aiAssistant ?? 'AI assistant';
+        const text = await getText();
+        window.postMessage(
+          {
+            source: 'snake-city',
+            type: 'study-material-request',
+            assistant,
+            documentName,
+            format,
+            text,
+          },
+          '*',
+        );
+        const urls: Record<string, string> = {
+          ChatGPT: 'https://chatgpt.com/',
+          Gemini: 'https://gemini.google.com/',
+          Copilot: 'https://copilot.microsoft.com/',
+        };
+        window.open(urls[assistant] ?? 'https://chatgpt.com/', '_blank', 'noopener,noreferrer');
+        this.setStatus(`${assistant} opened. Material handoff requested for ${documentName}.`, 'ok');
+      });
+    });
+
+    this.stageEl.querySelector('#btReaderShareSelectionBtn, #btDocShareSelectionBtn')?.addEventListener('click', async () => {
+      const selected = window.getSelection()?.toString().trim();
+      const text = selected || (await getText());
+      if (text && navigator.clipboard) await navigator.clipboard.writeText(text);
+      window.postMessage(
+        {
+          source: 'snake-city',
+          type: 'study-material-selection',
+          documentName,
+          format,
+          text,
+          bytes: selected ? undefined : documentBytes,
+        },
+        '*',
+      );
+      this.setStatus(selected ? 'Selected study text copied and handed to the browser bridge.' : `Full ${format.toUpperCase()} handoff requested with permission.`, 'ok');
     });
   }
 
@@ -5586,6 +5646,10 @@ export class BrowserToolsWorkspace {
             }
           </div>
           <div class="bt-toolbar-right">
+            <button type="button" class="bt-ghost-btn" data-ai-assistant="ChatGPT">ChatGPT</button>
+            <button type="button" class="bt-ghost-btn" data-ai-assistant="Gemini">Gemini</button>
+            <button type="button" class="bt-ghost-btn" data-ai-assistant="Copilot">Copilot</button>
+            <button type="button" class="bt-ghost-btn" id="btDocShareSelectionBtn">Share Material</button>
             <button type="button" class="bt-primary-btn" id="btDocExportPdfBtn">Export PDF</button>
             <button type="button" class="bt-ghost-btn" id="btDocExportHtmlBtn">Export HTML</button>
             <button type="button" class="bt-ghost-btn" id="btDocExportTxtBtn">Export TXT</button>
@@ -5601,6 +5665,7 @@ export class BrowserToolsWorkspace {
     `;
 
     this.bindDocReaderEvents(doc);
+    this.bindAiHandoffEvents(() => doc.plainText, doc.name, doc.ext, doc.bytes);
   }
 
   private bindDocReaderEvents(doc: LoadedDocumentState): void {

@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "SnakeCity Study Material Bridge",
+  "version": "0.1.0",
+  "description": "Explicitly hands selected SnakeCity reader material to a user-approved ChatGPT, Gemini, or Copilot page.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://gemini.google.com/*",
+    "https://copilot.microsoft.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://gemini.google.com/*",
+        "https://copilot.microsoft.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
