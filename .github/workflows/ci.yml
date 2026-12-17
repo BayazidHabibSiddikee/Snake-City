@@ -54,3 +54,7 @@ jobs:
       - name: Assemble Android debug APK
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
+
+      - name: Assemble unsigned Android release bundle
+        working-directory: android
+        run: ./gradlew bundleRelease --no-daemon

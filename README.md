@@ -57,3 +57,7 @@ The Capacitor Android project is checked in with its Gradle wrapper. Build the
 debug APK with `npm run android:debug`; the output is written to
 `android/app/build/outputs/apk/debug/app-debug.apk`. A signed release AAB still
 requires your Android keystore and Play Console configuration.
+
+Validate the release variant with `npm run android:bundle`; it produces an
+unsigned bundle at `android/app/build/outputs/bundle/release/app-release.aab`.
+Sign that bundle with the operator-owned keystore before distributing it.
