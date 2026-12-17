@@ -45,6 +45,12 @@ downloads its bundled Chromium runtime on first use; if that download is not
 available in the environment, use `npm run chromium` with the installed system
 Chromium instead.
 
+Build a Linux desktop smoke package with `npm run desktop:dir`, or create
+publishable AppImage and tar.gz artifacts with `npm run desktop:linux`. The
+desktop package bundles the production web build and the optional Study Material
+Bridge extension; signing/notarization for Windows and macOS remains a release-
+operator step.
+
 ## Android debug build
 
 The Capacitor Android project is checked in with its Gradle wrapper. Build the

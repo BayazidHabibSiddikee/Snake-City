@@ -33,7 +33,15 @@ function startServer() {
   const root = path.resolve(__dirname, '..');
   const tsx = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   if (!fs.existsSync(tsx)) throw new Error('Missing tsx. Run npm install first.');
-  serverProcess = spawn(process.env.NODE || 'node', [tsx, path.join(root, 'server.ts'), '--port', String(port)], { cwd: root, stdio: 'inherit' });
+  serverProcess = spawn(process.env.NODE || process.execPath, [tsx, path.join(root, 'server.ts'), '--port', String(port)], {
+    cwd: root,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      NODE_ENV: process.env.NODE_ENV || 'production',
+      ...(process.env.NODE ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
+    },
+  });
   serverProcess.on('exit', (code) => { if (code && !app.isQuitting) console.error(`SnakeCity server exited with ${code}`); });
   return waitForServer(`http://127.0.0.1:${port}/`);
 }

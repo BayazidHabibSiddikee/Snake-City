@@ -8,6 +8,7 @@ This release is the first public-beta readiness milestone for the SnakeCity suit
 - SnakeCity Browser workspace with privacy shield, media controls, local vault, extensions, and offline cache
 - Node 24 production server, Docker image, Compose health check, and CI verification
 - Capacitor Android project with a reproducible debug APK build
+- Electron desktop shell with Linux AppImage/tar.gz packaging scripts
 - Bounded spreadsheet parsing with a 25 MB input and 100,000-row safety ceiling
 
 ## Required deployment configuration

@@ -3,12 +3,16 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "main": "desktop/main.cjs",
+  "description": "SnakeCity game, browser, and student study center",
   "engines": {
     "node": ">=24.12.0"
   },
   "scripts": {
     "dev": "tsx server.ts",
     "desktop": "electron desktop/main.cjs",
+    "desktop:dir": "npm run build && electron-builder --dir",
+    "desktop:linux": "npm run build && electron-builder --linux AppImage tar.gz",
     "chromium": "chromium --user-data-dir=/tmp/snakecity-chromium-profile --no-first-run --no-default-browser-check --load-extension=extensions/studyfish-ai-bridge http://127.0.0.1:3111/?mode=browser",
     "android:sync": "npm run build && npx cap sync android",
     "android:debug": "npm run android:sync && cd android && ./gradlew assembleDebug --no-daemon",
@@ -37,6 +41,7 @@
     "pdfjs-dist": "^6.5.438",
     "sql.js": "^1.17.0",
     "three": "~0.186.0",
+    "tsx": "^4.23.16",
     "undici": "^7.30.5",
     "ws": "^8.23.2",
     "xlsx": "^0.18.5"
@@ -50,8 +55,30 @@
     "@types/three": "^0.186.0",
     "@types/webxr": "^0.5.24",
     "electron": "^45.7.0",
-    "tsx": "^4.23.16",
+    "electron-builder": "^26.0.20",
     "typescript": "^7.0.2",
     "vite": "^8.3.0"
+  },
+  "build": {
+    "appId": "com.serpentpeaks.game.desktop",
+    "productName": "SnakeCity",
+    "asar": true,
+    "files": [
+      "desktop/**/*",
+      "dist/**/*",
+      "server.ts",
+      "server/**/*",
+      "public/**/*",
+      "extensions/studyfish-ai-bridge/**/*",
+      "package.json",
+      "!android{,/**/*}",
+      "!src{,/**/*}",
+      "!tests{,/**/*}",
+      "!coverage{,/**/*}"
+    ],
+    "linux": {
+      "target": ["AppImage", "tar.gz"],
+      "category": "Game"
+    }
   }
 }
