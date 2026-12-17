@@ -1,7 +1,7 @@
 import { PortalChromiumManager } from '../browser';
 import { getToolsRouteForId, parseToolsRoute } from '../browserTools';
 import { PortalOfflineCacheController, extractBookmarkCacheableUrls } from '../offlineCache';
-import { BrowserToolsWorkspace } from './BrowserToolsWorkspace';
+import type { BrowserToolsWorkspace } from './BrowserToolsWorkspace';
 import { hasLocalVault, saveLocalVault, unlockLocalVault, type VaultRecord } from './localVault';
 
 /**
@@ -22,7 +22,7 @@ export class StandaloneBrowserShell {
   private readonly proxyBtnEl: HTMLButtonElement;
   private readonly iframeEl: HTMLIFrameElement;
   private readonly toolsPanelEl: HTMLDivElement;
-  private readonly toolsWorkspace: BrowserToolsWorkspace;
+  private toolsWorkspace: BrowserToolsWorkspace | null = null;
   private readonly statusEl: HTMLSpanElement;
   private readonly messageHandler: (e: MessageEvent) => void;
   private studyMode = false;
@@ -132,19 +132,6 @@ export class StandaloneBrowserShell {
     this.iframeEl = this.container.querySelector('#sbsViewport')!;
     this.toolsPanelEl = this.container.querySelector('#sbsToolsPanel')!;
     this.statusEl = this.container.querySelector('#sbsStatusText')!;
-
-    this.toolsWorkspace = new BrowserToolsWorkspace(this.toolsPanelEl, {
-      onStatus: (msg) => {
-        this.statusEl.textContent = msg;
-      },
-      onToolRouteChange: (toolId) => {
-        const targetRoute = getToolsRouteForId(toolId);
-        if (this.browser.getActiveTab().url !== targetRoute) {
-          this.browser.navigateActiveTab(targetRoute, false);
-          this.render(false);
-        }
-      },
-    });
 
     this.bindEvents();
 
@@ -426,8 +413,8 @@ export class StandaloneBrowserShell {
     if (toolsRoute !== null) {
       this.toolsPanelEl.classList.remove('hidden');
       this.iframeEl.classList.add('hidden');
-      this.toolsWorkspace.setActiveTool(toolsRoute, false);
-      this.statusEl.textContent = `Portal Tools Suite · ${active.title}`;
+      this.statusEl.textContent = `Loading Study Center · ${active.title}`;
+      void this.ensureToolsWorkspace(toolsRoute);
       return;
     }
 
@@ -445,6 +432,34 @@ export class StandaloneBrowserShell {
         this.iframeEl.removeAttribute('srcdoc');
         this.iframeEl.src = frameTarget.src;
       }
+    }
+  }
+
+  private async ensureToolsWorkspace(toolsRoute: Parameters<BrowserToolsWorkspace['setActiveTool']>[0]): Promise<void> {
+    if (this.toolsWorkspace) {
+      this.toolsWorkspace.setActiveTool(toolsRoute, false);
+      this.statusEl.textContent = `Study Center · ${this.browser.getActiveTab().title}`;
+      return;
+    }
+    try {
+      const { BrowserToolsWorkspace } = await import('./BrowserToolsWorkspace');
+      if (this.destroyed) return;
+      this.toolsWorkspace = new BrowserToolsWorkspace(this.toolsPanelEl, {
+        onStatus: (msg) => {
+          this.statusEl.textContent = msg;
+        },
+        onToolRouteChange: (toolId) => {
+          const targetRoute = getToolsRouteForId(toolId);
+          if (this.browser.getActiveTab().url !== targetRoute) {
+            this.browser.navigateActiveTab(targetRoute, false);
+            this.render(false);
+          }
+        },
+      });
+      this.toolsWorkspace.setActiveTool(toolsRoute, false);
+      this.statusEl.textContent = `Study Center · ${this.browser.getActiveTab().title}`;
+    } catch {
+      this.statusEl.textContent = 'Study Center could not be loaded. Reload and try again.';
     }
   }
 
@@ -479,7 +494,7 @@ export class StandaloneBrowserShell {
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.toolsWorkspace.destroy();
+    this.toolsWorkspace?.destroy();
     window.removeEventListener('message', this.messageHandler);
     this.container.remove();
   }

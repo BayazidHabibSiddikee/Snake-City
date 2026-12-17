@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Serpent Peaks",
-  "short_name": "SerpentPeaks",
-  "description": "3D mountain cultivation adventure and offline-capable Portal Chromium web browser.",
+  "name": "SnakeCity",
+  "short_name": "SnakeCity",
+  "description": "Serpent Peaks game, Battle Arena, Study Center, and focused browser workspace.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

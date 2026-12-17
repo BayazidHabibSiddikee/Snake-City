@@ -63,6 +63,8 @@ Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 
 52. **Public Beta Security and Container Readiness Pass**: Added DNS-address-pinned proxy dispatch through Undici, trusted-proxy-only client IP handling, media-download rate limiting, arena WebSocket origin validation/connection and message throttles, server-authoritative ranked profile seeding, Android backup disablement, portrait-capable PWA metadata, Node 24 engine alignment, `.dockerignore`, Docker 24 build/runtime smoke verification, expanded privacy/terms policies, and included the root Firestore rules test in `npm test`.
 
+53. **Android Project Restoration & Study Center Code Splitting**: Regenerated the complete Capacitor Android project and Gradle wrapper from the checked-in configuration, aligned the Android/PWA display name to SnakeCity, added reproducible `android:sync` and `android:debug` scripts plus CI SDK/Gradle verification, and verified `app-debug.apk` assembly. Moved the heavy PDF/DOCX/spreadsheet/Anki workspace behind a route-triggered dynamic import and lazy-loaded Anki export so ordinary browser startup no longer eagerly loads the full Study Center toolchain.
+
 ## Remaining Backlog (To Polish for Production Release)
 1. **Ghost Clan Bestiary Portraits**: Add dedicated artwork for `nether_earth_wraith` and `soul_hall_reaper` in `src/bestiary.ts` (currently reusing `guardianPlate`).
 2. **Endgame & Replayability**: Add post-Lv-12 loop (New Game+, Boss Rush mode, timed Peak trial runs, or multi-run local leaderboard).

@@ -7,6 +7,7 @@ This release is the first public-beta readiness milestone for the SnakeCity suit
 - Study Center with PDF/document tools, AI handoff bridges, and focused Study Mode
 - SnakeCity Browser workspace with privacy shield, media controls, local vault, extensions, and offline cache
 - Node 24 production server, Docker image, Compose health check, and CI verification
+- Capacitor Android project with a reproducible debug APK build
 
 ## Required deployment configuration
 
@@ -14,4 +15,4 @@ Set `ARENA_ALLOWED_ORIGINS` to exact HTTPS origins and keep `ARENA_REQUIRE_ORIGI
 
 ## Known launch requirements
 
-Use HTTPS/WSS, review `PRIVACY.md` and `TERMS.md` for the deploying legal entity, configure backups and moderation, and test the Android package on physical devices before broad distribution. Spreadsheet conversion currently uses the upstream `xlsx` package; treat untrusted spreadsheet files as potentially unsafe and review the remaining `npm audit` advisory before enabling public uploads.
+Use HTTPS/WSS, review `PRIVACY.md` and `TERMS.md` for the deploying legal entity, configure backups and moderation, and test the Android package on physical devices before broad distribution. A signed Android AAB still requires an operator keystore. Spreadsheet conversion currently uses the upstream `xlsx` package; treat untrusted spreadsheet files as potentially unsafe and review the remaining `npm audit` advisory before enabling public uploads.

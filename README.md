@@ -44,3 +44,10 @@ The Electron desktop shell is also available with `npm run desktop`. Electron
 downloads its bundled Chromium runtime on first use; if that download is not
 available in the environment, use `npm run chromium` with the installed system
 Chromium instead.
+
+## Android debug build
+
+The Capacitor Android project is checked in with its Gradle wrapper. Build the
+debug APK with `npm run android:debug`; the output is written to
+`android/app/build/outputs/apk/debug/app-debug.apk`. A signed release AAB still
+requires your Android keystore and Play Console configuration.

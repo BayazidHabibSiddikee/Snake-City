@@ -1,6 +1,6 @@
 {
   "appId": "com.serpentpeaks.game",
-  "appName": "Serpent Peaks",
+  "appName": "SnakeCity",
   "webDir": "dist",
   "bundledWebRuntime": false,
   "android": {

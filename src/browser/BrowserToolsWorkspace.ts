@@ -75,7 +75,6 @@ import {
   encryptPdfBytes,
   hasEffectivePdfProtection,
 } from '../pdfSecurity';
-import { buildAnkiApkgBytes } from '../ankiExport';
 import {
   type AnkiStudyRating,
   OCRI_LOCAL_DECK_STORAGE_KEY,
@@ -7235,6 +7234,7 @@ export class BrowserToolsWorkspace {
       this.render();
       this.setStatus('Ocrianano: Packaging Anki deck (.apkg)...', 'neutral');
       await this.yieldFrame();
+      const { buildAnkiApkgBytes } = await import('../ankiExport');
 
       const deckName = `Ocrianano :: ${stripFileExtension(this.ocriName || 'Study Notes')}`;
       const fileName = `${stripFileExtension(this.ocriName || 'study-notes')}-ocrianano-deck.apkg`;
