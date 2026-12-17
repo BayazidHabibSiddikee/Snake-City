@@ -62,6 +62,7 @@
   "build": {
     "appId": "com.serpentpeaks.game.desktop",
     "productName": "SnakeCity",
+    "icon": "public/icons/icon-512.png",
     "asar": true,
     "files": [
       "desktop/**/*",
