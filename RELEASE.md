@@ -9,6 +9,7 @@ This release is the first public-beta readiness milestone for the SnakeCity suit
 - Node 24 production server, Docker image, Compose health check, and CI verification
 - Capacitor Android project with a reproducible debug APK build
 - CI-verified unsigned Android release AAB build path for operator signing
+- Manual GitHub Actions workflow for secret-backed signed Android AAB builds
 - Electron desktop shell with Linux AppImage/tar.gz packaging scripts
 - Bounded spreadsheet parsing with a 25 MB input and 100,000-row safety ceiling
 

@@ -61,3 +61,9 @@ requires your Android keystore and Play Console configuration.
 Validate the release variant with `npm run android:bundle`; it produces an
 unsigned bundle at `android/app/build/outputs/bundle/release/app-release.aab`.
 Sign that bundle with the operator-owned keystore before distributing it.
+
+For repeatable signing in GitHub Actions, run the manual **SnakeCity Android
+release** workflow after adding `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` as
+repository secrets. The workflow uploads the signed AAB as an artifact and never
+commits the keystore.
