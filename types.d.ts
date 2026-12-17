@@ -33,4 +33,12 @@ declare module 'sql.js/dist/sql-wasm-inline.js' {
   export default initSqlJsInline;
 }
 
+interface ImportMetaEnv {
+  readonly VITE_SUPPORTER_CHECKOUT_URL?: string;
+}
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv;
+}
+
 

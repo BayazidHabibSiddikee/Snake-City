@@ -34,6 +34,7 @@ export class StandaloneBrowserShell {
     root: HTMLElement,
     onEnterGameWorld: () => void,
     onReturnToMainMenu?: () => void,
+    initialRoute = 'chrome://newtab',
   ) {
     this.root = root;
     this.onEnterGameWorld = onEnterGameWorld;
@@ -46,8 +47,8 @@ export class StandaloneBrowserShell {
         <div class="sbs-brand">
           <span class="sbs-brand-mark">SP</span>
           <div class="sbs-brand-text">
-            <strong>Snake-City Portal Browser</strong>
-            <span>Isolated Web Proxy · Light Startup (3D Engine Idle)</span>
+            <strong>SnakeCity Browser</strong>
+            <span>Study tools · private browsing · media controls</span>
           </div>
         </div>
         <div class="sbs-tabstrip" id="sbsTabStrip"></div>
@@ -112,12 +113,16 @@ export class StandaloneBrowserShell {
       </main>
       <footer class="sbs-statusbar">
         <span id="sbsStatusText">Portal Browser Ready · Opaque Sandbox Isolation Active</span>
-        <span>3D WebGL Engine not loaded · Click "Enter 3D World" anytime</span>
+        <span>Game mode stays separate for a fast, focused start</span>
       </footer>
     `;
 
     this.root.innerHTML = '';
     this.root.appendChild(this.container);
+
+    if (initialRoute !== 'chrome://newtab') {
+      this.browser.navigateActiveTab(initialRoute, false);
+    }
 
     this.tabStripEl = this.container.querySelector('#sbsTabStrip')!;
     this.omniboxEl = this.container.querySelector('#sbsOmnibox')!;

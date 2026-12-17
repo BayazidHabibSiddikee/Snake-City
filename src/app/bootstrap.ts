@@ -130,7 +130,7 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
     }
   };
 
-  const launchMode = async (mode: AppStartupMode, autoEnterWorld = false): Promise<void> => {
+  const launchMode = async (mode: AppStartupMode, autoEnterWorld = false, initialBrowserRoute?: string): Promise<void> => {
     const seq = ++transitionSeq;
     const prevMode = activeSubsystem?.mode ?? null;
     let loaderEl: HTMLDivElement | null = null;
@@ -215,6 +215,7 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
           () => {
             void launchMode('menu', false);
           },
+          initialBrowserRoute,
         );
         activeSubsystem = { mode: 'browser', destroy: () => shell.destroy() };
         return;
@@ -277,6 +278,9 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
         },
         onOpenQuickBrowser: () => {
           void launchMode('browser', false);
+        },
+        onOpenStudyCenter: () => {
+          void launchMode('browser', false, 'chrome://tools');
         },
         onEnterBattleArena: () => {
           void launchMode('arena', false);

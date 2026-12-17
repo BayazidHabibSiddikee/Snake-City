@@ -11672,9 +11672,7 @@ button:active {
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  background:
-    radial-gradient(ellipse 80% 55% at 50% 0%, rgba(28, 92, 68, 0.36) 0%, rgba(6, 13, 12, 0.96) 72%),
-    linear-gradient(180deg, #091714 0%, #060d0c 100%);
+  background: linear-gradient(180deg, #0b1816 0%, #060d0c 100%);
 }
 
 .scm-backdrop-img {
@@ -11684,8 +11682,8 @@ button:active {
   height: 100%;
   object-fit: cover;
   object-position: center 28%;
-  opacity: 0.44;
-  filter: saturate(1.06) contrast(1.04);
+  opacity: 0.32;
+  filter: saturate(0.9) contrast(1.02);
 }
 
 .scm-backdrop-scrim {
@@ -11699,7 +11697,7 @@ button:active {
       rgba(6, 13, 12, 0.86) 68%,
       rgba(6, 13, 12, 0.98) 100%
     ),
-    radial-gradient(circle at 50% 24%, rgba(242, 193, 78, 0.08) 0%, transparent 56%);
+    radial-gradient(circle at 50% 24%, rgba(242, 193, 78, 0.06) 0%, transparent 56%);
 }
 
 .scm-page {
@@ -11847,8 +11845,8 @@ button:active {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 56px;
-  padding-top: 56px;
+  gap: 42px;
+  padding-top: 44px;
 }
 
 /* Hero Section */
@@ -11859,7 +11857,13 @@ button:active {
   text-align: center;
   max-width: 780px;
   margin: 0 auto;
-  padding: 16px 0 8px;
+  padding: 28px 32px 30px;
+  border: 1px solid rgba(182, 224, 206, 0.14);
+  border-radius: 20px;
+  background: rgba(7, 18, 17, 0.62);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 .scm-kicker {
@@ -11882,7 +11886,7 @@ button:active {
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  filter: drop-shadow(0 6px 26px rgba(0, 0, 0, 0.65));
+  filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.48));
 }
 
 .scm-subtitle {
@@ -11910,7 +11914,7 @@ button:active {
   padding: 15px 34px;
   min-height: 52px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #f5cc66 0%, #d99b26 52%, #29b97b 100%);
+  background: #f2c14e;
   border: 1px solid rgba(255, 240, 194, 0.62);
   color: #071411;
   font-size: 0.98rem;
@@ -11920,7 +11924,7 @@ button:active {
   flex-shrink: 0;
   box-shadow:
     0 14px 34px rgba(0, 0, 0, 0.5),
-    0 0 28px rgba(242, 193, 78, 0.22);
+    0 10px 28px rgba(0, 0, 0, 0.32);
   transition:
     transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
     filter 160ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -11930,9 +11934,7 @@ button:active {
 .scm-btn-primary:hover {
   transform: translateY(-2px);
   filter: brightness(1.06);
-  box-shadow:
-    0 18px 38px rgba(0, 0, 0, 0.56),
-    0 0 36px rgba(242, 193, 78, 0.34);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.44);
 }
 
 .scm-btn-primary:active {
@@ -12273,6 +12275,17 @@ button:active {
   color: rgba(173, 205, 192, 0.68);
 }
 
+.scm-support-link {
+  color: #f2c14e;
+  text-decoration: none;
+}
+
+.scm-support-link:hover,
+.scm-support-link:focus-visible {
+  color: #ffe7a1;
+  text-decoration: underline;
+}
+
 /* Loading Transition & Startup Recovery Overlay */
 .scm-loading-overlay {
   position: fixed;
@@ -12368,6 +12381,9 @@ button:active {
   .scm-main {
     padding-top: 32px;
     gap: 40px;
+  }
+  .scm-hero {
+    padding: 24px 18px 26px;
   }
   .scm-hero-actions {
     width: 100%;

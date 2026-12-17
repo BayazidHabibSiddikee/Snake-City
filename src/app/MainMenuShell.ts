@@ -4,6 +4,7 @@ import browserWorldArtUrl from '../assets/images/card_browser_world_179577537127
 import type { GlobalLeaderboardModal } from '../components/GlobalLeaderboardModal';
 import type { MenuBestiaryModal } from '../components/MenuBestiaryModal';
 import type { ParticleVfxEditorModal } from '../components/ParticleVfxEditorModal';
+import { hasSupporterCheckout, SUPPORTER_CHECKOUT_URL } from '../monetization';
 
 interface SavedJourneyPreview {
   hasProgress: boolean;
@@ -96,6 +97,7 @@ export class MainMenuShell {
     callbacks: {
       onEnterSnakeCity: () => void;
       onOpenQuickBrowser: () => void;
+      onOpenStudyCenter: () => void;
       onEnterBattleArena?: () => void;
     },
   ) {
@@ -128,7 +130,7 @@ export class MainMenuShell {
         <header class="scm-topbar">
           <a href="#scmHero" class="scm-brand" id="scmBrandLink">Serpent Peaks</a>
           <nav class="scm-nav" aria-label="Primary navigation">
-            <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBrowserBtn">Portal Browser</button>
+            <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBrowserBtn">Browser</button>
           </nav>
           <div class="scm-topbar-cta">
             <button type="button" class="scm-btn-top" id="scmTopPlayBtn">Play Now</button>
@@ -154,8 +156,8 @@ export class MainMenuShell {
               <button type="button" class="scm-btn-secondary" id="scmArenaHeroBtn">
                 Battle Arena (2–8P)
               </button>
-              <button type="button" class="scm-btn-secondary" id="scmQuickBrowserBtn">
-                Open Portal Browser
+              <button type="button" class="scm-btn-secondary" id="scmStudyHeroBtn">
+                Study Center
               </button>
             </div>
 
@@ -299,6 +301,7 @@ export class MainMenuShell {
           <span>Secure Proxy Shield</span>
           <span aria-hidden="true">·</span>
           <span>Offline Service Worker Cache</span>
+          ${hasSupporterCheckout() ? `<span aria-hidden="true">·</span><a class="scm-support-link" href="${SUPPORTER_CHECKOUT_URL}" target="_blank" rel="noopener noreferrer">Support SnakeCity</a>` : ''}
         </footer>
       </div>
     `;
@@ -335,7 +338,7 @@ export class MainMenuShell {
     this.container.querySelector('#scmTopPlayBtn')?.addEventListener('click', enterWorld);
     this.container.querySelector('#scmCardEnterWorldBtn')?.addEventListener('click', enterWorld);
 
-    this.container.querySelector('#scmQuickBrowserBtn')?.addEventListener('click', openBrowser);
+    this.container.querySelector('#scmStudyHeroBtn')?.addEventListener('click', callbacks.onOpenStudyCenter);
     this.container.querySelector('#scmNavBrowserBtn')?.addEventListener('click', openBrowser);
     this.container.querySelector('#scmCardBrowserBtn')?.addEventListener('click', openBrowser);
 
