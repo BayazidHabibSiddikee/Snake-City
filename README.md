@@ -4,7 +4,7 @@ A 3D WebGL mountain-climbing serpent-to-human cultivation game built with TypeSc
 
 ## Run Locally
 
-**Prerequisites:** Node.js (v22+)
+**Prerequisites:** Node.js (v24.12+)
 
 1. Install dependencies:
    `npm install`
@@ -27,6 +27,11 @@ payments are live until you configure that provider and its webhook/refund polic
 Before public launch, replace `PRIVACY.md` and `TERMS.md` with reviewed legal
 documents and configure moderation, backups, domain/TLS, and a production room
 server for multiplayer.
+
+For a reverse-proxy deployment, set `TRUST_PROXY_HOPS` only to the number of
+trusted proxy hops in front of Node; forwarded client-IP headers are ignored by
+default. Set `ARENA_ALLOWED_ORIGINS` to the exact HTTPS origins that may open
+multiplayer WebSockets and keep `ARENA_REQUIRE_ORIGIN=true` in production.
 
 ## Chromium browser mode
 

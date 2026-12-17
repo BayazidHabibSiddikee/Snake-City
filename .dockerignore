@@ -1,0 +1,12 @@
+node_modules
+dist
+.git
+.github
+coverage
+*.log
+.env
+.env.*
+!.env.example
+android/.gradle
+android/app/build
+public/assets/aistudio

@@ -45,15 +45,12 @@ const COMPLIMENT_MODEL = 'gemini-4-hydrogen';
 
 const aiRateLimiter = new SlidingWindowRateLimiter(15, 60_000);
 const proxyRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
+const mediaRateLimiter = new SlidingWindowRateLimiter(6, 60_000);
 const aiDailyBudget = new DailyBudgetTracker(600);
 const complimentCache = new ShortTtlCache<string>(35_000, 120);
 const tauntCache = new ShortTtlCache<string>(25_000, 120);
 
 function getClientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim().slice(0, 64);
-  }
   return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
@@ -230,6 +227,8 @@ function buildTauntPrompt(body: TauntRequestBody): string {
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
+  const trustedProxyHops = Math.max(0, Math.min(4, Number(process.env.TRUST_PROXY_HOPS || 0) || 0));
+  app.set('trust proxy', trustedProxyHops > 0 ? trustedProxyHops : false);
   app.use(express.json({ limit: '16kb' }));
 
   app.post('/api/compliment', async (req: Request, res: Response) => {
@@ -389,6 +388,12 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/browser/media-download', async (req: Request, res: Response) => {
+    const mediaRate = mediaRateLimiter.check(`media:${getClientIp(req)}`);
+    if (!mediaRate.allowed) {
+      res.setHeader('Retry-After', String(mediaRate.retryAfterSec));
+      res.status(429).send('Media download rate limit exceeded. Please wait briefly and try again.');
+      return;
+    }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl) {
       res.status(400).send('Missing media URL.');

@@ -1,5 +1,6 @@
-import type { Server as HttpServer } from 'node:http';
+import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
+import { SlidingWindowRateLimiter } from './security.ts';
 import {
   applyCardStudyUpdateToDeck,
   normalizeRoomCode,
@@ -203,8 +204,7 @@ export function attachArenaWebSocketServer(
       : 250;
 
   const wss = new WebSocketServer({
-    server: httpServer,
-    path: '/ws/arena',
+    noServer: true,
     maxPayload: 262_144, // 256 KB allows full Ocrianano Anki flashcard decks
   });
 
@@ -214,7 +214,44 @@ export function attachArenaWebSocketServer(
   const ankiChannels = new Map<string, AnkiRoomChannel>();
   const rankedQueue = new Map<string, RankedQueueEntry>();
   const profilesById = new Map<string, ArenaRankedPlayerProfile>();
+  const connectionRateLimiter = new SlidingWindowRateLimiter(20, 60_000);
+  const messageRateLimiter = new SlidingWindowRateLimiter(180, 10_000);
+  const connectionCountsByIp = new Map<string, number>();
   let nextClientSeq = 1;
+
+  const requestIp = (request: IncomingMessage): string => request.socket.remoteAddress || 'unknown';
+  const allowedOrigins = new Set(
+    (process.env.ARENA_ALLOWED_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
+  );
+  const isAllowedOrigin = (request: IncomingMessage): boolean => {
+    const origin = request.headers.origin;
+    if (!origin) return process.env.ARENA_REQUIRE_ORIGIN !== 'true';
+    if (allowedOrigins.has(origin)) return true;
+    const host = request.headers.host;
+    return host ? origin === `http://${host}` || origin === `https://${host}` : false;
+  };
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    let pathname = '';
+    try {
+      pathname = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`).pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (pathname !== '/ws/arena') return;
+    const ip = requestIp(request);
+    const rate = connectionRateLimiter.check(`arena-connection:${ip}`);
+    const active = connectionCountsByIp.get(ip) ?? 0;
+    if (!isAllowedOrigin(request) || !rate.allowed || active >= 32) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request);
+    });
+  });
 
   const getActivePlayers = (room: ArenaRoom): RoomPlayer[] =>
     room.players.filter((p): p is RoomPlayer => p !== null);
@@ -271,22 +308,12 @@ export function attachArenaWebSocketServer(
     const existing = profilesById.get(pid);
     if (existing) return existing;
 
-    const initialElo =
-      typeof hints?.elo === 'number' && Number.isFinite(hints.elo)
-        ? clampElo(hints.elo)
-        : DEFAULT_ARENA_ELO;
-    const matchesPlayed =
-      typeof hints?.matchesPlayed === 'number' && Number.isFinite(hints.matchesPlayed)
-        ? Math.max(0, Math.min(100_000, Math.round(hints.matchesPlayed)))
-        : 0;
-    const wins =
-      typeof hints?.wins === 'number' && Number.isFinite(hints.wins)
-        ? Math.max(0, Math.min(matchesPlayed, Math.round(hints.wins)))
-        : 0;
-    const losses =
-      typeof hints?.losses === 'number' && Number.isFinite(hints.losses)
-        ? Math.max(0, Math.min(matchesPlayed, Math.round(hints.losses)))
-        : 0;
+    // Ranked state is server-authoritative. Never accept localStorage/client
+    // values as seeds for ELO, wins, losses, or match history.
+    const initialElo = DEFAULT_ARENA_ELO;
+    const matchesPlayed = 0;
+    const wins = 0;
+    const losses = 0;
 
     const created: ArenaRankedPlayerProfile = {
       profileId: pid,
@@ -1389,7 +1416,9 @@ export function attachArenaWebSocketServer(
     }
   };
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, request: IncomingMessage) => {
+    const ip = requestIp(request);
+    connectionCountsByIp.set(ip, (connectionCountsByIp.get(ip) ?? 0) + 1);
     const id = `duelist-${nextClientSeq++}-${Math.random().toString(36).slice(2, 6)}`;
     const client: ConnectedClient = {
       id,
@@ -1409,6 +1438,12 @@ export function attachArenaWebSocketServer(
     });
 
     ws.on('message', (rawData) => {
+      const messageRate = messageRateLimiter.check(`arena-message:${client.id}`);
+      if (!messageRate.allowed) {
+        sendToClient(client, { type: 'error', message: 'Arena message rate limit exceeded.' });
+        ws.close(1008, 'Rate limit exceeded');
+        return;
+      }
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
         const parsed = JSON.parse(text) as ArenaClientMessage;
@@ -1421,6 +1456,9 @@ export function attachArenaWebSocketServer(
     });
 
     ws.on('close', () => {
+      const nextCount = Math.max(0, (connectionCountsByIp.get(ip) ?? 1) - 1);
+      if (nextCount === 0) connectionCountsByIp.delete(ip);
+      else connectionCountsByIp.set(ip, nextCount);
       removeFromRankedQueue(client, false);
       unsubscribeAnkiRoom(client);
       removeClientFromRoom(client);

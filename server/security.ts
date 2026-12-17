@@ -1,5 +1,6 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { Agent as UndiciAgent } from 'undici';
 
 export const ALLOWED_PROXY_PORTS = new Set<number>([80, 443, 8080, 8443]);
 export const MAX_PROXY_REDIRECTS = 5;
@@ -341,12 +342,28 @@ export async function fetchWithSafeRedirects(
       throw err;
     }
 
+    // Pin the connection lookup to the addresses validated above. Resolving the
+    // hostname once and then calling a normal fetch still leaves a DNS-rebinding
+    // window between validation and connection establishment.
+    const dispatcher = options.fetchFn
+      ? undefined
+      : new UndiciAgent({
+          connect: {
+            lookup: (_hostname: string, lookupOptions: { all?: boolean }, callback: (error: Error | null, address: string | Array<{ address: string; family: number }>, family?: number) => void) => {
+              const records = dnsCheck.addresses.map((address) => ({ address, family: net.isIPv4(address) ? 4 : 6 }));
+              if (lookupOptions.all) callback(null, records);
+              else callback(null, records[0]?.address ?? '', records[0]?.family ?? 4);
+            },
+          },
+          keepAliveTimeout: 1_000,
+        });
     const response = await fetchFn(validated.url.toString(), {
       method: 'GET',
       redirect: 'manual',
       signal: options.signal,
       headers: options.headers,
-    });
+      ...(dispatcher ? { dispatcher } : {}),
+    } as RequestInit & { dispatcher?: UndiciAgent });
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');

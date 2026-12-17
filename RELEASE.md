@@ -1,0 +1,17 @@
+# SnakeCity Public Beta 0.2.0
+
+This release is the first public-beta readiness milestone for the SnakeCity suite:
+
+- Serpent Peaks solo game with offline-capable progression
+- Battle Arena multiplayer rooms with server-authoritative combat and ranked ELO updates
+- Study Center with PDF/document tools, AI handoff bridges, and focused Study Mode
+- SnakeCity Browser workspace with privacy shield, media controls, local vault, extensions, and offline cache
+- Node 24 production server, Docker image, Compose health check, and CI verification
+
+## Required deployment configuration
+
+Set `ARENA_ALLOWED_ORIGINS` to exact HTTPS origins and keep `ARENA_REQUIRE_ORIGIN=true`. Set `TRUST_PROXY_HOPS` only when the number of reverse proxies is known. Configure `GEMINI_API_KEY` server-side if AI taunts/compliments are enabled, and configure `VITE_SUPPORTER_CHECKOUT_URL` at build time only after a hosted payment provider has been reviewed.
+
+## Known launch requirements
+
+Use HTTPS/WSS, review `PRIVACY.md` and `TERMS.md` for the deploying legal entity, configure backups and moderation, and test the Android package on physical devices before broad distribution. Spreadsheet conversion currently uses the upstream `xlsx` package; treat untrusted spreadsheet files as potentially unsafe and review the remaining `npm audit` advisory before enabling public uploads.

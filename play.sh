@@ -7,7 +7,7 @@ PORT="${PORT:-3000}"
 
 NODE_MAJOR=$(node -e "console.log(process.versions.node.split('.')[0])")
 if [ "$NODE_MAJOR" -lt 22 ]; then
-  echo "❌  Node.js 22+ required (found $(node -v)). Please upgrade."
+  echo "❌  Node.js 24.12+ required (found $(node -v)). Please upgrade."
   exit 1
 fi
 

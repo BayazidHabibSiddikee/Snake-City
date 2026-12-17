@@ -61,6 +61,8 @@ Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 
 51. **Publishable SnakeCity Product Foundation**: Simplified the launch menu around Game, Battle Arena, and Study Center; routed Study Center directly to `chrome://tools`; refreshed browser branding and status copy; added an optional hosted supporter checkout hook via `VITE_SUPPORTER_CHECKOUT_URL`; and added Docker production packaging, Compose health checks, CI verification, and privacy/terms launch placeholders.
 
+52. **Public Beta Security and Container Readiness Pass**: Added DNS-address-pinned proxy dispatch through Undici, trusted-proxy-only client IP handling, media-download rate limiting, arena WebSocket origin validation/connection and message throttles, server-authoritative ranked profile seeding, Android backup disablement, portrait-capable PWA metadata, Node 24 engine alignment, `.dockerignore`, Docker 24 build/runtime smoke verification, expanded privacy/terms policies, and included the root Firestore rules test in `npm test`.
+
 ## Remaining Backlog (To Polish for Production Release)
 1. **Ghost Clan Bestiary Portraits**: Add dedicated artwork for `nether_earth_wraith` and `soul_hall_reaper` in `src/bestiary.ts` (currently reusing `guardianPlate`).
 2. **Endgame & Replayability**: Add post-Lv-12 loop (New Game+, Boss Rush mode, timed Peak trial runs, or multi-run local leaderboard).
