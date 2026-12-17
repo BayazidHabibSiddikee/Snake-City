@@ -38,6 +38,11 @@ export interface SpreadsheetSheetData {
   csv: string;
 }
 
+/** Defensive limits for the client-side spreadsheet parser (the upstream xlsx
+ * package has no patched release for all known malformed-input advisories). */
+export const MAX_SPREADSHEET_BYTES = 25 * 1024 * 1024;
+export const MAX_SPREADSHEET_ROWS = 100_000;
+
 export interface OdtParsedDocument {
   text: string;
   paragraphs: string[];
@@ -1224,7 +1229,10 @@ export function renderMarkdownToSafeHtml(markdown: string): string {
 }
 
 export function parseSpreadsheetBytes(bytes: Uint8Array): SpreadsheetSheetData[] {
-  const wb = XLSX.read(bytes, { type: 'array' });
+  if (bytes.byteLength > MAX_SPREADSHEET_BYTES) {
+    throw new Error(`Spreadsheet exceeds the ${Math.round(MAX_SPREADSHEET_BYTES / 1024 / 1024)} MB safety limit.`);
+  }
+  const wb = XLSX.read(bytes, { type: 'array', sheetRows: MAX_SPREADSHEET_ROWS, dense: true });
   return wb.SheetNames.map((name) => {
     const sheet = wb.Sheets[name];
     const rawRows = XLSX.utils.sheet_to_json<Array<string | number | boolean | null>>(sheet, {

@@ -25,6 +25,7 @@ import {
   isBrowserToolsUrl,
   matchesConverterFormatPreset,
   mergePdfBytes,
+  MAX_SPREADSHEET_BYTES,
   parseOdtXmlContent,
   parsePageRanges,
   parseSpreadsheetBytes,
@@ -75,6 +76,13 @@ describe('Browser File, Archive, PDF & Document Tools', () => {
     assert.equal(computeProgressPercent(5, 4, 10, 90), 90);
     assert.equal(formatProgressSummary(3, 5, 62), '62% · 3/5');
     assert.equal(formatProgressSummary(0, 0, 104), '100%');
+  });
+
+  it('bounds spreadsheet parsing before handing bytes to the upstream parser', () => {
+    assert.throws(
+      () => parseSpreadsheetBytes(new Uint8Array(MAX_SPREADSHEET_BYTES + 1)),
+      /spreadsheet exceeds the 25 MB safety limit/i,
+    );
   });
 
   it('parses page ranges accurately with bounds and deduplication', () => {
