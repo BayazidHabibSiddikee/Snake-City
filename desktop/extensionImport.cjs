@@ -109,9 +109,13 @@ async function importExtensionCrx(filePath, installRoot, inspectExtensionDirecto
   if (!archiveStat.isFile() || archiveStat.size > MAX_EXTENSION_ARCHIVE_BYTES) {
     return { ok: false, error: 'Choose a CRX extension package smaller than 100 MB.' };
   }
-  const extracted = extractCrxZipBuffer(fs.readFileSync(filePath));
+  return importExtensionCrxBuffer(fs.readFileSync(filePath), installRoot, inspectExtensionDirectory);
+}
+
+async function importExtensionCrxBuffer(crxBuffer, installRoot, inspectExtensionDirectory) {
+  const extracted = extractCrxZipBuffer(crxBuffer);
   if (!extracted.ok) return extracted;
   return importExtensionBuffer(extracted.zip, installRoot, inspectExtensionDirectory);
 }
 
-module.exports = { extractCrxZipBuffer, importExtensionCrx, importExtensionZip, safeArchivePath };
+module.exports = { extractCrxZipBuffer, importExtensionCrx, importExtensionCrxBuffer, importExtensionZip, safeArchivePath };

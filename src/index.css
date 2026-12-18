@@ -11412,6 +11412,8 @@ button:active {
 .sbs-extension-card { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px; border: 1px solid rgba(148,197,184,.16); border-radius: 8px; }
 .sbs-extension-card small { color: #91b8ab; }
 .sbs-extension-card a { color: #d4ece4; text-decoration: none; }
+.sbs-extension-webstore-form { display: flex; gap: 8px; width: min(720px, 100%); flex-wrap: wrap; }
+.sbs-extension-webstore-form input { flex: 1; min-width: 260px; padding: 7px 9px; border-radius: 7px; border: 1px solid rgba(56,189,248,.32); background: #060e14; color: #f0f9ff; }
 .sbs-installed-extension { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: min(560px, 100%); padding: 7px 9px; border-radius: 7px; background: rgba(6,14,20,.55); }
 .sbs-installed-extension small { color: #91b8ab; }
 .sbs-vault-form { display: flex; gap: 8px; max-width: 460px; }

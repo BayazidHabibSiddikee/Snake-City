@@ -3,7 +3,8 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { importExtensionCrx, importExtensionZip } = require('./extensionImport.cjs');
+const { importExtensionCrx, importExtensionCrxBuffer, importExtensionZip } = require('./extensionImport.cjs');
+const { buildChromeWebStoreDownloadUrl, extractChromeWebStoreExtensionId, trustedChromeExtensionDownloadUrl } = require('./chromeWebStore.cjs');
 
 const port = Number(process.env.SNAKECITY_PORT || 3111);
 const serverUrl = process.env.SNAKECITY_URL || `http://127.0.0.1:${port}/?mode=browser`;
@@ -119,6 +120,68 @@ async function installExtensionPackageFromDialog() {
   return loaded;
 }
 
+const MAX_EXTENSION_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+
+async function readLimitedResponse(response) {
+  const advertised = Number(response.headers.get('content-length') || 0);
+  if (advertised > MAX_EXTENSION_DOWNLOAD_BYTES) throw new Error('The extension download is larger than 100 MB.');
+  if (!response.body) throw new Error('The extension download had no response body.');
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_EXTENSION_DOWNLOAD_BYTES) {
+      await reader.cancel();
+      throw new Error('The extension download is larger than 100 MB.');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+async function downloadChromeWebStoreCrx(extensionId) {
+  let current = trustedChromeExtensionDownloadUrl(buildChromeWebStoreDownloadUrl(extensionId));
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  try {
+    for (let redirect = 0; redirect <= 5; redirect += 1) {
+      const response = await fetch(current, { redirect: 'manual', signal: controller.signal });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        current = location ? trustedChromeExtensionDownloadUrl(new URL(location, current).toString()) : null;
+        if (!current) throw new Error('Chrome returned an untrusted extension download redirect.');
+        continue;
+      }
+      if (!response.ok) throw new Error(`Chrome Web Store download failed with HTTP ${response.status}.`);
+      return readLimitedResponse(response);
+    }
+    throw new Error('Chrome returned too many extension download redirects.');
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error('Chrome Web Store download timed out.');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function installExtensionFromWebStore(_event, listingUrl) {
+  const extensionId = extractChromeWebStoreExtensionId(listingUrl);
+  if (!extensionId) return { ok: false, error: 'Paste a valid Chrome Web Store detail URL.' };
+  try {
+    const crx = await downloadChromeWebStoreCrx(extensionId);
+    const imported = await importExtensionCrxBuffer(crx, extensionInstallRoot(), inspectExtensionDirectory);
+    if (!imported.ok || !imported.extensionPath) return imported;
+    const loaded = await loadUnpackedExtension(imported.extensionPath);
+    if (!loaded.ok) fs.rmSync(imported.extensionPath, { recursive: true, force: true });
+    return loaded;
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message.slice(0, 240) : 'Could not download that Chrome extension.' };
+  }
+}
+
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', (event, webPreferences, params) => {
     delete webPreferences.preload;
@@ -213,6 +276,7 @@ app.whenReady().then(async () => {
   try {
     ipcMain.handle('snakecity:install-extension', installExtensionFromDialog);
     ipcMain.handle('snakecity:install-extension-package', installExtensionPackageFromDialog);
+    ipcMain.handle('snakecity:install-extension-webstore', installExtensionFromWebStore);
     ipcMain.handle('snakecity:list-extensions', () => listInstalledExtensions());
     ipcMain.handle('snakecity:remove-extension', removeInstalledExtension);
     await startServer();

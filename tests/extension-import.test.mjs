@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import JSZip from 'jszip';
 import extensionImport from '../desktop/extensionImport.cjs';
+import chromeWebStore from '../desktop/chromeWebStore.cjs';
 
 const inspect = (extensionPath) => {
   const manifest = JSON.parse(readFileSync(path.join(extensionPath, 'manifest.json'), 'utf8'));
@@ -86,4 +87,16 @@ test('CRX2 and CRX3 importers unwrap Chromium headers before applying ZIP safety
     await rm(archiveDir, { recursive: true, force: true });
     await rm(installRoot, { recursive: true, force: true });
   }
+});
+
+test('Chrome Web Store installer accepts only HTTPS detail URLs with valid extension IDs', () => {
+  const id = 'abcdefghijklmnopabcdefghijklmnop';
+  assert.equal(chromeWebStore.extractChromeWebStoreExtensionId(`https://chromewebstore.google.com/detail/example/${id}`), id);
+  assert.equal(chromeWebStore.extractChromeWebStoreExtensionId(`https://chrome.google.com/webstore/detail/example/${id}`), id);
+  assert.equal(chromeWebStore.extractChromeWebStoreExtensionId(`http://chromewebstore.google.com/detail/example/${id}`), null);
+  assert.equal(chromeWebStore.extractChromeWebStoreExtensionId('https://evil.example/detail/example/abcdefghijklmnopqrstuvwxyzabcdef'), null);
+  assert.equal(chromeWebStore.trustedChromeExtensionDownloadUrl('https://clients2.google.com/service/update2/crx')?.hostname, 'clients2.google.com');
+  assert.equal(chromeWebStore.trustedChromeExtensionDownloadUrl('https://evil.example/file.crx'), null);
+  assert.match(chromeWebStore.buildChromeWebStoreDownloadUrl(id), /clients2\.google\.com\/service\/update2\/crx/);
+  assert.throws(() => chromeWebStore.buildChromeWebStoreDownloadUrl('not-an-extension-id'), /Invalid Chrome extension id/);
 });

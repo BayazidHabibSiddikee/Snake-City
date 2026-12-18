@@ -104,10 +104,12 @@ Imported packages are checked for a valid manifest, path traversal, symlinks,
 file-count, archive-size, and expansion-size limits before they are loaded.
 Installed extensions are remembered in the desktop user's profile and loaded on
 later launches. Only load extensions from sources you trust; the app does not
-claim to vet third-party extension permissions. Chrome Web Store installs and
-CRX signatures are not independently verified by SnakeCity, so only install
-packages from sources you trust; Electron still validates the extracted
-Manifest V2/V3 directory before loading it.
+claim to vet third-party extension permissions. CRX signatures are not
+independently verified by SnakeCity, so only install packages from sources you
+trust. Native desktop builds also accept a Chrome Web Store **detail URL**; the
+downloader only follows HTTPS redirects through Google's extension download
+hosts and then applies the same CRX and manifest safety checks. Chrome Web Store
+account/purchase flows are not supported.
 
 ## Android debug build
 
