@@ -24,6 +24,10 @@ the Gemini server integration or a supporter checkout link.
 Paddle, PayPal, or another provider. The app intentionally does not pretend that
 payments are live until you configure that provider and its webhook/refund policy.
 
+The production liveness endpoint is `/api/healthz`; use it for a reverse proxy,
+container orchestrator, or uptime monitor. It returns JSON and does not expose
+secrets or require authentication.
+
 Before public launch, replace `PRIVACY.md` and `TERMS.md` with reviewed legal
 documents and configure moderation, backups, domain/TLS, and a production room
 server for multiplayer.

@@ -7,6 +7,7 @@ This release is the first public-beta readiness milestone for the SnakeCity suit
 - Study Center with PDF/document tools, AI handoff bridges, and focused Study Mode
 - SnakeCity Browser workspace with privacy shield, media controls, local vault, extensions, and offline cache
 - Node 24 production server, Docker image, Compose health check, and CI verification
+- `/api/healthz` liveness endpoint for deployment monitoring
 - Capacitor Android project with a reproducible debug APK build
 - CI-verified unsigned Android release AAB build path for operator signing
 - Manual GitHub Actions workflow for secret-backed signed Android AAB builds

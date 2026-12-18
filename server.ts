@@ -229,6 +229,16 @@ async function startServer(): Promise<void> {
   app.disable('x-powered-by');
   const trustedProxyHops = Math.max(0, Math.min(4, Number(process.env.TRUST_PROXY_HOPS || 0) || 0));
   app.set('trust proxy', trustedProxyHops > 0 ? trustedProxyHops : false);
+
+  app.get('/api/healthz', (_req: Request, res: Response) => {
+    res.status(200).json({
+      status: 'ok',
+      service: 'snakecity',
+      mode: IS_PROD ? 'production' : 'development',
+      version: process.env.npm_package_version || '0.1.0',
+    });
+  });
+
   app.use(express.json({ limit: '16kb' }));
 
   app.post('/api/compliment', async (req: Request, res: Response) => {
