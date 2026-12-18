@@ -34,10 +34,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build Linux desktop artifacts
+      - name: Build deterministic Linux desktop tarball
         run: |
           npm run build
-          CI=false npx electron-builder --linux AppImage tar.gz --publish never
+          CI=false npx electron-builder --linux tar.gz --publish never
 
       - name: Set up Java 21
         uses: actions/setup-java@v5
@@ -62,7 +62,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          cp dist/SnakeCity-0.1.0.AppImage release-artifacts/SnakeCity-linux-x64.AppImage
           cp dist/SnakeCity-0.1.0.tar.gz release-artifacts/SnakeCity-linux-x64.tar.gz
           cp android/app/build/outputs/apk/debug/app-debug.apk release-artifacts/SnakeCity-android-debug.apk
           cp android/app/build/outputs/bundle/release/app-release.aab release-artifacts/SnakeCity-android-unsigned.aab
@@ -71,7 +70,7 @@ jobs:
           cat > release-artifacts/RELEASE_NOTES.md <<'EOF'
           SnakeCity release artifacts for the tagged commit.
 
-          The Linux AppImage and tarball are packaged Electron desktop builds.
+          The Linux tarball is a packaged Electron desktop build.
           The Android debug APK is for device testing. The Android AAB is unsigned
           unless the operator signs it with the project keystore before Play Console
           submission. The StudyFish ZIP is the material handoff extension.
