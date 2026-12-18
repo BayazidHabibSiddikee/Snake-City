@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('snakeCityDesktop', {
   isElectron: true,
   nativeWebview: true,
   installExtension: () => ipcRenderer.invoke('snakecity:install-extension'),
+  installExtensionPackage: () => ipcRenderer.invoke('snakecity:install-extension-package'),
   listExtensions: () => ipcRenderer.invoke('snakecity:list-extensions'),
   removeExtension: (extensionId) => ipcRenderer.invoke('snakecity:remove-extension', extensionId),
 });

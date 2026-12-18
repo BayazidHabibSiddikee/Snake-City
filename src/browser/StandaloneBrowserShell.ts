@@ -98,7 +98,7 @@ export class StandaloneBrowserShell {
         <span>SnakeCity runs extensions through explicit bridges inside the isolated browser.</span>
         <div class="sbs-extension-card"><b>SnakeCity Shield</b><small>Bundled Manifest V3 ad and tracker blocker for Chromium desktop</small><a class="sbs-nav-btn" href="/api/browser/extensions/shield/download" download="snakecity-shield.zip">Download extension</a></div>
         <div class="sbs-extension-card"><b>SnakeCity Study Material Bridge</b><small>ChatGPT · Gemini · Copilot material insertion</small><a class="sbs-nav-btn" href="/api/browser/extensions/studyfish/download" download="snakecity-studyfish-ai-bridge.zip">Download extension</a><button type="button" class="sbs-nav-btn" id="sbsExtensionGuideBtn">Setup guide</button></div>
-        ${this.isNativeDesktop ? '<div class="sbs-extension-card"><b>Installed extensions</b><div id="sbsInstalledExtensions"><small>Loading…</small></div><small>Only install extensions you trust. The bundled StudyFish bridge is managed by SnakeCity.</small><button type="button" class="sbs-nav-btn" id="sbsInstallExtensionBtn">Choose extension folder</button><span id="sbsExtensionInstallStatus"></span></div>' : '<small>Install additional extensions from the Electron desktop build; the web/PWA build cannot access local extension folders.</small>'}
+        ${this.isNativeDesktop ? '<div class="sbs-extension-card"><b>Installed extensions</b><div id="sbsInstalledExtensions"><small>Loading…</small></div><small>Only install extensions you trust. ZIP packages are imported into this profile; Chrome Web Store installs are not supported.</small><div class="sbs-extension-actions"><button type="button" class="sbs-nav-btn" id="sbsInstallExtensionBtn">Choose folder</button><button type="button" class="sbs-nav-btn" id="sbsInstallExtensionPackageBtn">Import ZIP</button></div><span id="sbsExtensionInstallStatus"></span></div>' : '<small>Install additional extensions from the Electron desktop build; the web/PWA build cannot access local extension folders.</small>'}
       </section>
       <section class="sbs-utility-panel hidden" id="sbsVaultPanel">
         <strong>Local Password Vault</strong>
@@ -332,6 +332,22 @@ export class StandaloneBrowserShell {
         }
       } catch {
         if (status) status.textContent = 'Extension installation is unavailable in this desktop session.';
+      }
+    });
+    this.container.querySelector('#sbsInstallExtensionPackageBtn')?.addEventListener('click', async () => {
+      const status = this.container.querySelector<HTMLElement>('#sbsExtensionInstallStatus');
+      if (status) status.textContent = 'Choose a ZIP extension package…';
+      try {
+        const result = await window.snakeCityDesktop?.installExtensionPackage();
+        if (!result || result.canceled) {
+          if (status) status.textContent = 'Import canceled.';
+        } else if (result.ok) {
+          if (status) status.textContent = `Loaded ${result.name ?? 'extension'}${result.alreadyLoaded ? ' (already loaded)' : ''}.`;
+          this.statusEl.textContent = `Extension loaded: ${result.name ?? 'Chromium extension'}`;
+          void this.refreshInstalledExtensions();
+        } else if (status) status.textContent = result.error ?? 'Could not import that extension.';
+      } catch {
+        if (status) status.textContent = 'Extension package import is unavailable in this desktop session.';
       }
     });
     this.container.querySelector('#sbsVaultUnlockForm')?.addEventListener('submit', async (event) => {

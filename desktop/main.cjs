@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
+const { importExtensionZip } = require('./extensionImport.cjs');
 
 const port = Number(process.env.SNAKECITY_PORT || 3111);
 const serverUrl = process.env.SNAKECITY_URL || `http://127.0.0.1:${port}/?mode=browser`;
@@ -47,6 +48,10 @@ function inspectExtensionDirectory(extensionPath) {
   }
 }
 
+function extensionInstallRoot() {
+  return path.join(app.getPath('userData'), 'installed-extensions');
+}
+
 async function loadUnpackedExtension(extensionPath, persist = true) {
   const absolutePath = path.resolve(extensionPath);
   const inspected = inspectExtensionDirectory(absolutePath);
@@ -73,9 +78,15 @@ async function removeInstalledExtension(_event, extensionId) {
   }
   try {
     await session.defaultSession.extensions.removeExtension(extensionId);
+    const removedPath = loadedExtensionPaths.get(extensionId).path;
     loadedExtensionPaths.delete(extensionId);
     const remaining = [...loadedExtensionPaths.values()].map((item) => item.path);
     writeExtensionRegistry(remaining);
+    const installRoot = path.resolve(extensionInstallRoot());
+    const resolvedRemovedPath = path.resolve(removedPath);
+    if (resolvedRemovedPath.startsWith(`${installRoot}${path.sep}`)) {
+      fs.rmSync(resolvedRemovedPath, { recursive: true, force: true });
+    }
     return { ok: true };
   } catch {
     return { ok: false, error: 'Could not unload that extension.' };
@@ -89,6 +100,20 @@ async function installExtensionFromDialog() {
   });
   if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
   return loadUnpackedExtension(result.filePaths[0]);
+}
+
+async function installExtensionPackageFromDialog() {
+  const result = await dialog.showOpenDialog({
+    title: 'Install Chromium extension package',
+    properties: ['openFile'],
+    filters: [{ name: 'Extension package', extensions: ['zip'] }],
+  });
+  if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
+  const imported = await importExtensionZip(result.filePaths[0], extensionInstallRoot(), inspectExtensionDirectory);
+  if (!imported.ok || !imported.extensionPath) return imported;
+  const loaded = await loadUnpackedExtension(imported.extensionPath);
+  if (!loaded.ok) fs.rmSync(imported.extensionPath, { recursive: true, force: true });
+  return loaded;
 }
 
 app.on('web-contents-created', (_event, contents) => {
@@ -184,6 +209,7 @@ async function createWindow() {
 app.whenReady().then(async () => {
   try {
     ipcMain.handle('snakecity:install-extension', installExtensionFromDialog);
+    ipcMain.handle('snakecity:install-extension-package', installExtensionPackageFromDialog);
     ipcMain.handle('snakecity:list-extensions', () => listInstalledExtensions());
     ipcMain.handle('snakecity:remove-extension', removeInstalledExtension);
     await startServer();

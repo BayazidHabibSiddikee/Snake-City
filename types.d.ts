@@ -54,6 +54,14 @@ interface Window {
       readonly alreadyLoaded?: boolean;
       readonly error?: string;
     }>;
+    readonly installExtensionPackage: () => Promise<{
+      readonly ok: boolean;
+      readonly canceled?: boolean;
+      readonly name?: string;
+      readonly id?: string;
+      readonly alreadyLoaded?: boolean;
+      readonly error?: string;
+    }>;
     readonly listExtensions: () => Promise<ReadonlyArray<{
       readonly id: string;
       readonly name: string;
