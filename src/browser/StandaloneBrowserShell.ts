@@ -283,6 +283,7 @@ export class StandaloneBrowserShell {
     });
 
     this.toolsBtnEl.addEventListener('click', () => {
+      this.closeUtilityPanels();
       const active = this.browser.getActiveTab();
       if (parseToolsRoute(active.url) !== null) {
         if (this.browser.canGoBack()) {
@@ -302,14 +303,14 @@ export class StandaloneBrowserShell {
     });
 
     this.container.querySelector('#sbsMediaBtn')?.addEventListener('click', () => {
-      this.container.querySelector('#sbsMediaPanel')?.classList.toggle('hidden');
+      this.toggleUtilityPanel('sbsMediaPanel');
     });
     this.container.querySelector('#sbsExtensionsBtn')?.addEventListener('click', () => {
-      this.container.querySelector('#sbsExtensionsPanel')?.classList.toggle('hidden');
-      void this.refreshInstalledExtensions();
+      const opened = this.toggleUtilityPanel('sbsExtensionsPanel');
+      if (opened) void this.refreshInstalledExtensions();
     });
     this.container.querySelector('#sbsVaultBtn')?.addEventListener('click', () => {
-      this.container.querySelector('#sbsVaultPanel')?.classList.toggle('hidden');
+      this.toggleUtilityPanel('sbsVaultPanel');
     });
     this.container.querySelector('#sbsExtensionGuideBtn')?.addEventListener('click', () => {
       this.statusEl.textContent = 'Extension guide: load extensions/studyfish-ai-bridge as an unpacked extension in Chrome or Edge.';
@@ -406,6 +407,21 @@ export class StandaloneBrowserShell {
     } catch {
       list.innerHTML = '<small>Extension list unavailable in this desktop session.</small>';
     }
+  }
+
+  private closeUtilityPanels(): void {
+    this.container.querySelectorAll<HTMLElement>('#sbsMediaPanel, #sbsExtensionsPanel, #sbsVaultPanel').forEach((panel) => {
+      panel.classList.add('hidden');
+    });
+  }
+
+  private toggleUtilityPanel(id: string): boolean {
+    const panel = this.container.querySelector<HTMLElement>(`#${id}`);
+    if (!panel) return false;
+    const shouldOpen = panel.classList.contains('hidden');
+    this.closeUtilityPanels();
+    if (shouldOpen) panel.classList.remove('hidden');
+    return shouldOpen;
   }
 
   private escapeHtml(raw: string): string {
