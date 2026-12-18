@@ -99,13 +99,15 @@ Study Material Bridge extension. On desktop, external pages use Electron's nativ
 iframe and hardened proxy path.
 
 The desktop browser's **Extensions** panel can load an unpacked Manifest V2 or V3
-extension folder, or import a ZIP package, through the native Chromium session.
+extension folder, or import a ZIP/CRX2/CRX3 package, through the native Chromium session.
 Imported packages are checked for a valid manifest, path traversal, symlinks,
 file-count, archive-size, and expansion-size limits before they are loaded.
 Installed extensions are remembered in the desktop user's profile and loaded on
 later launches. Only load extensions from sources you trust; the app does not
 claim to vet third-party extension permissions. Chrome Web Store installs and
-packed `.crx` files are not supported by the desktop importer yet.
+CRX signatures are not independently verified by SnakeCity, so only install
+packages from sources you trust; Electron still validates the extracted
+Manifest V2/V3 directory before loading it.
 
 ## Android debug build
 

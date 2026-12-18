@@ -48,3 +48,42 @@ test('extension ZIP importer rejects traversal paths before extraction', async (
     await rm(installRoot, { recursive: true, force: true });
   }
 });
+
+test('CRX2 and CRX3 importers unwrap Chromium headers before applying ZIP safety checks', async () => {
+  const archive = new JSZip();
+  archive.file('manifest.json', JSON.stringify({ manifest_version: 3, name: 'CRX Fixture', version: '1.0.0' }));
+  archive.file('service-worker.js', 'chrome.runtime.onInstalled.addListener(() => {});');
+  const zipBytes = await archive.generateAsync({ type: 'nodebuffer' });
+  const crx2 = Buffer.alloc(16 + 3 + 5 + zipBytes.length);
+  crx2.write('Cr24', 0, 'ascii');
+  crx2.writeUInt32LE(2, 4);
+  crx2.writeUInt32LE(3, 8);
+  crx2.writeUInt32LE(5, 12);
+  Buffer.from('key').copy(crx2, 16);
+  Buffer.from('sign!').copy(crx2, 19);
+  zipBytes.copy(crx2, 24);
+  const crx3Header = Buffer.from([0xde, 0xad, 0xbe, 0xef]);
+  const crx3 = Buffer.alloc(12 + crx3Header.length + zipBytes.length);
+  crx3.write('Cr24', 0, 'ascii');
+  crx3.writeUInt32LE(3, 4);
+  crx3.writeUInt32LE(crx3Header.length, 8);
+  crx3Header.copy(crx3, 12);
+  zipBytes.copy(crx3, 16);
+  assert.equal(extensionImport.extractCrxZipBuffer(crx2).ok, true);
+  assert.equal(extensionImport.extractCrxZipBuffer(crx3).ok, true);
+  assert.match(extensionImport.extractCrxZipBuffer(Buffer.from('not a crx')).error, /not a Chromium CRX/);
+
+  const archiveDir = await mkdtemp(path.join(tmpdir(), 'snakecity-crx-'));
+  const installRoot = await mkdtemp(path.join(tmpdir(), 'snakecity-install-'));
+  try {
+    const crx2Path = path.join(archiveDir, 'fixture.crx');
+    await writeFile(crx2Path, crx2);
+    const result = await extensionImport.importExtensionCrx(crx2Path, installRoot, inspect);
+    assert.equal(result.ok, true);
+    assert.ok(result.extensionPath);
+    assert.equal(JSON.parse(await readFile(path.join(result.extensionPath, 'manifest.json'), 'utf8')).name, 'CRX Fixture');
+  } finally {
+    await rm(archiveDir, { recursive: true, force: true });
+    await rm(installRoot, { recursive: true, force: true });
+  }
+});

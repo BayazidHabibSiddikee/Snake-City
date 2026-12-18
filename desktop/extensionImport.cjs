@@ -14,14 +14,13 @@ function safeArchivePath(name) {
   return parts.join('/');
 }
 
-async function importExtensionZip(filePath, installRoot, inspectExtensionDirectory) {
-  const archiveStat = fs.statSync(filePath);
-  if (!archiveStat.isFile() || archiveStat.size > MAX_EXTENSION_ARCHIVE_BYTES) {
-    return { ok: false, error: 'Choose a ZIP extension package smaller than 100 MB.' };
+async function importExtensionBuffer(archiveBuffer, installRoot, inspectExtensionDirectory) {
+  if (!Buffer.isBuffer(archiveBuffer) || archiveBuffer.length > MAX_EXTENSION_ARCHIVE_BYTES) {
+    return { ok: false, error: 'Choose an extension package smaller than 100 MB.' };
   }
   let zip;
   try {
-    zip = await JSZip.loadAsync(fs.readFileSync(filePath), { createFolders: false, checkCRC32: true });
+    zip = await JSZip.loadAsync(archiveBuffer, { createFolders: false, checkCRC32: true });
   } catch {
     return { ok: false, error: 'The selected file is not a readable ZIP extension package.' };
   }
@@ -74,4 +73,45 @@ async function importExtensionZip(filePath, installRoot, inspectExtensionDirecto
   }
 }
 
-module.exports = { importExtensionZip, safeArchivePath };
+async function importExtensionZip(filePath, installRoot, inspectExtensionDirectory) {
+  const archiveStat = fs.statSync(filePath);
+  if (!archiveStat.isFile() || archiveStat.size > MAX_EXTENSION_ARCHIVE_BYTES) {
+    return { ok: false, error: 'Choose a ZIP extension package smaller than 100 MB.' };
+  }
+  return importExtensionBuffer(fs.readFileSync(filePath), installRoot, inspectExtensionDirectory);
+}
+
+function extractCrxZipBuffer(crxBuffer) {
+  if (!Buffer.isBuffer(crxBuffer) || crxBuffer.length < 16 || crxBuffer.toString('ascii', 0, 4) !== 'Cr24') {
+    return { ok: false, error: 'The selected file is not a Chromium CRX package.' };
+  }
+  const version = crxBuffer.readUInt32LE(4);
+  let zipOffset;
+  if (version === 2) {
+    zipOffset = 16 + crxBuffer.readUInt32LE(8) + crxBuffer.readUInt32LE(12);
+  } else if (version === 3) {
+    zipOffset = 12 + crxBuffer.readUInt32LE(8);
+  } else {
+    return { ok: false, error: 'Only CRX2 and CRX3 extension packages are supported.' };
+  }
+  if (!Number.isSafeInteger(zipOffset) || zipOffset < 0 || zipOffset >= crxBuffer.length) {
+    return { ok: false, error: 'The CRX header is truncated or invalid.' };
+  }
+  const zip = crxBuffer.subarray(zipOffset);
+  if (zip.length < 4 || zip.toString('binary', 0, 2) !== 'PK') {
+    return { ok: false, error: 'The CRX package does not contain a ZIP payload.' };
+  }
+  return { ok: true, zip };
+}
+
+async function importExtensionCrx(filePath, installRoot, inspectExtensionDirectory) {
+  const archiveStat = fs.statSync(filePath);
+  if (!archiveStat.isFile() || archiveStat.size > MAX_EXTENSION_ARCHIVE_BYTES) {
+    return { ok: false, error: 'Choose a CRX extension package smaller than 100 MB.' };
+  }
+  const extracted = extractCrxZipBuffer(fs.readFileSync(filePath));
+  if (!extracted.ok) return extracted;
+  return importExtensionBuffer(extracted.zip, installRoot, inspectExtensionDirectory);
+}
+
+module.exports = { extractCrxZipBuffer, importExtensionCrx, importExtensionZip, safeArchivePath };

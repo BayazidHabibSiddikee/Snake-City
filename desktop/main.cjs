@@ -3,7 +3,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { importExtensionZip } = require('./extensionImport.cjs');
+const { importExtensionCrx, importExtensionZip } = require('./extensionImport.cjs');
 
 const port = Number(process.env.SNAKECITY_PORT || 3111);
 const serverUrl = process.env.SNAKECITY_URL || `http://127.0.0.1:${port}/?mode=browser`;
@@ -104,12 +104,15 @@ async function installExtensionFromDialog() {
 
 async function installExtensionPackageFromDialog() {
   const result = await dialog.showOpenDialog({
-    title: 'Install Chromium extension package',
+    title: 'Install Chromium extension package (ZIP or CRX)',
     properties: ['openFile'],
-    filters: [{ name: 'Extension package', extensions: ['zip'] }],
+    filters: [{ name: 'Extension package', extensions: ['zip', 'crx'] }],
   });
   if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
-  const imported = await importExtensionZip(result.filePaths[0], extensionInstallRoot(), inspectExtensionDirectory);
+  const selectedPath = result.filePaths[0];
+  const imported = path.extname(selectedPath).toLowerCase() === '.crx'
+    ? await importExtensionCrx(selectedPath, extensionInstallRoot(), inspectExtensionDirectory)
+    : await importExtensionZip(selectedPath, extensionInstallRoot(), inspectExtensionDirectory);
   if (!imported.ok || !imported.extensionPath) return imported;
   const loaded = await loadUnpackedExtension(imported.extensionPath);
   if (!loaded.ok) fs.rmSync(imported.extensionPath, { recursive: true, force: true });
