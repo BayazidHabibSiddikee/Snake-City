@@ -14,6 +14,24 @@ function run(overrides) {
 
 test('production config verifier accepts a safe public deployment and Stripe checkout', () => {
   const result = run({
+    NODE_ENV: 'production',
+    PUBLIC_DOMAIN: 'play.snakecity.example',
+    TLS_CONTACT_EMAIL: 'ops@snakecity.example',
+    ARENA_ALLOWED_ORIGINS: 'https://play.snakecity.example',
+    ARENA_REQUIRE_ORIGIN: 'true',
+    VITE_SERVER_CHECKOUT_ENABLED: 'true',
+    STRIPE_SECRET_KEY: 'sk_live_123',
+    STRIPE_PRICE_ID: 'price_123',
+    STRIPE_SUCCESS_URL: 'https://play.snakecity.example/?checkout=success&session_id={CHECKOUT_SESSION_ID}',
+    STRIPE_CANCEL_URL: 'https://play.snakecity.example/?checkout=cancel',
+    STRIPE_WEBHOOK_SECRET: 'whsec_123',
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('production config rejects Stripe test keys in production mode', () => {
+  const result = run({
+    NODE_ENV: 'production',
     PUBLIC_DOMAIN: 'play.snakecity.example',
     TLS_CONTACT_EMAIL: 'ops@snakecity.example',
     ARENA_ALLOWED_ORIGINS: 'https://play.snakecity.example',
@@ -25,7 +43,8 @@ test('production config verifier accepts a safe public deployment and Stripe che
     STRIPE_CANCEL_URL: 'https://play.snakecity.example/?checkout=cancel',
     STRIPE_WEBHOOK_SECRET: 'whsec_123',
   });
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /live Stripe key/);
 });
 
 test('production config verifier fails closed for missing checkout secrets and unsafe origins', () => {

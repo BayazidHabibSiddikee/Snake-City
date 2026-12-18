@@ -62,6 +62,9 @@ if (String(env.VITE_SERVER_CHECKOUT_ENABLED ?? '').toLowerCase() === 'true') {
   const cancelUrl = required('STRIPE_CANCEL_URL');
   const webhookSecret = required('STRIPE_WEBHOOK_SECRET');
   if (stripeSecret && !/^sk_(test|live)_/.test(stripeSecret)) errors.push('STRIPE_SECRET_KEY must be a Stripe secret key.');
+  if (stripeSecret && env.NODE_ENV === 'production' && stripeSecret.startsWith('sk_test_')) {
+    errors.push('STRIPE_SECRET_KEY must use a live Stripe key when NODE_ENV=production.');
+  }
   if (stripePrice && !/^price_[A-Za-z0-9]+$/.test(stripePrice)) errors.push('STRIPE_PRICE_ID must be a Stripe Price id.');
   if (successUrl && (!isHttpsUrl(successUrl) || !successUrl.includes('{CHECKOUT_SESSION_ID}'))) {
     errors.push('STRIPE_SUCCESS_URL must be HTTPS and include {CHECKOUT_SESSION_ID}.');

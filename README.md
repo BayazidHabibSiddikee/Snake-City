@@ -37,6 +37,9 @@ The production liveness endpoint is `/api/healthz`; use it for a reverse proxy,
 container orchestrator, or uptime monitor. It returns JSON and does not expose
 secrets or require authentication.
 
+See [`MONETIZATION.md`](MONETIZATION.md) for the supporter checkout launch path,
+Stripe webhook endpoint, and production payment safety checklist.
+
 Run `npm run docker:smoke` to build the production image, start it on a temporary
 port, and verify `/api/healthz`, `/api/readyz`, the Shield extension download,
 and the application shell before deployment.
