@@ -35,7 +35,9 @@ jobs:
         run: npm ci
 
       - name: Build Linux desktop artifacts
-        run: npm run desktop:linux
+        run: |
+          npm run build
+          CI=false npx electron-builder --linux AppImage tar.gz --publish never
 
       - name: Set up Java 21
         uses: actions/setup-java@v5
