@@ -76,7 +76,7 @@ function renderRecoveryFallback(
       <p class="scm-loading-detail">${escaped}</p>
       <div class="scm-error-actions">
         <button type="button" class="scm-btn-primary" id="scmRecoveryRetryBtn">Retry Launch</button>
-        ${mode !== 'browser' ? '<button type="button" class="scm-btn-secondary" id="scmRecoveryBrowserBtn">Open Portal Browser</button>' : ''}
+        ${mode !== 'browser' && mode !== 'study' ? '<button type="button" class="scm-btn-secondary" id="scmRecoveryBrowserBtn">Open Portal Browser</button>' : ''}
         <button type="button" class="scm-btn-ghost" id="scmRecoveryMenuBtn">Return to Front Page</button>
       </div>
     </div>
@@ -193,12 +193,12 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
         return;
       }
 
-      if (mode === 'browser') {
+      if (mode === 'browser' || mode === 'study') {
         pageFlip.cancel();
         loaderEl = renderLoadingTransition(
           rootElement,
-          'Opening Portal Browser',
-          'Initializing isolated proxy tabs and offline cache…',
+          mode === 'study' ? 'Opening Study Center' : 'Opening Portal Browser',
+          mode === 'study' ? 'Loading the reader, document tools, and focused study workspace…' : 'Initializing isolated proxy tabs and offline cache…',
         );
         const { StandaloneBrowserShell } = await import('../browser/StandaloneBrowserShell');
         if (seq !== transitionSeq) {
@@ -280,7 +280,7 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
           void launchMode('browser', false);
         },
         onOpenStudyCenter: () => {
-          void launchMode('browser', false, 'chrome://tools');
+          void launchMode('study', false, 'chrome://tools');
         },
         onEnterBattleArena: () => {
           void launchMode('arena', false);

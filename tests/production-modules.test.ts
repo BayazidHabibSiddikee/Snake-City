@@ -156,6 +156,7 @@ describe('Production Security Module (server/security.ts) — SSRF, Redirects, L
 describe('Modular App Router (src/app/router.ts)', () => {
   it('routes ?mode=browser and saved startupMode=browser independently without initializing Three.js', () => {
     assert.equal(resolveInitialStartupMode('?mode=browser', null), 'browser');
+    assert.equal(resolveInitialStartupMode('?mode=study', null), 'study');
     assert.equal(resolveInitialStartupMode('?mode=game', null), 'game');
     assert.equal(
       resolveInitialStartupMode('', {

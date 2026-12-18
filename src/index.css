@@ -12063,6 +12063,34 @@ button:active {
   background: radial-gradient(circle at 70% 35%, #163f4e 0%, #09171e 100%);
 }
 
+.scm-media-study {
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(circle at 30% 28%, rgba(242, 193, 78, 0.34), transparent 44%),
+    radial-gradient(circle at 75% 70%, rgba(46, 212, 137, 0.28), transparent 46%),
+    linear-gradient(135deg, #182c30 0%, #10201f 52%, #0b1718 100%);
+}
+
+.scm-study-glyph {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 108px;
+  height: 108px;
+  border: 1px solid rgba(242, 193, 78, 0.58);
+  border-radius: 24px;
+  background: rgba(8, 18, 18, 0.55);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.34), inset 0 0 0 8px rgba(46, 212, 137, 0.08);
+  color: #f8dfa0;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 2.55rem;
+  font-weight: 700;
+  letter-spacing: -0.12em;
+  text-indent: -0.12em;
+}
+
 .scm-media-arena {
   background: radial-gradient(circle at 50% 42%, #881337 0%, #3b0815 55%, #120408 100%);
 }
@@ -12163,6 +12191,18 @@ button:active {
 .scm-card-cta-alt:hover {
   background: rgba(46, 212, 137, 0.22);
   border-color: #2ed489;
+  color: #ffffff;
+}
+
+.scm-card-cta-study {
+  background: rgba(242, 193, 78, 0.13);
+  border-color: rgba(242, 193, 78, 0.4);
+  color: #f8dfa0;
+}
+
+.scm-card-cta-study:hover {
+  background: rgba(242, 193, 78, 0.24);
+  border-color: #f2c14e;
   color: #ffffff;
 }
 

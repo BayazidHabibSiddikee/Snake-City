@@ -130,6 +130,7 @@ export class MainMenuShell {
         <header class="scm-topbar">
           <a href="#scmHero" class="scm-brand" id="scmBrandLink">Serpent Peaks</a>
           <nav class="scm-nav" aria-label="Primary navigation">
+            <button type="button" class="scm-nav-link scm-nav-action" id="scmNavStudyBtn">Study Center</button>
             <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBrowserBtn">Browser</button>
           </nav>
           <div class="scm-topbar-cta">
@@ -167,6 +168,28 @@ export class MainMenuShell {
           </section>
 
           <section class="scm-worlds" id="scmWorlds" aria-label="Choose your destination">
+            <article class="scm-world-card scm-study-card">
+              <div class="scm-card-media scm-media-study" aria-hidden="true">
+                <div class="scm-study-glyph">Aa</div>
+                <div class="scm-card-media-scrim"></div>
+              </div>
+              <div class="scm-card-body">
+                <p class="scm-card-meta">Reader · Focused Study Mode · AI Material Handoff</p>
+                <h2 class="scm-card-title">02. Study Center</h2>
+                <p class="scm-card-copy">
+                  Read PDFs and documents, convert files, build flashcards, and hand selected material
+                  to ChatGPT, Gemini, or Copilot through the StudyFish bridge. Focused Study Mode blocks
+                  feeds, shorts, and non-educational browsing.
+                </p>
+                <div class="scm-card-footer">
+                  <button type="button" class="scm-card-cta scm-card-cta-study" id="scmCardStudyBtn">
+                    Open Study Center
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+
             <article class="scm-world-card">
               <div class="scm-card-media scm-media-game">
                 <img
@@ -208,7 +231,7 @@ export class MainMenuShell {
               </div>
               <div class="scm-card-body">
                 <p class="scm-card-meta">Portal Chromium · Safe Proxy Shield · Zero 3D Overhead</p>
-                <h2 class="scm-card-title">02. The Portal Browser</h2>
+                <h2 class="scm-card-title">03. The Portal Browser</h2>
                 <p class="scm-card-copy">
                   Your tabs, bookmarks, and recovered sessions take physical form as mountain
                   portals. Launch directly into the lightweight multi-tab browser with isolated
@@ -229,7 +252,7 @@ export class MainMenuShell {
               </div>
               <div class="scm-card-body">
                 <p class="scm-card-meta">Up to 8 Players · Human vs Hall of Soul · 4 Battle Maps</p>
-                <h2 class="scm-card-title">03. Multiplayer Battle Arena</h2>
+                <h2 class="scm-card-title">04. Multiplayer Battle Arena</h2>
                 <p class="scm-card-copy">
                   Choose Human Cultivator or Member of Hall of Soul with definite combat skills and battle
                   with up to 8 players across the Crimson Buried Graveyard surrounded by sunken bones and skeletal ruins.
@@ -342,6 +365,8 @@ export class MainMenuShell {
     this.container.querySelector('#scmCardEnterWorldBtn')?.addEventListener('click', enterWorld);
 
     this.container.querySelector('#scmStudyHeroBtn')?.addEventListener('click', callbacks.onOpenStudyCenter);
+    this.container.querySelector('#scmNavStudyBtn')?.addEventListener('click', callbacks.onOpenStudyCenter);
+    this.container.querySelector('#scmCardStudyBtn')?.addEventListener('click', callbacks.onOpenStudyCenter);
     this.container.querySelector('#scmNavBrowserBtn')?.addEventListener('click', openBrowser);
     this.container.querySelector('#scmCardBrowserBtn')?.addEventListener('click', openBrowser);
 
