@@ -2,6 +2,15 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { SlidingWindowRateLimiter } from './security.ts';
 import {
+  isSafeArenaBase64Chunk,
+  MAX_ACTIVE_FILE_TRANSFERS_PER_CLIENT,
+  MAX_ARENA_FILE_BYTES,
+  MAX_ARENA_FILE_CHUNKS,
+  sanitizeArenaChatText,
+  sanitizeArenaFileName,
+  sanitizeArenaMime,
+} from './arenaModeration.ts';
+import {
   applyCardStudyUpdateToDeck,
   normalizeRoomCode,
   sanitizeDisplayText,
@@ -136,11 +145,6 @@ function ticTacToeWinner(board: ArenaTicTacToeState['board']): 'X' | 'O' | null 
   return null;
 }
 
-function sanitizeRoomChatText(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw.replace(/[\r\n\t<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 600);
-}
-
 function parseFaction(raw: unknown, fallback: ArenaFactionId = 'human'): ArenaFactionId {
   return raw === 'soul_hall' ? 'soul_hall' : raw === 'human' ? 'human' : fallback;
 }
@@ -188,6 +192,7 @@ export interface ArenaWsHandle {
 export interface ArenaWsOptions {
   matchmakingGraceMs?: number;
   matchmakingIntervalMs?: number;
+  blockedChatTerms?: string[];
 }
 
 export function attachArenaWebSocketServer(
@@ -202,6 +207,10 @@ export function attachArenaWebSocketServer(
     typeof options.matchmakingIntervalMs === 'number' && options.matchmakingIntervalMs >= 40
       ? options.matchmakingIntervalMs
       : 250;
+  const blockedChatTerms = (options.blockedChatTerms ?? (process.env.ARENA_BLOCKED_TERMS || '').split(','))
+    .map((term) => term.trim().slice(0, 48))
+    .filter(Boolean)
+    .slice(0, 64);
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -216,6 +225,9 @@ export function attachArenaWebSocketServer(
   const profilesById = new Map<string, ArenaRankedPlayerProfile>();
   const connectionRateLimiter = new SlidingWindowRateLimiter(20, 60_000);
   const messageRateLimiter = new SlidingWindowRateLimiter(180, 10_000);
+  const chatRateLimiter = new SlidingWindowRateLimiter(8, 10_000);
+  const pokeRateLimiter = new SlidingWindowRateLimiter(4, 10_000);
+  const fileStartRateLimiter = new SlidingWindowRateLimiter(4, 60_000);
   const connectionCountsByIp = new Map<string, number>();
   let nextClientSeq = 1;
 
@@ -426,7 +438,7 @@ export function attachArenaWebSocketServer(
   };
 
   const broadcastRoomChat = (room: ArenaRoom, senderClient: ConnectedClient, kind: ArenaRoomChatMessage['kind'], text: string) => {
-    const clean = sanitizeRoomChatText(text);
+    const clean = sanitizeArenaChatText(text, blockedChatTerms);
     if (!clean) return;
     const sender = getActivePlayers(room).find((p) => p.clientId === senderClient.id);
     const message: ArenaRoomChatMessage = {
@@ -441,6 +453,19 @@ export function attachArenaWebSocketServer(
     if (room.chatMessages.length > 100) room.chatMessages.splice(0, room.chatMessages.length - 100);
     for (const p of room.players) {
       if (p) sendToClient(clients.get(p.clientId), { type: 'room_chat', message });
+    }
+  };
+
+  const sendArenaError = (client: ConnectedClient, message: string) => {
+    sendToClient(client, { type: 'error', message });
+  };
+
+  const activeTransfersFor = (clientId: string): RoomFileTransferState[] =>
+    Array.from(fileTransfers.values()).filter((transfer) => transfer.senderId === clientId);
+
+  const cleanupExpiredFileTransfers = (now = Date.now()) => {
+    for (const [transferId, transfer] of fileTransfers.entries()) {
+      if (transfer.expiresAtMs <= now) fileTransfers.delete(transferId);
     }
   };
 
@@ -1121,13 +1146,26 @@ export function attachArenaWebSocketServer(
 
       case 'room_chat': {
         const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
-        if (room) broadcastRoomChat(room, client, 'message', msg.text);
+        if (!room) break;
+        const rate = chatRateLimiter.check(`arena-chat:${client.id}`);
+        if (!rate.allowed) {
+          sendArenaError(client, 'Chat is being sent too quickly. Please slow down.');
+          break;
+        }
+        if (sanitizeArenaChatText(msg.text, blockedChatTerms)) broadcastRoomChat(room, client, 'message', msg.text);
         break;
       }
 
       case 'room_poke': {
         const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
-        if (room) broadcastRoomChat(room, client, 'poke', `${client.peerName} poked the room 👋`);
+        if (!room) break;
+        const rate = pokeRateLimiter.check(`arena-poke:${client.id}`);
+        if (!rate.allowed) {
+          sendArenaError(client, 'Pokes are limited briefly to keep the room comfortable.');
+          break;
+        }
+        const target = getActivePlayers(room).find((player) => player.clientId === msg.targetId && player.clientId !== client.id);
+        if (target) broadcastRoomChat(room, client, 'poke', `${client.peerName} poked ${target.name} 👋`);
         break;
       }
 
@@ -1166,20 +1204,45 @@ export function attachArenaWebSocketServer(
       case 'room_file_offer': {
         const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
         if (!room) break;
-        const fileName = sanitizeRoomChatText(msg.name).slice(0, 120);
+        const rate = fileStartRateLimiter.check(`arena-file-offer:${client.id}`);
+        if (!rate.allowed) {
+          sendArenaError(client, 'File sharing is temporarily rate limited.');
+          break;
+        }
+        const fileName = sanitizeArenaFileName(msg.name);
         const size = typeof msg.size === 'number' && Number.isFinite(msg.size) ? Math.max(0, Math.min(msg.size, 50 * 1024 * 1024 * 1024)) : 0;
-        const mime = sanitizeRoomChatText(msg.mime).slice(0, 80);
+        if (!fileName || size <= 0 || size > MAX_ARENA_FILE_BYTES) {
+          sendArenaError(client, 'Shared files must be between 1 byte and 1 GB.');
+          break;
+        }
+        const mime = sanitizeArenaMime(msg.mime);
         broadcastRoomChat(room, client, 'file', `${client.peerName} shared ${fileName || 'a file'} (${Math.round(size / 1024 / 1024)} MB, ${mime || 'unknown type'})`);
         break;
       }
 
       case 'room_file_start': {
         const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
-        const name = sanitizeRoomChatText(msg.name).slice(0, 160);
+        const rate = fileStartRateLimiter.check(`arena-file-start:${client.id}`);
+        if (!rate.allowed) {
+          sendArenaError(client, 'File sharing is temporarily rate limited.');
+          break;
+        }
+        const name = sanitizeArenaFileName(msg.name);
         const size = typeof msg.size === 'number' && Number.isFinite(msg.size) ? Math.max(0, Math.min(msg.size, 50 * 1024 * 1024 * 1024)) : 0;
-        const totalChunks = Number.isInteger(msg.totalChunks) ? Math.max(1, Math.min(msg.totalChunks, 250_000)) : 0;
-        const transferId = sanitizeRoomChatText(msg.transferId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
-        if (!room || !name || !transferId || !totalChunks || size <= 0) return;
+        const totalChunks = Number.isInteger(msg.totalChunks) ? Math.max(1, Math.min(msg.totalChunks, MAX_ARENA_FILE_CHUNKS)) : 0;
+        const transferId = sanitizeArenaFileName(msg.transferId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+        if (!room || !name || !transferId || !totalChunks || size <= 0 || size > MAX_ARENA_FILE_BYTES) {
+          sendArenaError(client, 'Shared files must be between 1 byte and 1 GB.');
+          break;
+        }
+        if (fileTransfers.has(transferId)) {
+          sendArenaError(client, 'That file transfer id is already in use.');
+          break;
+        }
+        if (activeTransfersFor(client.id).length >= MAX_ACTIVE_FILE_TRANSFERS_PER_CLIENT) {
+          sendArenaError(client, 'Finish the current file transfers before starting another.');
+          break;
+        }
         const transfer: RoomFileTransferState = {
           transferId,
           roomCode: room.roomCode,
@@ -1187,7 +1250,7 @@ export function attachArenaWebSocketServer(
           senderName: client.peerName,
           name,
           size,
-          mime: sanitizeRoomChatText(msg.mime).slice(0, 100) || 'application/octet-stream',
+          mime: sanitizeArenaMime(msg.mime),
           totalChunks,
           receivedChunks: new Set<number>(),
           expiresAtMs: Date.now() + 15 * 60_000,
@@ -1202,7 +1265,7 @@ export function attachArenaWebSocketServer(
         const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
         if (!transfer || !room || transfer.roomCode !== room.roomCode || transfer.senderId !== client.id) return;
         if (Date.now() > transfer.expiresAtMs || !Number.isInteger(msg.index) || msg.index < 0 || msg.index >= transfer.totalChunks) return;
-        if (typeof msg.data !== 'string' || msg.data.length > 100_000) return;
+        if (!isSafeArenaBase64Chunk(msg.data)) return;
         if (transfer.receivedChunks.has(msg.index)) return;
         transfer.receivedChunks.add(msg.index);
         broadcastFileMessage(room, client.id, { type: 'room_file_chunk', transferId: transfer.transferId, index: msg.index, data: msg.data });
@@ -1472,6 +1535,8 @@ export function attachArenaWebSocketServer(
     }
   }, matchmakingIntervalMs);
 
+  const fileCleanupTimer = setInterval(() => cleanupExpiredFileTransfers(), 30_000);
+
   const tickTimer = setInterval(() => {
     const now = Date.now();
     for (const room of rooms.values()) {
@@ -1525,6 +1590,7 @@ export function attachArenaWebSocketServer(
     close: () => {
       clearInterval(matchmakingTimer);
       clearInterval(tickTimer);
+      clearInterval(fileCleanupTimer);
       for (const client of clients.values()) {
         client.ws.close();
       }

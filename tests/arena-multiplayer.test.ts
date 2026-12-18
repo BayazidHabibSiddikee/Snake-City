@@ -496,5 +496,54 @@ describe('Multiplayer Battle Arena — WebSocket Server (/ws/arena, up to 8 Play
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });
+
+  it('moderates room chat, targets pokes, and rejects oversized file transfers', async () => {
+    const httpServer = http.createServer();
+    const arenaHandle = attachArenaWebSocketServer(httpServer, { blockedChatTerms: ['spoiler'] });
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = httpServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const wsUrl = `ws://127.0.0.1:${addr.port}/ws/arena`;
+    const sockets = [new WebSocket(wsUrl), new WebSocket(wsUrl)];
+    const queues = sockets.map((ws) => createMessageQueue(ws));
+    try {
+      await Promise.all(queues.map((queue) => queue.nextWhere((message) => message.type === 'welcome')));
+      sockets[0].send(JSON.stringify({ type: 'create_room', name: 'Host', faction: 'human', mapId: 'crimson_graveyard' }));
+      const hostJoined = await queues[0].nextWhere((message) => message.type === 'room_joined');
+      assert.equal(hostJoined.type, 'room_joined');
+      sockets[1].send(JSON.stringify({ type: 'join_room', roomCode: hostJoined.room.roomCode, name: 'Guest', faction: 'soul_hall' }));
+      const guestJoined = await queues[1].nextWhere((message) => message.type === 'room_joined');
+      assert.equal(guestJoined.type, 'room_joined');
+      const guestId = guestJoined.room.players.find((player) => player.name === 'Guest')?.id;
+      assert.ok(guestId);
+
+      sockets[0].send(JSON.stringify({ type: 'room_chat', text: 'A spoiler is hidden here' }));
+      const chat = await queues[1].nextWhere((message) => message.type === 'room_chat');
+      assert.equal(chat.type, 'room_chat');
+      assert.match(chat.message.text, /•••/);
+      assert.doesNotMatch(chat.message.text, /spoiler/i);
+
+      sockets[0].send(JSON.stringify({ type: 'room_poke', targetId: guestId }));
+      const poke = await queues[1].nextWhere((message) => message.type === 'room_chat' && message.message.kind === 'poke');
+      assert.equal(poke.type, 'room_chat');
+      assert.match(poke.message.text, /poked Guest/);
+
+      sockets[0].send(JSON.stringify({
+        type: 'room_file_start',
+        transferId: 'too-big',
+        name: 'huge.bin',
+        size: 1024 * 1024 * 1024 + 1,
+        mime: 'application/octet-stream',
+        totalChunks: 1,
+      }));
+      const fileErr = await queues[0].nextWhere((message) => message.type === 'error');
+      assert.equal(fileErr.type, 'error');
+      assert.match(fileErr.message, /1 GB/i);
+    } finally {
+      for (const ws of sockets) ws.close();
+      arenaHandle.close();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
 });
 

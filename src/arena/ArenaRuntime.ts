@@ -29,6 +29,7 @@ import {
 } from './arenaSimulation';
 import {
   ARENA_FACTIONS,
+  ARENA_FILE_SHARE_MAX_BYTES,
   MAX_ARENA_PLAYERS,
   type ArenaClientMessage,
   type ArenaFactionId,
@@ -1446,6 +1447,11 @@ export function mountArenaRuntime(
   async function sendRoomFile(file: File): Promise<void> {
     if (!activeRoom || wsStatus !== 'connected') {
       statusNotice = 'Connect to a room before sharing a file.';
+      renderHud();
+      return;
+    }
+    if (file.size <= 0 || file.size > ARENA_FILE_SHARE_MAX_BYTES) {
+      statusNotice = 'Room sharing supports files up to 1 GB.';
       renderHud();
       return;
     }

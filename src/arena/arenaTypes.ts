@@ -376,6 +376,9 @@ export interface ArenaRoomFileTransfer {
   totalChunks: number;
 }
 
+/** Maximum file size relayed through the room's bounded WebSocket transfer path. */
+export const ARENA_FILE_SHARE_MAX_BYTES = 1 * 1024 * 1024 * 1024;
+
 export interface ArenaPublicRoomListing {
   roomCode: string;
   hostName: string;

@@ -48,6 +48,10 @@ For a reverse-proxy deployment, set `TRUST_PROXY_HOPS` only to the number of
 trusted proxy hops in front of Node; forwarded client-IP headers are ignored by
 default. Set `ARENA_ALLOWED_ORIGINS` to the exact HTTPS origins that may open
 multiplayer WebSockets and keep `ARENA_REQUIRE_ORIGIN=true` in production.
+Room chat is rate-limited and can redact deployment-specific terms with the
+comma-separated `ARENA_BLOCKED_TERMS` setting. Room file sharing is peer-relayed
+through bounded WebSocket chunks and caps each transfer at 1 GB; it is not a
+persistent cloud file store or malware scanner.
 
 ## Chromium browser mode
 
