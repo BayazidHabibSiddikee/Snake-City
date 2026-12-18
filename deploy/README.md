@@ -21,6 +21,17 @@ useful for local or LAN deployments on port 3000.
    docker compose --env-file .env -f deploy/docker-compose.public.yml up --build -d
    ```
 
+Before starting the profile, validate the public host, HTTPS origin allowlist,
+TLS contact, and optional Stripe checkout configuration:
+
+```bash
+set -a; . ./.env; set +a
+npm run verify:production-config
+```
+
+The verifier never prints secret values. It fails closed when checkout is marked
+enabled but any Stripe value is missing or malformed.
+
 Caddy obtains and renews the certificate automatically. The app container is
 not published directly to the host; browser traffic and `wss://` arena traffic
 enter through Caddy. Keep Stripe and Gemini secrets only in the server `.env`

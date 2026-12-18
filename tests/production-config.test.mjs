@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const script = fileURLToPath(new URL('../scripts/verify-production-config.mjs', import.meta.url));
+
+function run(overrides) {
+  return spawnSync(process.execPath, [script], {
+    encoding: 'utf8',
+    env: { ...process.env, ...overrides },
+  });
+}
+
+test('production config verifier accepts a safe public deployment and Stripe checkout', () => {
+  const result = run({
+    PUBLIC_DOMAIN: 'play.snakecity.example',
+    TLS_CONTACT_EMAIL: 'ops@snakecity.example',
+    ARENA_ALLOWED_ORIGINS: 'https://play.snakecity.example',
+    ARENA_REQUIRE_ORIGIN: 'true',
+    VITE_SERVER_CHECKOUT_ENABLED: 'true',
+    STRIPE_SECRET_KEY: 'sk_test_123',
+    STRIPE_PRICE_ID: 'price_123',
+    STRIPE_SUCCESS_URL: 'https://play.snakecity.example/?checkout=success&session_id={CHECKOUT_SESSION_ID}',
+    STRIPE_CANCEL_URL: 'https://play.snakecity.example/?checkout=cancel',
+    STRIPE_WEBHOOK_SECRET: 'whsec_123',
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('production config verifier fails closed for missing checkout secrets and unsafe origins', () => {
+  const result = run({
+    PUBLIC_DOMAIN: 'play.snakecity.example',
+    TLS_CONTACT_EMAIL: 'ops@snakecity.example',
+    ARENA_ALLOWED_ORIGINS: 'https://other.example',
+    ARENA_REQUIRE_ORIGIN: 'false',
+    VITE_SERVER_CHECKOUT_ENABLED: 'true',
+    STRIPE_SECRET_KEY: '',
+    STRIPE_PRICE_ID: '',
+    STRIPE_SUCCESS_URL: '',
+    STRIPE_CANCEL_URL: '',
+    STRIPE_WEBHOOK_SECRET: '',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /STRIPE_SECRET_KEY/);
+  assert.match(result.stderr, /ARENA_ALLOWED_ORIGINS/);
+});
