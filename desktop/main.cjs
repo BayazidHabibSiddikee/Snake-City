@@ -55,11 +55,30 @@ async function loadUnpackedExtension(extensionPath, persist = true) {
   if (existing) return { ok: true, name: existing.name, id: existing.id, alreadyLoaded: true };
   try {
     const extension = await session.defaultSession.extensions.loadExtension(absolutePath, { allowFileAccess: false });
-    loadedExtensionPaths.set(extension.id, { id: extension.id, name: inspected.name, path: absolutePath });
+    loadedExtensionPaths.set(extension.id, { id: extension.id, name: inspected.name, version: inspected.version, path: absolutePath });
     if (persist) writeExtensionRegistry([...readExtensionRegistry(), absolutePath]);
     return { ok: true, name: inspected.name, id: extension.id };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message.slice(0, 240) : 'Electron could not load this extension.' };
+  }
+}
+
+function listInstalledExtensions() {
+  return [...loadedExtensionPaths.values()].map(({ id, name, version }) => ({ id, name, version }));
+}
+
+async function removeInstalledExtension(_event, extensionId) {
+  if (typeof extensionId !== 'string' || !loadedExtensionPaths.has(extensionId)) {
+    return { ok: false, error: 'That extension is not removable from this profile.' };
+  }
+  try {
+    await session.defaultSession.extensions.removeExtension(extensionId);
+    loadedExtensionPaths.delete(extensionId);
+    const remaining = [...loadedExtensionPaths.values()].map((item) => item.path);
+    writeExtensionRegistry(remaining);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Could not unload that extension.' };
   }
 }
 
@@ -158,6 +177,8 @@ async function createWindow() {
 app.whenReady().then(async () => {
   try {
     ipcMain.handle('snakecity:install-extension', installExtensionFromDialog);
+    ipcMain.handle('snakecity:list-extensions', () => listInstalledExtensions());
+    ipcMain.handle('snakecity:remove-extension', removeInstalledExtension);
     await startServer();
     for (const extensionPath of readExtensionRegistry()) {
       const result = await loadUnpackedExtension(extensionPath, false);

@@ -97,7 +97,7 @@ export class StandaloneBrowserShell {
         <strong>Extensions</strong>
         <span>SnakeCity runs extensions through explicit bridges inside the isolated browser.</span>
         <div class="sbs-extension-card"><b>SnakeCity Study Material Bridge</b><small>ChatGPT · Gemini · Copilot material insertion</small><a class="sbs-nav-btn" href="/api/browser/extensions/studyfish/download" download="snakecity-studyfish-ai-bridge.zip">Download extension</a><button type="button" class="sbs-nav-btn" id="sbsExtensionGuideBtn">Setup guide</button></div>
-        ${this.isNativeDesktop ? '<div class="sbs-extension-card"><b>Install another extension</b><small>Loads an unpacked Manifest V2/V3 extension into this Chromium profile and remembers it for future launches.</small><button type="button" class="sbs-nav-btn" id="sbsInstallExtensionBtn">Choose extension folder</button><span id="sbsExtensionInstallStatus">Only install extensions you trust.</span></div>' : '<small>Install additional extensions from the Electron desktop build; the web/PWA build cannot access local extension folders.</small>'}
+        ${this.isNativeDesktop ? '<div class="sbs-extension-card"><b>Installed extensions</b><div id="sbsInstalledExtensions"><small>Loading…</small></div><small>Only install extensions you trust. The bundled StudyFish bridge is managed by SnakeCity.</small><button type="button" class="sbs-nav-btn" id="sbsInstallExtensionBtn">Choose extension folder</button><span id="sbsExtensionInstallStatus"></span></div>' : '<small>Install additional extensions from the Electron desktop build; the web/PWA build cannot access local extension folders.</small>'}
       </section>
       <section class="sbs-utility-panel hidden" id="sbsVaultPanel">
         <strong>Local Password Vault</strong>
@@ -306,6 +306,7 @@ export class StandaloneBrowserShell {
     });
     this.container.querySelector('#sbsExtensionsBtn')?.addEventListener('click', () => {
       this.container.querySelector('#sbsExtensionsPanel')?.classList.toggle('hidden');
+      void this.refreshInstalledExtensions();
     });
     this.container.querySelector('#sbsVaultBtn')?.addEventListener('click', () => {
       this.container.querySelector('#sbsVaultPanel')?.classList.toggle('hidden');
@@ -323,6 +324,7 @@ export class StandaloneBrowserShell {
         } else if (result.ok) {
           if (status) status.textContent = `Loaded ${result.name ?? 'extension'}${result.alreadyLoaded ? ' (already loaded)' : ''}.`;
           this.statusEl.textContent = `Extension loaded: ${result.name ?? 'Chromium extension'}`;
+          void this.refreshInstalledExtensions();
         } else {
           if (status) status.textContent = result.error ?? 'Could not load that extension.';
         }
@@ -381,6 +383,39 @@ export class StandaloneBrowserShell {
         }
       });
     });
+  }
+
+  private async refreshInstalledExtensions(): Promise<void> {
+    const list = this.container.querySelector<HTMLElement>('#sbsInstalledExtensions');
+    if (!list || !this.isNativeDesktop) return;
+    try {
+      const extensions = (await window.snakeCityDesktop?.listExtensions()) ?? [];
+      list.innerHTML = extensions.length
+        ? extensions.map((extension) => `<div class="sbs-installed-extension"><span>${this.escapeHtml(extension.name)} <small>v${this.escapeHtml(extension.version)}</small></span><button type="button" class="sbs-nav-btn" data-remove-extension="${this.escapeHtml(extension.id)}">Remove</button></div>`).join('')
+        : '<small>No user-installed extensions.</small>';
+      list.querySelectorAll<HTMLButtonElement>('[data-remove-extension]').forEach((button) => {
+        button.addEventListener('click', async () => {
+          const id = button.dataset.removeExtension;
+          if (!id) return;
+          button.disabled = true;
+          const result = await window.snakeCityDesktop?.removeExtension(id);
+          this.statusEl.textContent = result?.ok ? 'Extension removed.' : result?.error ?? 'Could not remove extension.';
+          void this.refreshInstalledExtensions();
+        });
+      });
+    } catch {
+      list.innerHTML = '<small>Extension list unavailable in this desktop session.</small>';
+    }
+  }
+
+  private escapeHtml(raw: string): string {
+    return String(raw ?? '').replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[character] ?? character));
   }
 
   private navigate(raw: string): void {
