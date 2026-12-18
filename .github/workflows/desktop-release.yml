@@ -96,6 +96,7 @@ jobs:
           if [[ -n "${CSC_LINK:-}" ]]; then
             export CSC_IDENTITY_AUTO_DISCOVERY=true
           else
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           fi
           CI=false npx electron-builder --mac dmg zip --publish never
