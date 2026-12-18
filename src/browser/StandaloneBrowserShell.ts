@@ -1,6 +1,7 @@
 import { PortalChromiumManager } from '../browser';
 import { getToolsRouteForId, parseToolsRoute } from '../browserTools';
 import { PortalOfflineCacheController, extractBookmarkCacheableUrls } from '../offlineCache';
+import { isAllowedDuringStudyMode } from './studyMode';
 import type { BrowserToolsWorkspace } from './BrowserToolsWorkspace';
 import { hasLocalVault, saveLocalVault, unlockLocalVault, type VaultRecord } from './localVault';
 
@@ -192,6 +193,22 @@ export class StandaloneBrowserShell {
     this.nativeWebviewEl?.addEventListener('did-stop-loading', () => {
       this.statusEl.textContent = 'Native Chromium page ready';
     });
+    this.nativeWebviewEl?.addEventListener('will-navigate', (event) => {
+      const url = (event as Event & { url?: string }).url ?? '';
+      if (this.studyMode && !isAllowedDuringStudyMode(url)) {
+        event.preventDefault();
+        this.statusEl.textContent = 'Study Mode blocked this link. Open a document or approved study assistant.';
+      }
+    });
+    this.nativeWebviewEl?.addEventListener('new-window', (event) => {
+      const url = (event as Event & { url?: string }).url ?? '';
+      event.preventDefault();
+      if (this.studyMode && !isAllowedDuringStudyMode(url)) {
+        this.statusEl.textContent = 'Study Mode blocked this new window.';
+        return;
+      }
+      this.navigate(url);
+    });
     this.nativeWebviewEl?.addEventListener('page-title-updated', (event) => {
       const title = (event as Event & { title?: string }).title;
       if (title) this.browser.updateActiveTabMetadata(undefined, title);
@@ -215,6 +232,10 @@ export class StandaloneBrowserShell {
 
     this.container.querySelector('#sbsStudyModeBtn')?.addEventListener('click', () => {
       this.studyMode = !this.studyMode;
+      if (this.studyMode && !isAllowedDuringStudyMode(this.browser.getActiveTab().url)) {
+        this.browser.navigateActiveTab('chrome://newtab', false);
+        this.lastFrameKey = '';
+      }
       this.statusEl.textContent = this.studyMode
         ? 'Study Mode ON · General browsing and entertainment video sites are blocked'
         : 'Study Mode OFF · Full browsing restored';
@@ -355,36 +376,7 @@ export class StandaloneBrowserShell {
   }
 
   private isAllowedDuringStudyMode(raw: string): boolean {
-    const value = raw.trim().toLowerCase();
-    if (value.startsWith('chrome://') || value.startsWith('serpent://')) return true;
-    let url: URL;
-    try {
-      url = new URL(value);
-    } catch {
-      return false;
-    }
-    const host = url.hostname.toLowerCase();
-    if (['chatgpt.com', 'chat.openai.com', 'gemini.google.com', 'copilot.microsoft.com'].includes(host)) return true;
-
-    // Study Mode only permits known educational hosts. YouTube is deliberately
-    // narrowed to ordinary watch pages; Shorts, live streams, and feed routes
-    // cannot be opened from the study shell.
-    const educationalHosts = [
-      'khanacademy.org',
-      'ocw.mit.edu',
-      'openstax.org',
-      'edx.org',
-      'coursera.org',
-      'education.nationalgeographic.org',
-      'phet.colorado.edu',
-      'youtube.com',
-      'www.youtube.com',
-    ];
-    const hasEducationalHost = educationalHosts.some((allowedHost) => host === allowedHost || host.endsWith(`.${allowedHost}`));
-    if (!hasEducationalHost) return false;
-    if (url.pathname.includes('/shorts/') || url.pathname.includes('/reels/') || url.pathname.startsWith('/live') || url.pathname.startsWith('/feed')) return false;
-    if (host.endsWith('youtube.com') && url.pathname !== '/watch') return false;
-    return true;
+    return isAllowedDuringStudyMode(raw);
   }
 
   private render(forceFrameReload: boolean): void {
