@@ -67,6 +67,7 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk release-artifacts/SnakeCity-android-debug.apk
           cp android/app/build/outputs/bundle/release/app-release.aab release-artifacts/SnakeCity-android-unsigned.aab
           (cd extensions/studyfish-ai-bridge && zip -qr "$GITHUB_WORKSPACE/release-artifacts/SnakeCity-studyfish-ai-bridge.zip" .)
+          (cd extensions/snakecity-shield && zip -qr "$GITHUB_WORKSPACE/release-artifacts/SnakeCity-shield.zip" .)
           (cd release-artifacts && sha256sum * > SHA256SUMS.txt)
           cat > release-artifacts/RELEASE_NOTES.md <<'EOF'
           SnakeCity release artifacts for the tagged commit.
@@ -74,7 +75,9 @@ jobs:
           The Linux tarball contains the packaged Electron desktop directory.
           The Android debug APK is for device testing. The Android AAB is unsigned
           unless the operator signs it with the project keystore before Play Console
-          submission. The StudyFish ZIP is the material handoff extension.
+          submission. The StudyFish ZIP is the material handoff extension. The
+          Shield ZIP is the bundled Manifest V3 ad/tracker blocker for Chromium
+          desktop.
           EOF
 
       - name: Upload workflow artifacts

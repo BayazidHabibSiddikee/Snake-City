@@ -153,9 +153,16 @@ function startServer() {
 async function createWindow() {
   const root = path.resolve(__dirname, '..');
   const unpackedRoot = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked') : root;
-  const bridgePath = path.join(unpackedRoot, 'extensions', 'studyfish-ai-bridge');
-  if (fs.existsSync(bridgePath)) {
-    await session.defaultSession.extensions.loadExtension(bridgePath, { allowFileAccess: true });
+  const bundledExtensions = ['studyfish-ai-bridge', 'snakecity-shield'];
+  for (const extensionName of bundledExtensions) {
+    const extensionPath = path.join(unpackedRoot, 'extensions', extensionName);
+    if (fs.existsSync(extensionPath)) {
+      try {
+        await session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true });
+      } catch (error) {
+        console.warn(`Could not load bundled extension ${extensionName}:`, error);
+      }
+    }
   }
   const window = new BrowserWindow({
     width: 1440,

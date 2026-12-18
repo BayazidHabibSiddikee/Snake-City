@@ -96,6 +96,7 @@ export class StandaloneBrowserShell {
       <section class="sbs-utility-panel hidden" id="sbsExtensionsPanel">
         <strong>Extensions</strong>
         <span>SnakeCity runs extensions through explicit bridges inside the isolated browser.</span>
+        <div class="sbs-extension-card"><b>SnakeCity Shield</b><small>Bundled Manifest V3 ad and tracker blocker for Chromium desktop</small><a class="sbs-nav-btn" href="/api/browser/extensions/shield/download" download="snakecity-shield.zip">Download extension</a></div>
         <div class="sbs-extension-card"><b>SnakeCity Study Material Bridge</b><small>ChatGPT · Gemini · Copilot material insertion</small><a class="sbs-nav-btn" href="/api/browser/extensions/studyfish/download" download="snakecity-studyfish-ai-bridge.zip">Download extension</a><button type="button" class="sbs-nav-btn" id="sbsExtensionGuideBtn">Setup guide</button></div>
         ${this.isNativeDesktop ? '<div class="sbs-extension-card"><b>Installed extensions</b><div id="sbsInstalledExtensions"><small>Loading…</small></div><small>Only install extensions you trust. The bundled StudyFish bridge is managed by SnakeCity.</small><button type="button" class="sbs-nav-btn" id="sbsInstallExtensionBtn">Choose extension folder</button><span id="sbsExtensionInstallStatus"></span></div>' : '<small>Install additional extensions from the Electron desktop build; the web/PWA build cannot access local extension folders.</small>'}
       </section>
@@ -313,7 +314,7 @@ export class StandaloneBrowserShell {
       this.toggleUtilityPanel('sbsVaultPanel');
     });
     this.container.querySelector('#sbsExtensionGuideBtn')?.addEventListener('click', () => {
-      this.statusEl.textContent = 'Extension guide: load extensions/studyfish-ai-bridge as an unpacked extension in Chrome or Edge.';
+      this.statusEl.textContent = 'Extension guide: load extensions/snakecity-shield or extensions/studyfish-ai-bridge as unpacked extensions in Chrome or Edge.';
     });
     this.container.querySelector('#sbsInstallExtensionBtn')?.addEventListener('click', async () => {
       const status = this.container.querySelector<HTMLElement>('#sbsExtensionInstallStatus');

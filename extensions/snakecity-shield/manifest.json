@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "SnakeCity Shield",
+  "version": "0.1.0",
+  "description": "A small, transparent ad and tracker blocker for the SnakeCity Chromium browser.",
+  "permissions": ["declarativeNetRequest"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "declarative_net_request": {
+    "rule_resources": [
+      { "id": "snakecity-shield-rules", "enabled": true, "path": "rules.json" }
+    ]
+  }
+}

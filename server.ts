@@ -492,6 +492,24 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/browser/extensions/shield/download', (_req: Request, res: Response) => {
+    const extensionRoots = [
+      path.resolve(__dirname, 'extensions', 'snakecity-shield'),
+      path.resolve(process.cwd(), 'extensions', 'snakecity-shield'),
+    ];
+    const extensionRoot = extensionRoots.find((candidate) => fs.existsSync(path.join(candidate, 'manifest.json')));
+    const files = ['manifest.json', 'rules.json', 'README.md'];
+    try {
+      if (!extensionRoot) throw new Error('Extension files unavailable');
+      const archive = zipSync(Object.fromEntries(files.map((file) => [file, strToU8(fs.readFileSync(path.join(extensionRoot, file), 'utf8'))])));
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="snakecity-shield.zip"');
+      res.send(Buffer.from(archive));
+    } catch {
+      res.status(404).send('SnakeCity Shield package is unavailable.');
+    }
+  });
+
   app.get('/api/browser/media-download', async (req: Request, res: Response) => {
     const mediaRate = mediaRateLimiter.check(`media:${getClientIp(req)}`);
     if (!mediaRate.allowed) {
