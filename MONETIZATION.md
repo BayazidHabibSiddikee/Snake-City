@@ -66,3 +66,35 @@ environment for test-mode payments.
 - Keep `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` server-only; never put
   them in Vite variables or commit `.env`.
 - Re-run the production verifier after any payment or domain change.
+
+## Future browser-game ads (approval-gated)
+
+SnakeCity may add Google H5 Games Ads to the browser game only, after the
+publisher has an approved AdSense account and Google grants access to the
+H5 Games Ads / Ad Placement API. Approval is application-based and is not
+guaranteed. Do not load the H5 ads tag or call the API before that approval.
+
+Official setup:
+- [H5 Games Ads application and eligibility](https://developers.google.com/ad-placement/docs/signup)
+- [Ad Placement API](https://developers.google.com/ad-placement/apis)
+
+Implementation rules when this is approved:
+
+- Keep any placements inside the HTML5 game experience, not the Study Center,
+  document tools, general browser, desktop wrapper, or download flow.
+- Use interstitials only at natural breaks (for example, between runs or after
+  a completed level). Pause and mute the game while an interstitial is showing.
+- Rewarded ads must be optional and explicitly initiated by the player. Show
+  the reward prompt only from `beforeReward`; issue the reward only from
+  `adViewed`, never when a player dismisses or skips the ad.
+- Rewards must be usable only inside SnakeCity. They must not be cash, cash-like
+  balances, transferable items, subscription time, Sword Hall Core credits,
+  paid-product entitlements, or anything exchangeable for money, goods, or
+  services.
+- Do not ask players to click ads, and do not place ads next to game controls,
+  navigation, or buttons that could be mistaken for an ad.
+
+The current game economy and persistence model must be reviewed before choosing
+a specific reward. Until that design and Google's approval are in place, the
+existing voluntary supporter contribution remains the only activated
+monetization path.
