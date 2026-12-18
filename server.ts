@@ -23,6 +23,7 @@ import {
 import {
   createStripeCheckoutSession,
   readStripeCheckoutConfig,
+  retrieveStripeCheckoutSession,
   verifyStripeWebhookSignature,
 } from './server/billing.ts';
 
@@ -293,6 +294,37 @@ async function startServer(): Promise<void> {
       res.json({ id: session.id, url: session.url, requestId: randomUUID() });
     } catch {
       res.status(502).json({ error: 'Supporter checkout is temporarily unavailable.' });
+    }
+  });
+
+  app.get('/api/billing/verify-session', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const rate = billingRateLimiter.check(`billing-verify:${clientIp}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Checkout verification rate limit exceeded. Please try again later.' });
+      return;
+    }
+    const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id.trim() : '';
+    if (!sessionId || !/^cs_[A-Za-z0-9_]+$/.test(sessionId)) {
+      res.status(400).json({ error: 'A valid Stripe checkout session id is required.' });
+      return;
+    }
+    const config = readStripeCheckoutConfig();
+    if (!config) {
+      res.status(503).json({ error: 'Supporter checkout is not configured for this deployment.' });
+      return;
+    }
+    try {
+      const session = await retrieveStripeCheckoutSession(config, sessionId);
+      res.json({
+        id: session.id,
+        status: session.status,
+        paymentStatus: session.paymentStatus,
+        supporter: session.supporter,
+      });
+    } catch {
+      res.status(502).json({ error: 'Checkout status is temporarily unavailable.' });
     }
   });
 

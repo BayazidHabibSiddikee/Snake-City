@@ -24,10 +24,14 @@ the Gemini server integration or a supporter checkout link.
 Paddle, PayPal, or another provider. For a server-owned Stripe Checkout flow, set
 `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_SUCCESS_URL`,
 `STRIPE_CANCEL_URL`, and `STRIPE_WEBHOOK_SECRET` in the server environment, then
-set `VITE_SERVER_CHECKOUT_ENABLED=true` at build time. The server verifies Stripe
-webhook signatures and rate-limits session creation; entitlement fulfillment,
-refunds, taxes, and supporter-account records still require operator policy and
-integration before public monetization.
+set `VITE_SERVER_CHECKOUT_ENABLED=true` at build time. Set the success URL to
+include Stripe's `{CHECKOUT_SESSION_ID}` placeholder, for example
+`https://your-domain.example/?checkout=success&session_id={CHECKOUT_SESSION_ID}`.
+The server verifies webhook signatures, rate-limits checkout calls, and verifies
+the paid session on return at `/api/billing/verify-session`; it deliberately does
+not expose customer email or pretend to provide account entitlements. Refunds,
+taxes, supporter-account records, and any paid feature gating still require an
+operator policy and identity integration before public monetization.
 
 The production liveness endpoint is `/api/healthz`; use it for a reverse proxy,
 container orchestrator, or uptime monitor. It returns JSON and does not expose

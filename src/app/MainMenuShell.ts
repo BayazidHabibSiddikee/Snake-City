@@ -301,6 +301,7 @@ export class MainMenuShell {
           <span>Secure Proxy Shield</span>
           <span aria-hidden="true">·</span>
           <span>Offline Service Worker Cache</span>
+          <span id="scmCheckoutStatus" class="scm-checkout-status hidden" aria-live="polite"></span>
           ${hasSupporterCheckout() ? `<span aria-hidden="true">·</span><a class="scm-support-link" href="${SUPPORTER_CHECKOUT_URL}" target="_blank" rel="noopener noreferrer">Support SnakeCity</a>` : ''}
           ${!hasSupporterCheckout() && hasServerCheckout() ? '<span aria-hidden="true">·</span><button class="scm-support-link scm-support-button" id="scmSupportBtn" type="button">Support SnakeCity</button>' : ''}
         </footer>
@@ -309,6 +310,7 @@ export class MainMenuShell {
 
     this.root.innerHTML = '';
     this.root.appendChild(this.container);
+    void this.verifyCheckoutReturn();
 
     const enterWorld = () => {
       if (this.destroyed) return;
@@ -392,6 +394,29 @@ export class MainMenuShell {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     });
+  }
+
+  private async verifyCheckoutReturn(): Promise<void> {
+    if (typeof window === 'undefined' || this.destroyed) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('checkout') !== 'success') return;
+    const status = this.container.querySelector<HTMLElement>('#scmCheckoutStatus');
+    if (!status) return;
+    const sessionId = params.get('session_id')?.trim() ?? '';
+    status.classList.remove('hidden');
+    if (!sessionId) {
+      status.textContent = 'Thanks for supporting SnakeCity.';
+      return;
+    }
+    status.textContent = 'Confirming your supporter checkout…';
+    try {
+      const response = await fetch(`/api/billing/verify-session?session_id=${encodeURIComponent(sessionId)}`);
+      const payload = (await response.json().catch(() => ({}))) as { supporter?: unknown };
+      if (!response.ok || payload.supporter !== true) throw new Error('Checkout is not paid');
+      status.textContent = 'Supporter checkout confirmed. Thank you for backing SnakeCity.';
+    } catch {
+      status.textContent = 'Checkout return received. Your payment may still be processing.';
+    }
   }
 
   private async openGlobalLeaderboard(): Promise<void> {

@@ -12301,6 +12301,12 @@ button:active {
   opacity: 0.72;
 }
 
+.scm-checkout-status {
+  flex-basis: 100%;
+  text-align: center;
+  color: #c9f3d9;
+}
+
 /* Loading Transition & Startup Recovery Overlay */
 .scm-loading-overlay {
   position: fixed;

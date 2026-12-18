@@ -12,6 +12,13 @@ export interface StripeCheckoutResult {
   url: string;
 }
 
+export interface StripeCheckoutSessionSummary {
+  id: string;
+  status: string | null;
+  paymentStatus: string | null;
+  supporter: boolean;
+}
+
 export function readStripeCheckoutConfig(env: NodeJS.ProcessEnv = process.env): StripeCheckoutConfig | null {
   const secretKey = env.STRIPE_SECRET_KEY?.trim() ?? '';
   const priceId = env.STRIPE_PRICE_ID?.trim() ?? '';
@@ -56,6 +63,39 @@ export async function createStripeCheckoutSession(config: StripeCheckoutConfig):
     throw new Error(reason);
   }
   return { id: payload.id, url: payload.url };
+}
+
+export function isStripeCheckoutSessionId(value: string): boolean {
+  return /^cs_[A-Za-z0-9_]+$/.test(value);
+}
+
+export async function retrieveStripeCheckoutSession(
+  config: StripeCheckoutConfig,
+  sessionId: string,
+): Promise<StripeCheckoutSessionSummary> {
+  if (!isStripeCheckoutSessionId(sessionId)) throw new Error('Invalid Stripe checkout session id.');
+  const response = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${config.secretKey}` },
+    signal: AbortSignal.timeout(12_000),
+  });
+  const payload = (await response.json().catch(() => ({}))) as {
+    id?: unknown;
+    status?: unknown;
+    payment_status?: unknown;
+    error?: { message?: unknown };
+  };
+  if (!response.ok || payload.id !== sessionId) {
+    const reason = typeof payload.error?.message === 'string' ? payload.error.message : 'Stripe rejected the session lookup.';
+    throw new Error(reason);
+  }
+  const paymentStatus = typeof payload.payment_status === 'string' ? payload.payment_status : null;
+  return {
+    id: sessionId,
+    status: typeof payload.status === 'string' ? payload.status : null,
+    paymentStatus,
+    supporter: paymentStatus === 'paid',
+  };
 }
 
 function parseStripeSignatureHeader(header: string): { timestamp: number; signatures: string[] } | null {
