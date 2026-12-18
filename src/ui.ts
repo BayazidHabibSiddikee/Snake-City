@@ -37,8 +37,7 @@ import {
   extractHistoryHost,
   groupHistoryByTimeBucket,
 } from './browser';
-import { BrowserToolsWorkspace } from './browser/BrowserToolsWorkspace';
-import { getToolsRouteForId, parseToolsRoute } from './browserTools';
+import { getToolsRouteForId, parseToolsRoute, type BrowserToolId } from './browserTools';
 import { ComplimentNotice, FloatingTauntNotice } from './compliments';
 import {
   CombatLogTracker,
@@ -179,6 +178,11 @@ import {
   type PhotoFilterId,
 } from './photoMode';
 
+interface PortalToolsWorkspaceHandle {
+  setActiveTool(tool: BrowserToolId, notify?: boolean): void;
+  destroy(): void;
+}
+
 function formatElapsedTime(totalSeconds: number): string {
   const secs = Math.max(0, Math.floor(totalSeconds));
   const hrs = Math.floor(secs / 3600);
@@ -306,7 +310,8 @@ export class GameUI {
   private chromiumSettingsPanelEl!: HTMLElement;
   private chromiumToolsBtn!: HTMLButtonElement;
   private chromiumToolsPanelEl!: HTMLElement;
-  private portalToolsWorkspace: BrowserToolsWorkspace | null = null;
+  private portalToolsWorkspace: PortalToolsWorkspaceHandle | null = null;
+  private portalToolsWorkspaceLoading: Promise<void> | null = null;
   private chromiumLoadingBarEl!: HTMLElement;
   private chromiumViewportFrame!: HTMLIFrameElement;
   private chromiumStatusTextEl!: HTMLElement;
@@ -2311,22 +2316,6 @@ export class GameUI {
     this.chromiumViewportFrame = uiLayer.querySelector('#chromiumViewportFrame')!;
     this.chromiumStatusTextEl = uiLayer.querySelector('#chromiumStatusText')!;
 
-    this.portalToolsWorkspace?.destroy();
-    this.portalToolsWorkspace = new BrowserToolsWorkspace(this.chromiumToolsPanelEl, {
-      onStatus: (msg) => {
-        if (!this.portalBrowserModal.classList.contains('hidden')) {
-          this.chromiumStatusTextEl.textContent = msg;
-        }
-      },
-      onToolRouteChange: (toolId) => {
-        const targetRoute = getToolsRouteForId(toolId);
-        if (this.game.portalBrowser.getActiveTab().url !== targetRoute) {
-          this.game.portalBrowser.navigateActiveTab(targetRoute, false);
-          this.renderPortalChromiumBrowser(false);
-        }
-      },
-      getCultivationTelemetry: () => this.buildLiveCultivationTelemetrySnapshot(),
-    });
     this.chromiumOfflineTagEl = uiLayer.querySelector('#chromiumOfflineTag')!;
     this.offlineStatusBannerEl = uiLayer.querySelector('#offlineStatusBanner')!;
     this.iosInstallModalEl = uiLayer.querySelector('#iosInstallModal')!;
@@ -10770,6 +10759,42 @@ export class GameUI {
     }
   }
 
+  private async ensurePortalToolsWorkspace(
+    toolsRoute: BrowserToolId,
+  ): Promise<void> {
+    if (this.portalToolsWorkspace) {
+      this.portalToolsWorkspace.setActiveTool(toolsRoute, false);
+      return;
+    }
+
+    if (!this.portalToolsWorkspaceLoading) {
+      this.portalToolsWorkspaceLoading = import('./browser/BrowserToolsWorkspace')
+        .then(({ BrowserToolsWorkspace: Workspace }) => {
+          this.portalToolsWorkspace = new Workspace(this.chromiumToolsPanelEl, {
+            onStatus: (msg) => {
+              if (!this.portalBrowserModal.classList.contains('hidden')) {
+                this.chromiumStatusTextEl.textContent = msg;
+              }
+            },
+            onToolRouteChange: (toolId) => {
+              const targetRoute = getToolsRouteForId(toolId);
+              if (this.game.portalBrowser.getActiveTab().url !== targetRoute) {
+                this.game.portalBrowser.navigateActiveTab(targetRoute, false);
+                this.renderPortalChromiumBrowser(false);
+              }
+            },
+            getCultivationTelemetry: () => this.buildLiveCultivationTelemetrySnapshot(),
+          });
+          this.portalToolsWorkspace.setActiveTool(toolsRoute, false);
+        })
+        .finally(() => {
+          this.portalToolsWorkspaceLoading = null;
+        });
+    }
+
+    await this.portalToolsWorkspaceLoading;
+  }
+
   private renderPortalChromiumBrowser(forceReloadIframe = false): void {
     const mgr = this.game.portalBrowser;
     const settings = mgr.getSettings();
@@ -10854,7 +10879,7 @@ export class GameUI {
       this.renderBrowserSettingsPanel();
     }
     if (showToolsPanel && toolsRoute) {
-      this.portalToolsWorkspace?.setActiveTool(toolsRoute, false);
+      void this.ensurePortalToolsWorkspace(toolsRoute);
     }
 
     this.chromiumTabListEl.innerHTML = allTabs
