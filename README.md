@@ -33,6 +33,9 @@ The production liveness endpoint is `/api/healthz`; use it for a reverse proxy,
 container orchestrator, or uptime monitor. It returns JSON and does not expose
 secrets or require authentication.
 
+Run `npm run docker:smoke` to build the production image, start it on a temporary
+port, and verify both `/api/healthz` and the application shell before deployment.
+
 Before public launch, replace `PRIVACY.md` and `TERMS.md` with reviewed legal
 documents and configure moderation, backups, domain/TLS, and a production room
 server for multiplayer.

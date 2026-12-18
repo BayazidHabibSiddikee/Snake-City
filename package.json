@@ -17,6 +17,7 @@
     "android:sync": "npm run build && npx cap sync android",
     "android:debug": "npm run android:sync && cd android && ./gradlew assembleDebug --no-daemon",
     "android:bundle": "npm run android:sync && cd android && ./gradlew bundleRelease --no-daemon",
+    "docker:smoke": "bash scripts/docker-smoke.sh",
     "start": "node server/index.js",
     "build": "vite build",
     "preview": "vite preview",

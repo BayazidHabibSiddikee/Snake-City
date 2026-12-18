@@ -40,6 +40,9 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
+      - name: Smoke test production Docker image
+        run: npm run docker:smoke
+
       - name: Package desktop smoke target
         run: npm run desktop:dir
 

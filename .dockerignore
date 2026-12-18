@@ -1,5 +1,6 @@
 node_modules
 dist
+android
 .git
 .github
 coverage
@@ -7,6 +8,6 @@ coverage
 .env
 .env.*
 !.env.example
-android/.gradle
-android/app/build
-public/assets/aistudio
+desktop/linux-unpacked
+*.AppImage
+*.tar.gz
