@@ -124,4 +124,6 @@ For repeatable signing in GitHub Actions, run the manual **SnakeCity Android
 release** workflow after adding `ANDROID_KEYSTORE_BASE64`,
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` as
 repository secrets. The workflow uploads the signed AAB as an artifact and never
-commits the keystore.
+commits the keystore. To attach it to an existing GitHub release, provide that
+release tag in the workflow's optional `release_tag` input; the workflow also
+uploads `SHA256SUMS-android-signed.txt` beside the AAB.

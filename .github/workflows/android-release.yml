@@ -1,11 +1,21 @@
 name: SnakeCity Android release
 
-on:
+"on":
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional existing GitHub release tag to attach the signed AAB to
+        required: false
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
   signed-bundle:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -51,8 +61,30 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew bundleRelease --no-daemon
 
+      - name: Assemble signed release artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          cp android/app/build/outputs/bundle/release/app-release.aab \
+            release-artifacts/SnakeCity-android-signed.aab
+          (cd release-artifacts && sha256sum SnakeCity-android-signed.aab > SHA256SUMS-android-signed.txt)
+
       - name: Upload signed AAB for Play Console submission
         uses: actions/upload-artifact@v4
         with:
-          name: snakecity-release-aab
-          path: android/app/build/outputs/bundle/release/app-release.aab
+          name: snakecity-release-aab-${{ github.run_number }}
+          path: release-artifacts/
+
+      - name: Attach signed AAB to an existing GitHub release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$RELEASE_TAG" \
+            release-artifacts/SnakeCity-android-signed.aab \
+            release-artifacts/SHA256SUMS-android-signed.txt \
+            --repo "$GITHUB_REPOSITORY" --clobber
