@@ -59,4 +59,18 @@ describe('Runtime boot & interactive overlay safety', () => {
       assert.match(block, /pointer-events:\s*auto;/, `${sel} must set pointer-events: auto`);
     }
   });
+
+  it('keeps the in-game pause menu focused while preserving advanced tools behind disclosure', () => {
+    const ui = fs.readFileSync(path.resolve('src/ui.ts'), 'utf8');
+    const pauseStart = ui.indexOf('<!-- PAUSE MODAL -->');
+    const pauseEnd = ui.indexOf('<!-- PORTAL LOOT RELIQUARY MODAL -->', pauseStart);
+    assert.ok(pauseStart >= 0 && pauseEnd > pauseStart, 'Expected pause modal source block');
+    const pause = ui.slice(pauseStart, pauseEnd);
+    assert.match(pause, /class="modal-actions pause-quick-actions"/);
+    assert.match(pause, /id="pausePortalBrowserBtn"/);
+    assert.match(pause, /id="pauseMultiplayerArenaBtn"/);
+    assert.match(pause, /<details class="pause-advanced-tools">/);
+    assert.match(pause, /id="pauseGlobalRankingBtn"/);
+    assert.equal((pause.match(/<button\b/g) ?? []).length, 19, 'Pause controls should not duplicate or grow unexpectedly');
+  });
 });

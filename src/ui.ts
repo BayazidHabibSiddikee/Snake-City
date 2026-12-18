@@ -1391,26 +1391,34 @@ export class GameUI {
       <div class="modal-backdrop hidden" id="pauseModal">
         <div class="modal-card">
           <h2 class="modal-title">Expedition Paused</h2>
-          <p class="modal-sub">Catch your breath above the valley, inspect your Humanity Path stats, or review your expedition.</p>
-          <div class="modal-actions">
+          <p class="modal-sub">Catch your breath, choose your next destination, or return to the mountain.</p>
+          <div class="modal-actions pause-quick-actions">
             <button type="button" class="primary-cta" id="resumeBtn">Resume</button>
-            <button type="button" class="secondary-cta" id="pauseGlobalRankingBtn">Global Rankings (L)</button>
-            <button type="button" class="secondary-cta" id="pausePortalAtlasBtn">Portal Memory Atlas (P)</button>
-            <button type="button" class="secondary-cta" id="pauseFoundryConsoleBtn">Soul Foundry &amp; Disciplines (O)</button>
             <button type="button" class="secondary-cta" id="pausePortalBrowserBtn">Portal Browser (G)</button>
-            <button type="button" class="secondary-cta" id="pauseLootReliquaryBtn">Loot Reliquary (I)</button>
-            <button type="button" class="secondary-cta" id="pauseSoulEchoArenaBtn">Soul Echo Arena (F2)</button>
             <button type="button" class="secondary-cta" id="pauseMultiplayerArenaBtn">1v1 Battle Arena (Multiplayer)</button>
-            <button type="button" class="ghost-btn hidden" id="pauseExitArenaBtn">Exit Spectral Arena</button>
-            <button type="button" class="secondary-cta" id="pausePhotoModeBtn">Cinematic Photo Mode (F6)</button>
-            <button type="button" class="secondary-cta" id="pauseVfxEditorBtn">Qi &amp; Elemental VFX Studio (F7)</button>
-            <button type="button" class="secondary-cta" id="pauseSoulArchivesBtn">Soul Clan Archives (N)</button>
-            <button type="button" class="secondary-cta" id="pauseSettingsBtn">Settings</button>
-            <button type="button" class="secondary-cta" id="pauseBestiaryBtn">Bestiary Catalog</button>
             <button type="button" class="secondary-cta" id="pauseSummaryBtn">Humanity Path Summary</button>
-            <button type="button" class="secondary-cta" id="pauseJourneyBtn">12-Stage Journey</button>
-            <button type="button" class="secondary-cta" id="pauseRestartBtn">Respawn at Checkpoint</button>
-            <button type="button" class="secondary-cta" id="pauseBuilderBtn">Edit Mountain</button>
+            <button type="button" class="secondary-cta" id="pauseSettingsBtn">Settings</button>
+          </div>
+          <details class="pause-advanced-tools">
+            <summary>More expedition tools</summary>
+            <p class="pause-advanced-hint">Progress, discoveries, and creative tools stay here so the core pause menu stays focused.</p>
+            <div class="modal-actions pause-advanced-actions">
+              <button type="button" class="secondary-cta" id="pauseGlobalRankingBtn">Global Rankings (L)</button>
+              <button type="button" class="secondary-cta" id="pausePortalAtlasBtn">Portal Memory Atlas (P)</button>
+              <button type="button" class="secondary-cta" id="pauseFoundryConsoleBtn">Soul Foundry &amp; Disciplines (O)</button>
+              <button type="button" class="secondary-cta" id="pauseLootReliquaryBtn">Loot Reliquary (I)</button>
+              <button type="button" class="secondary-cta" id="pauseSoulEchoArenaBtn">Soul Echo Arena (F2)</button>
+            <button type="button" class="ghost-btn hidden" id="pauseExitArenaBtn">Exit Spectral Arena</button>
+              <button type="button" class="secondary-cta" id="pausePhotoModeBtn">Cinematic Photo Mode (F6)</button>
+              <button type="button" class="secondary-cta" id="pauseVfxEditorBtn">Qi &amp; Elemental VFX Studio (F7)</button>
+              <button type="button" class="secondary-cta" id="pauseSoulArchivesBtn">Soul Clan Archives (N)</button>
+              <button type="button" class="secondary-cta" id="pauseBestiaryBtn">Bestiary Catalog</button>
+              <button type="button" class="secondary-cta" id="pauseJourneyBtn">12-Stage Journey</button>
+              <button type="button" class="secondary-cta" id="pauseRestartBtn">Respawn at Checkpoint</button>
+              <button type="button" class="secondary-cta" id="pauseBuilderBtn">Edit Mountain</button>
+            </div>
+          </details>
+          <div class="modal-actions pause-exit-actions">
             <button type="button" class="ghost-btn" id="pauseTitleBtn">Main Menu</button>
           </div>
         </div>
