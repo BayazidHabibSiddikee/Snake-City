@@ -234,6 +234,7 @@ function buildTauntPrompt(body: TauntRequestBody): string {
 
 async function startServer(): Promise<void> {
   const app = express();
+  let isReady = false;
   app.disable('x-powered-by');
   const trustedProxyHops = Math.max(0, Math.min(4, Number(process.env.TRUST_PROXY_HOPS || 0) || 0));
   app.set('trust proxy', trustedProxyHops > 0 ? trustedProxyHops : false);
@@ -244,6 +245,13 @@ async function startServer(): Promise<void> {
       service: 'snakecity',
       mode: IS_PROD ? 'production' : 'development',
       version: process.env.npm_package_version || '0.1.0',
+    });
+  });
+
+  app.get('/api/readyz', (_req: Request, res: Response) => {
+    res.status(isReady ? 200 : 503).json({
+      status: isReady ? 'ready' : 'starting',
+      service: 'snakecity',
     });
   });
 
@@ -841,9 +849,27 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   const httpServer = http.createServer(app);
-  attachArenaWebSocketServer(httpServer);
+  const arenaHandle = attachArenaWebSocketServer(httpServer);
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    isReady = false;
+    console.log(`Received ${signal}; draining SnakeCity server.`);
+    arenaHandle.close();
+    httpServer.close((error) => {
+      if (error) {
+        console.error('Failed to close SnakeCity server cleanly:', error);
+        process.exitCode = 1;
+      }
+    });
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 
   httpServer.listen(PORT, '0.0.0.0', () => {
+    isReady = true;
     console.log(`Serpent Peaks server running on http://0.0.0.0:${PORT}`);
   });
 }

@@ -469,6 +469,12 @@ export function attachArenaWebSocketServer(
     }
   };
 
+  const cleanupFileTransfersForSender = (senderId: string) => {
+    for (const [transferId, transfer] of fileTransfers.entries()) {
+      if (transfer.senderId === senderId) fileTransfers.delete(transferId);
+    }
+  };
+
   const broadcastFileMessage = (room: ArenaRoom, senderId: string, msg: ArenaServerMessage) => {
     for (const p of room.players) {
       if (p && p.clientId !== senderId) sendToClient(clients.get(p.clientId), msg);
@@ -629,6 +635,7 @@ export function attachArenaWebSocketServer(
   };
 
   const removeClientFromRoom = (client: ConnectedClient, reason = 'Opponent left the arena.') => {
+    cleanupFileTransfersForSender(client.id);
     const code = client.roomCode;
     if (!code) return;
     client.roomCode = null;
@@ -1591,6 +1598,7 @@ export function attachArenaWebSocketServer(
       clearInterval(matchmakingTimer);
       clearInterval(tickTimer);
       clearInterval(fileCleanupTimer);
+      fileTransfers.clear();
       for (const client of clients.values()) {
         client.ws.close();
       }
