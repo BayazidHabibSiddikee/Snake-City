@@ -20,6 +20,7 @@
     "docker:smoke": "bash scripts/docker-smoke.sh",
     "deploy:smoke": "bash scripts/public-deploy-smoke.sh",
     "verify:production-config": "node scripts/verify-production-config.mjs",
+    "verify:release": "node scripts/verify-release-assets.mjs",
     "start": "node server/index.js",
     "build": "vite build",
     "preview": "vite preview",

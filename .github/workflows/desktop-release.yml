@@ -120,6 +120,14 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 30); do
             if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+                --pattern SHA256SUMS.txt --dir release-artifacts --clobber
+              (cd release-artifacts && sha256sum \
+                SnakeCity-linux-x64.AppImage \
+                SnakeCity-windows-x64-setup.exe \
+                SnakeCity-windows-x64-portable.exe \
+                SnakeCity-macos-x64.dmg \
+                SnakeCity-macos-x64.zip >> SHA256SUMS.txt)
               gh release upload "$RELEASE_TAG" release-artifacts/* \
                 --repo "$GITHUB_REPOSITORY" --clobber
               exit 0
