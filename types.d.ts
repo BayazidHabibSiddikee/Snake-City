@@ -46,6 +46,14 @@ interface Window {
   readonly snakeCityDesktop?: {
     readonly isElectron: boolean;
     readonly nativeWebview: boolean;
+    readonly installExtension: () => Promise<{
+      readonly ok: boolean;
+      readonly canceled?: boolean;
+      readonly name?: string;
+      readonly id?: string;
+      readonly alreadyLoaded?: boolean;
+      readonly error?: string;
+    }>;
   };
 }
 

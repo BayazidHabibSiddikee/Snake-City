@@ -31,6 +31,9 @@ jobs:
       - name: Verify StudyFish extension syntax
         run: node --check extensions/studyfish-ai-bridge/content.js
 
+      - name: Verify desktop Electron entrypoints
+        run: node --check desktop/main.cjs && node --check desktop/preload.cjs
+
       - name: Run automated unit & security test suites
         run: npm test
 

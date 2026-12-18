@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,6 +7,70 @@ const http = require('node:http');
 const port = Number(process.env.SNAKECITY_PORT || 3111);
 const serverUrl = process.env.SNAKECITY_URL || `http://127.0.0.1:${port}/?mode=browser`;
 let serverProcess = null;
+const loadedExtensionPaths = new Map();
+
+function extensionRegistryPath() {
+  return path.join(app.getPath('userData'), 'installed-extensions.json');
+}
+
+function readExtensionRegistry() {
+  try {
+    const value = JSON.parse(fs.readFileSync(extensionRegistryPath(), 'utf8'));
+    return Array.isArray(value) ? value.filter((item) => typeof item === 'string').slice(0, 20) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeExtensionRegistry(paths) {
+  try {
+    fs.mkdirSync(path.dirname(extensionRegistryPath()), { recursive: true });
+    fs.writeFileSync(extensionRegistryPath(), `${JSON.stringify([...new Set(paths)].slice(0, 20), null, 2)}\n`, 'utf8');
+  } catch (error) {
+    console.error('Could not persist browser extension registry:', error);
+  }
+}
+
+function inspectExtensionDirectory(extensionPath) {
+  const manifestPath = path.join(extensionPath, 'manifest.json');
+  try {
+    const stat = fs.statSync(extensionPath);
+    if (!stat.isDirectory()) return { ok: false, error: 'Choose an unpacked extension folder.' };
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (![2, 3].includes(manifest.manifest_version)) return { ok: false, error: 'Only Manifest V2 or V3 extensions are supported.' };
+    if (typeof manifest.name !== 'string' || !manifest.name.trim() || typeof manifest.version !== 'string') {
+      return { ok: false, error: 'The selected folder has an invalid Chrome extension manifest.' };
+    }
+    return { ok: true, name: manifest.name.trim(), version: manifest.version.trim() };
+  } catch {
+    return { ok: false, error: 'The selected folder does not contain a readable manifest.json.' };
+  }
+}
+
+async function loadUnpackedExtension(extensionPath, persist = true) {
+  const absolutePath = path.resolve(extensionPath);
+  const inspected = inspectExtensionDirectory(absolutePath);
+  if (!inspected.ok) return inspected;
+  const existing = [...loadedExtensionPaths.values()].find((item) => item.path === absolutePath);
+  if (existing) return { ok: true, name: existing.name, id: existing.id, alreadyLoaded: true };
+  try {
+    const extension = await session.defaultSession.extensions.loadExtension(absolutePath, { allowFileAccess: false });
+    loadedExtensionPaths.set(extension.id, { id: extension.id, name: inspected.name, path: absolutePath });
+    if (persist) writeExtensionRegistry([...readExtensionRegistry(), absolutePath]);
+    return { ok: true, name: inspected.name, id: extension.id };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message.slice(0, 240) : 'Electron could not load this extension.' };
+  }
+}
+
+async function installExtensionFromDialog() {
+  const result = await dialog.showOpenDialog({
+    title: 'Install unpacked Chromium extension',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
+  return loadUnpackedExtension(result.filePaths[0]);
+}
 
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', (event, webPreferences, params) => {
@@ -93,7 +157,12 @@ async function createWindow() {
 
 app.whenReady().then(async () => {
   try {
+    ipcMain.handle('snakecity:install-extension', installExtensionFromDialog);
     await startServer();
+    for (const extensionPath of readExtensionRegistry()) {
+      const result = await loadUnpackedExtension(extensionPath, false);
+      if (!result.ok) console.warn(`Skipping unavailable extension ${extensionPath}: ${result.error}`);
+    }
     await createWindow();
   } catch (error) {
     console.error(error);

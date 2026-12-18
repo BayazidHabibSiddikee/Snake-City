@@ -97,6 +97,7 @@ export class StandaloneBrowserShell {
         <strong>Extensions</strong>
         <span>SnakeCity runs extensions through explicit bridges inside the isolated browser.</span>
         <div class="sbs-extension-card"><b>SnakeCity Study Material Bridge</b><small>ChatGPT · Gemini · Copilot material insertion</small><a class="sbs-nav-btn" href="/api/browser/extensions/studyfish/download" download="snakecity-studyfish-ai-bridge.zip">Download extension</a><button type="button" class="sbs-nav-btn" id="sbsExtensionGuideBtn">Setup guide</button></div>
+        ${this.isNativeDesktop ? '<div class="sbs-extension-card"><b>Install another extension</b><small>Loads an unpacked Manifest V2/V3 extension into this Chromium profile and remembers it for future launches.</small><button type="button" class="sbs-nav-btn" id="sbsInstallExtensionBtn">Choose extension folder</button><span id="sbsExtensionInstallStatus">Only install extensions you trust.</span></div>' : '<small>Install additional extensions from the Electron desktop build; the web/PWA build cannot access local extension folders.</small>'}
       </section>
       <section class="sbs-utility-panel hidden" id="sbsVaultPanel">
         <strong>Local Password Vault</strong>
@@ -311,6 +312,23 @@ export class StandaloneBrowserShell {
     });
     this.container.querySelector('#sbsExtensionGuideBtn')?.addEventListener('click', () => {
       this.statusEl.textContent = 'Extension guide: load extensions/studyfish-ai-bridge as an unpacked extension in Chrome or Edge.';
+    });
+    this.container.querySelector('#sbsInstallExtensionBtn')?.addEventListener('click', async () => {
+      const status = this.container.querySelector<HTMLElement>('#sbsExtensionInstallStatus');
+      if (status) status.textContent = 'Choose an unpacked extension folder…';
+      try {
+        const result = await window.snakeCityDesktop?.installExtension();
+        if (!result || result.canceled) {
+          if (status) status.textContent = 'Installation canceled.';
+        } else if (result.ok) {
+          if (status) status.textContent = `Loaded ${result.name ?? 'extension'}${result.alreadyLoaded ? ' (already loaded)' : ''}.`;
+          this.statusEl.textContent = `Extension loaded: ${result.name ?? 'Chromium extension'}`;
+        } else {
+          if (status) status.textContent = result.error ?? 'Could not load that extension.';
+        }
+      } catch {
+        if (status) status.textContent = 'Extension installation is unavailable in this desktop session.';
+      }
     });
     this.container.querySelector('#sbsVaultUnlockForm')?.addEventListener('submit', async (event) => {
       event.preventDefault();

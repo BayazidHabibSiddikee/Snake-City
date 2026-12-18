@@ -62,6 +62,12 @@ operator step. On desktop, external pages use Electron's native Chromium
 `webview` with extension loading; the PWA/browser fallback keeps the sandboxed
 iframe and hardened proxy path.
 
+The desktop browser's **Extensions** panel can load an unpacked Manifest V2 or V3
+extension folder through the native Chromium session. Installed folders are
+remembered in the desktop user's profile and loaded on later launches. Only load
+extensions from sources you trust; the app does not claim to vet third-party
+extension permissions. Packed `.crx` files still need to be unpacked first.
+
 ## Android debug build
 
 The Capacitor Android project is checked in with its Gradle wrapper. Build the
