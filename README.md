@@ -45,6 +45,8 @@ For a public HTTPS deployment with automatic certificate renewal, use the
 separate Caddy profile documented in [`deploy/README.md`](deploy/README.md).
 It keeps the app container private on the Docker network and forwards both
 normal browser requests and arena WebSockets through Caddy.
+Run `npm run deploy:smoke` to validate the public Compose profile and Caddy
+configuration without starting a public server.
 
 Before public launch, replace `PRIVACY.md` and `TERMS.md` with reviewed legal
 documents and configure moderation, backups, domain/TLS, and a production room

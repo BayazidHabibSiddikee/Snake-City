@@ -43,6 +43,9 @@ jobs:
       - name: Smoke test production Docker image
         run: npm run docker:smoke
 
+      - name: Validate public HTTPS deployment profile
+        run: npm run deploy:smoke
+
       - name: Package desktop smoke target
         run: npm run desktop:dir
 
