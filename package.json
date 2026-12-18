@@ -65,16 +65,20 @@
     "productName": "SnakeCity",
     "icon": "public/icons/icon-512.png",
     "asar": true,
+    "asarUnpack": [
+      "node_modules/tsx/**/*",
+      "extensions/studyfish-ai-bridge/**/*"
+    ],
     "files": [
       "desktop/**/*",
       "dist/**/*",
       "server.ts",
       "server/**/*",
+      "src/**/*",
       "public/**/*",
       "extensions/studyfish-ai-bridge/**/*",
       "package.json",
       "!android{,/**/*}",
-      "!src{,/**/*}",
       "!tests{,/**/*}",
       "!coverage{,/**/*}"
     ],

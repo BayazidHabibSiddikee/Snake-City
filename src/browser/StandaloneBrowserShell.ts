@@ -21,6 +21,8 @@ export class StandaloneBrowserShell {
   private readonly toolsBtnEl: HTMLButtonElement;
   private readonly proxyBtnEl: HTMLButtonElement;
   private readonly iframeEl: HTMLIFrameElement;
+  private readonly nativeWebviewEl: HTMLElement | null;
+  private readonly isNativeDesktop: boolean;
   private readonly toolsPanelEl: HTMLDivElement;
   private toolsWorkspace: BrowserToolsWorkspace | null = null;
   private readonly statusEl: HTMLSpanElement;
@@ -39,6 +41,7 @@ export class StandaloneBrowserShell {
     this.root = root;
     this.onEnterGameWorld = onEnterGameWorld;
     this.onReturnToMainMenu = onReturnToMainMenu;
+    this.isNativeDesktop = Boolean(window.snakeCityDesktop?.nativeWebview);
 
     this.container = document.createElement('div');
     this.container.className = 'standalone-browser-shell';
@@ -110,6 +113,7 @@ export class StandaloneBrowserShell {
           sandbox="allow-scripts allow-forms allow-popups"
           referrerpolicy="no-referrer"
         ></iframe>
+        ${this.isNativeDesktop ? '<webview id="sbsNativeViewport" class="sbs-viewport hidden" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>' : ''}
       </main>
       <footer class="sbs-statusbar">
         <span id="sbsStatusText">Portal Browser Ready · Opaque Sandbox Isolation Active</span>
@@ -130,6 +134,7 @@ export class StandaloneBrowserShell {
     this.toolsBtnEl = this.container.querySelector('#sbsToolsBtn')!;
     this.proxyBtnEl = this.container.querySelector('#sbsProxyBtn')!;
     this.iframeEl = this.container.querySelector('#sbsViewport')!;
+    this.nativeWebviewEl = this.container.querySelector('#sbsNativeViewport');
     this.toolsPanelEl = this.container.querySelector('#sbsToolsPanel')!;
     this.statusEl = this.container.querySelector('#sbsStatusText')!;
 
@@ -180,6 +185,23 @@ export class StandaloneBrowserShell {
       }
     };
     window.addEventListener('message', this.messageHandler);
+
+    this.nativeWebviewEl?.addEventListener('did-start-loading', () => {
+      this.statusEl.textContent = 'Native Chromium page loading…';
+    });
+    this.nativeWebviewEl?.addEventListener('did-stop-loading', () => {
+      this.statusEl.textContent = 'Native Chromium page ready';
+    });
+    this.nativeWebviewEl?.addEventListener('page-title-updated', (event) => {
+      const title = (event as Event & { title?: string }).title;
+      if (title) this.browser.updateActiveTabMetadata(undefined, title);
+      this.render(false);
+    });
+    this.nativeWebviewEl?.addEventListener('did-navigate', (event) => {
+      const url = (event as Event & { url?: string }).url;
+      if (url) this.browser.updateActiveTabMetadata(url);
+      this.render(false);
+    });
 
     this.render(true);
     void this.initOfflineCache();
@@ -311,7 +333,13 @@ export class StandaloneBrowserShell {
     this.container.querySelectorAll<HTMLButtonElement>('[data-media-action]').forEach((button) => {
       button.addEventListener('click', () => {
         const action = button.dataset.mediaAction;
-        if (action) this.iframeEl.contentWindow?.postMessage({ type: 'SERPENT_MEDIA_CONTROL', action, bridgeToken: this.browser.getBridgeToken() }, '*');
+        if (!action) return;
+        if (this.nativeWebviewEl) {
+          const command = JSON.stringify(action);
+          void (this.nativeWebviewEl as HTMLElement & { executeJavaScript?: (code: string) => Promise<unknown> }).executeJavaScript?.(`document.querySelectorAll('video,audio').forEach((media) => { if (${command} === 'play') media.play(); else if (${command} === 'pause') media.pause(); else if (${command} === 'mute') media.muted = true; else if (${command} === 'volume-up') media.volume = Math.min(1, media.volume + 0.1); else if (${command} === 'volume-down') media.volume = Math.max(0, media.volume - 0.1); });`);
+        } else {
+          this.iframeEl.contentWindow?.postMessage({ type: 'SERPENT_MEDIA_CONTROL', action, bridgeToken: this.browser.getBridgeToken() }, '*');
+        }
       });
     });
   }
@@ -413,19 +441,29 @@ export class StandaloneBrowserShell {
     if (toolsRoute !== null) {
       this.toolsPanelEl.classList.remove('hidden');
       this.iframeEl.classList.add('hidden');
+      this.nativeWebviewEl?.classList.add('hidden');
       this.statusEl.textContent = `Loading Study Center · ${active.title}`;
       void this.ensureToolsWorkspace(toolsRoute);
       return;
     }
 
     this.toolsPanelEl.classList.add('hidden');
-    this.iframeEl.classList.remove('hidden');
+    const isInternal = active.url.startsWith('chrome://');
+    this.iframeEl.classList.toggle('hidden', this.isNativeDesktop && !isInternal);
+    this.nativeWebviewEl?.classList.toggle('hidden', !this.isNativeDesktop || isInternal);
 
     const frameTarget = this.browser.getIframeSrcForTab(active);
     const frameKey = `${active.id}|${active.url}|${active.proxyMode ? '1' : '0'}`;
     if (forceFrameReload || this.lastFrameKey !== frameKey) {
       this.lastFrameKey = frameKey;
-      if (frameTarget.srcdoc !== undefined) {
+      if (this.isNativeDesktop && !isInternal && frameTarget.src) {
+        const loadURL = (this.nativeWebviewEl as (HTMLElement & { loadURL?: (url: string) => Promise<void> }) | null)?.loadURL;
+        if (loadURL && this.nativeWebviewEl) {
+          void loadURL.call(this.nativeWebviewEl, new URL(frameTarget.src, window.location.origin).toString()).catch(() => {
+            this.statusEl.textContent = 'Native Chromium could not load this page.';
+          });
+        }
+      } else if (frameTarget.srcdoc !== undefined) {
         this.iframeEl.removeAttribute('src');
         this.iframeEl.srcdoc = frameTarget.srcdoc;
       } else if (frameTarget.src) {

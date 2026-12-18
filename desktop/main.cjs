@@ -8,6 +8,26 @@ const port = Number(process.env.SNAKECITY_PORT || 3111);
 const serverUrl = process.env.SNAKECITY_URL || `http://127.0.0.1:${port}/?mode=browser`;
 let serverProcess = null;
 
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+
+    let allowed = false;
+    try {
+      const url = new URL(params.src);
+      allowed = url.protocol === 'https:' ||
+        (url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname));
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) event.preventDefault();
+  });
+});
+
 function waitForServer(url, timeoutMs = 15_000) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
@@ -31,10 +51,11 @@ function waitForServer(url, timeoutMs = 15_000) {
 function startServer() {
   if (process.env.SNAKECITY_URL) return Promise.resolve();
   const root = path.resolve(__dirname, '..');
-  const tsx = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const unpackedRoot = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked') : root;
+  const tsx = path.join(unpackedRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   if (!fs.existsSync(tsx)) throw new Error('Missing tsx. Run npm install first.');
   serverProcess = spawn(process.env.NODE || process.execPath, [tsx, path.join(root, 'server.ts'), '--port', String(port)], {
-    cwd: root,
+    cwd: unpackedRoot,
     stdio: 'inherit',
     env: {
       ...process.env,
@@ -47,9 +68,11 @@ function startServer() {
 }
 
 async function createWindow() {
-  const bridgePath = path.resolve(__dirname, '..', 'extensions', 'studyfish-ai-bridge');
+  const root = path.resolve(__dirname, '..');
+  const unpackedRoot = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked') : root;
+  const bridgePath = path.join(unpackedRoot, 'extensions', 'studyfish-ai-bridge');
   if (fs.existsSync(bridgePath)) {
-    await session.defaultSession.loadExtension(bridgePath, { allowFileAccess: true });
+    await session.defaultSession.extensions.loadExtension(bridgePath, { allowFileAccess: true });
   }
   const window = new BrowserWindow({
     width: 1440,
@@ -57,7 +80,13 @@ async function createWindow() {
     minWidth: 960,
     minHeight: 640,
     backgroundColor: '#071016',
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webviewTag: true,
+      preload: path.join(__dirname, 'preload.cjs'),
+    },
   });
   await window.loadURL(serverUrl);
 }

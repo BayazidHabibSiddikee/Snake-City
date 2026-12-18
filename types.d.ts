@@ -41,4 +41,11 @@ interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
 
+interface Window {
+  readonly snakeCityDesktop?: {
+    readonly isElectron: boolean;
+    readonly nativeWebview: boolean;
+  };
+}
+
 

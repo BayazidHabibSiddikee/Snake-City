@@ -53,7 +53,9 @@ Build a Linux desktop smoke package with `npm run desktop:dir`, or create
 publishable AppImage and tar.gz artifacts with `npm run desktop:linux`. The
 desktop package bundles the production web build and the optional Study Material
 Bridge extension; signing/notarization for Windows and macOS remains a release-
-operator step.
+operator step. On desktop, external pages use Electron's native Chromium
+`webview` with extension loading; the PWA/browser fallback keeps the sandboxed
+iframe and hardened proxy path.
 
 ## Android debug build
 

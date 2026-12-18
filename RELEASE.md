@@ -12,6 +12,7 @@ This release is the first public-beta readiness milestone for the SnakeCity suit
 - CI-verified unsigned Android release AAB build path for operator signing
 - Manual GitHub Actions workflow for secret-backed signed Android AAB builds
 - Electron desktop shell with Linux AppImage/tar.gz packaging scripts
+- Native Chromium webview path for desktop external pages, with sandboxed proxy fallback for PWA
 - Bounded spreadsheet parsing with a 25 MB input and 100,000-row safety ceiling
 
 ## Required deployment configuration
