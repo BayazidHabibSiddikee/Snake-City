@@ -63,9 +63,14 @@ jobs:
 
       - name: Build Windows installer and portable app
         if: matrix.platform == 'win'
+        env:
+          CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
+          # electron-builder signs when the operator supplies a certificate;
+          # otherwise this remains the documented unsigned beta path.
           CI=false npx electron-builder --win nsis portable --publish never
           mkdir -p release-artifacts
           setup="$(find dist -maxdepth 1 -type f -iname '*Setup*.exe' -print -quit)"
@@ -77,13 +82,23 @@ jobs:
 
       - name: Build macOS DMG and ZIP
         if: matrix.platform == 'mac'
+        env:
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         shell: bash
         run: |
           set -euo pipefail
-          # This release intentionally has no Apple certificate/notarization
-          # secrets. Prevent electron-builder from probing for an identity and
-          # make the unsigned packaging path deterministic.
-          CSC_IDENTITY_AUTO_DISCOVERY=false CI=false npx electron-builder --mac dmg zip --publish never
+          # With an operator certificate, allow signing and notarization. In
+          # beta environments without one, keep packaging deterministic.
+          if [[ -n "${CSC_LINK:-}" ]]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=true
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          CI=false npx electron-builder --mac dmg zip --publish never
           mkdir -p release-artifacts
           dmg="$(find dist -maxdepth 1 -type f -name '*.dmg' -print -quit)"
           zipfile="$(find dist -maxdepth 1 -type f -name '*.zip' -print -quit)"

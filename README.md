@@ -93,7 +93,11 @@ publishable AppImage and tar.gz artifacts with `npm run desktop:linux`. Tagged
 GitHub releases also build Linux AppImage, Windows installer/portable, and
 macOS DMG/ZIP artifacts automatically. Windows code signing and macOS
 signing/notarization remain release-operator steps until their certificates are
-provided. The desktop package bundles the production web build and the optional
+provided. To enable signed desktop releases, configure `WINDOWS_CSC_LINK` and
+`WINDOWS_CSC_KEY_PASSWORD` for Windows, or `MACOS_CSC_LINK`,
+`MACOS_CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and
+`APPLE_TEAM_ID` for macOS, as repository secrets. Without those secrets the
+workflow deliberately produces unsigned beta artifacts. The desktop package bundles the production web build and the optional
 Study Material Bridge extension. On desktop, external pages use Electron's native Chromium
 `webview` with extension loading; the PWA/browser fallback keeps the sandboxed
 iframe and hardened proxy path.
