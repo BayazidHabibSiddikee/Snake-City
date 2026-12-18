@@ -2,6 +2,7 @@
   const isAssistant = /(^|\.)chatgpt\.com$|(^|\.)chat\.openai\.com$|(^|\.)gemini\.google\.com$|(^|\.)copilot\.microsoft\.com$/i.test(location.hostname);
   let pending = null;
   let panel = null;
+  let storagePoll = null;
 
   const safeText = (value) => String(value || '').slice(0, 120000);
 
@@ -16,7 +17,7 @@
       text: safeText(data.text),
       bytes: data.bytes && data.bytes.byteLength <= 8 * 1024 * 1024 ? data.bytes : null
     };
-    chrome.storage.session.set({ snakeCityPendingMaterial: pending });
+    void chrome.storage.session.set({ snakeCityPendingMaterial: pending }).catch(() => {});
     if (isAssistant) renderPanel();
   };
 
@@ -43,7 +44,9 @@
   };
 
   const renderPanel = () => {
-    if (!isAssistant || panel || !pending?.text) return;
+    if (!isAssistant || !pending?.text) return;
+    panel?.remove();
+    panel = null;
     panel = document.createElement('aside');
     panel.id = 'snake-city-study-bridge';
     panel.innerHTML = `<strong>SnakeCity Study Material</strong><span>${pending.documentName}</span><button type="button" data-sc-action="insert">Insert into prompt</button>${pending.bytes ? '<button type="button" data-sc-action="download">Download original material</button>' : ''}<small class="sc-bridge-status">Review before sending. SnakeCity never auto-submits.</small>`;
@@ -68,9 +71,32 @@
     document.documentElement.appendChild(panel);
   };
 
+  const loadPendingMaterial = async () => {
+    if (!isAssistant) return false;
+    try {
+      const result = await chrome.storage.session.get('snakeCityPendingMaterial');
+      pending = result.snakeCityPendingMaterial || null;
+      if (pending?.text) {
+        renderPanel();
+        if (storagePoll) clearInterval(storagePoll);
+        storagePoll = null;
+        return true;
+      }
+    } catch (_) {
+      // The assistant page can still load; the user may retry from SnakeCity.
+    }
+    return false;
+  };
+
   window.addEventListener('message', receiveFromSnakeCity);
-  if (isAssistant) chrome.storage.session.get('snakeCityPendingMaterial').then((result) => {
-    pending = result.snakeCityPendingMaterial || null;
-    renderPanel();
-  });
+  if (isAssistant) {
+    void loadPendingMaterial();
+    // The reader opens the assistant immediately after writing session storage.
+    // Poll briefly so a fast assistant navigation cannot win that race.
+    storagePoll = setInterval(() => { void loadPendingMaterial(); }, 250);
+    setTimeout(() => {
+      if (storagePoll) clearInterval(storagePoll);
+      storagePoll = null;
+    }, 10_000);
+  }
 })();

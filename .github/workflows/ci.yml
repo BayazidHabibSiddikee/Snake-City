@@ -28,6 +28,9 @@ jobs:
       - name: Verify Service Worker syntax
         run: node --check public/sw.js
 
+      - name: Verify StudyFish extension syntax
+        run: node --check extensions/studyfish-ai-bridge/content.js
+
       - name: Run automated unit & security test suites
         run: npm test
 
