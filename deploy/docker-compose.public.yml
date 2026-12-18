@@ -1,0 +1,50 @@
+services:
+  snakecity:
+    build:
+      context: ..
+      args:
+        VITE_SUPPORTER_CHECKOUT_URL: ${VITE_SUPPORTER_CHECKOUT_URL:-}
+        VITE_SERVER_CHECKOUT_ENABLED: ${VITE_SERVER_CHECKOUT_ENABLED:-false}
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      STRIPE_SUCCESS_URL: ${STRIPE_SUCCESS_URL:-}
+      STRIPE_CANCEL_URL: ${STRIPE_CANCEL_URL:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      ARENA_ALLOWED_ORIGINS: ${ARENA_ALLOWED_ORIGINS:-https://${PUBLIC_DOMAIN}}
+      ARENA_REQUIRE_ORIGIN: ${ARENA_REQUIRE_ORIGIN:-true}
+      ARENA_BLOCKED_TERMS: ${ARENA_BLOCKED_TERMS:-}
+    expose:
+      - "3000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2.10-alpine
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN to the DNS name pointed at this server}
+      TLS_CONTACT_EMAIL: ${TLS_CONTACT_EMAIL:?Set TLS_CONTACT_EMAIL for certificate notices}
+    depends_on:
+      snakecity:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  caddy-config:

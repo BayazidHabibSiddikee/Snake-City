@@ -1,0 +1,34 @@
+# Public HTTPS deployment
+
+This profile runs SnakeCity behind Caddy with automatic HTTPS and WebSocket
+forwarding. It is separate from the root `docker-compose.yml`, which remains
+useful for local or LAN deployments on port 3000.
+
+1. Point a DNS `A`/`AAAA` record for your hostname at the server and open TCP
+   ports 80 and 443 (and UDP 443 if HTTP/3 is desired).
+2. Copy the repository `.env.example` to `.env` and set at least:
+
+   ```dotenv
+   PUBLIC_DOMAIN=play.example.com
+   TLS_CONTACT_EMAIL=ops@example.com
+   ARENA_ALLOWED_ORIGINS=https://play.example.com
+   TRUST_PROXY_HOPS=1
+   ```
+
+3. Start the public profile from the repository root:
+
+   ```bash
+   docker compose --env-file .env -f deploy/docker-compose.public.yml up --build -d
+   ```
+
+Caddy obtains and renews the certificate automatically. The app container is
+not published directly to the host; browser traffic and `wss://` arena traffic
+enter through Caddy. Keep Stripe and Gemini secrets only in the server `.env`
+and never commit that file.
+
+Check deployment readiness with:
+
+```bash
+curl -fsS https://play.example.com/api/readyz
+docker compose --env-file .env -f deploy/docker-compose.public.yml ps
+```

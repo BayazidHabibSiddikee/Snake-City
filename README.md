@@ -41,6 +41,11 @@ Run `npm run docker:smoke` to build the production image, start it on a temporar
 port, and verify `/api/healthz`, `/api/readyz`, the Shield extension download,
 and the application shell before deployment.
 
+For a public HTTPS deployment with automatic certificate renewal, use the
+separate Caddy profile documented in [`deploy/README.md`](deploy/README.md).
+It keeps the app container private on the Docker network and forwards both
+normal browser requests and arena WebSockets through Caddy.
+
 Before public launch, replace `PRIVACY.md` and `TERMS.md` with reviewed legal
 documents and configure moderation, backups, domain/TLS, and a production room
 server for multiplayer.
