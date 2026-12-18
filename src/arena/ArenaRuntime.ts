@@ -57,6 +57,12 @@ import {
   type LocalArenaRankedProfile,
 } from './arenaRankedStore';
 import { auth, isFirebaseReady, signInWithGooglePopup, subscribeAuthState } from '../firebase';
+import {
+  buildArenaWebSocketUrl,
+  normalizeArenaServerOrigin,
+  persistArenaServerOrigin,
+  readArenaServerOrigin,
+} from './arenaConnection';
 
 export interface ArenaRuntimeHandle {
   destroy: () => void;
@@ -246,6 +252,8 @@ export function mountArenaRuntime(
   let selectedMatchMode: ArenaMatchMode = 'ffa';
   let selectedMaxPlayers = MAX_ARENA_PLAYERS;
   let joinCodeInput = (options.initialRoomCode || '').toUpperCase();
+  let arenaServerOrigin = readArenaServerOrigin(window.localStorage, window.location.origin);
+  let connectionEpoch = 0;
   let mode: 'lobby' | 'online_match' | 'solo_practice' = 'lobby';
   let wsStatus: 'connecting' | 'connected' | 'offline' = 'connecting';
   let statusNotice = '';
@@ -532,14 +540,15 @@ export function mountArenaRuntime(
 
   const connectWebSocket = () => {
     if (disposed) return;
+    const epoch = connectionEpoch;
     try {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/ws/arena`;
+      const url = buildArenaWebSocketUrl(arenaServerOrigin);
+      if (!url) throw new Error('Invalid arena server URL.');
       wsStatus = 'connecting';
       ws = new WebSocket(url);
 
       ws.addEventListener('open', () => {
-        if (disposed) return;
+        if (disposed || epoch !== connectionEpoch) return;
         wsStatus = 'connected';
         pushProfileRegistrationToServer();
         sendWs({ type: 'list_rooms' });
@@ -557,7 +566,7 @@ export function mountArenaRuntime(
       });
 
       ws.addEventListener('message', (ev) => {
-        if (disposed) return;
+        if (disposed || epoch !== connectionEpoch) return;
         try {
           const msg = JSON.parse(String(ev.data)) as ArenaServerMessage;
           handleServerMessage(msg);
@@ -567,7 +576,7 @@ export function mountArenaRuntime(
       });
 
       ws.addEventListener('close', () => {
-        if (disposed) return;
+        if (disposed || epoch !== connectionEpoch) return;
         wsStatus = 'offline';
         rankedQueueStatus = null;
         renderHud();
@@ -580,7 +589,7 @@ export function mountArenaRuntime(
       });
 
       ws.addEventListener('error', () => {
-        if (disposed) return;
+        if (disposed || epoch !== connectionEpoch) return;
         wsStatus = 'offline';
         renderHud();
       });
@@ -588,6 +597,41 @@ export function mountArenaRuntime(
       wsStatus = 'offline';
       renderHud();
     }
+  };
+
+  const switchArenaServer = (rawOrigin: string): void => {
+    const normalized = normalizeArenaServerOrigin(rawOrigin, window.location.origin);
+    if (!normalized) {
+      statusNotice = 'Enter a valid LAN address such as http://192.168.1.20:3000.';
+      renderHud();
+      return;
+    }
+    if (!persistArenaServerOrigin(window.localStorage, normalized)) {
+      statusNotice = 'This browser could not save the arena server address.';
+      renderHud();
+      return;
+    }
+    connectionEpoch += 1;
+    arenaServerOrigin = normalized;
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    activeRoom = null;
+    rankedQueueStatus = null;
+    roomAnkiDeck = null;
+    roomAnkiPeerCount = 0;
+    writeStoredActiveArenaRoom(null);
+    try {
+      ws?.close(1000, 'Arena server changed');
+    } catch {
+      // ignore already-closed sockets
+    }
+    ws = null;
+    wsStatus = 'connecting';
+    statusNotice = `Connecting to ${normalized}.`;
+    renderHud();
+    connectWebSocket();
   };
 
   function handleServerMessage(msg: ArenaServerMessage): void {
@@ -1042,6 +1086,15 @@ export function mountArenaRuntime(
             <section class="arena-panel">
               <h2>3. Ranked Queue &amp; Multiplayer</h2>
 
+              <div class="arena-server-connect">
+                <div class="arena-control-label">Battle server</div>
+                <div class="arena-join-row">
+                  <input type="url" id="arenaServerUrlInput" class="arena-input" value="${escapeHtml(arenaServerOrigin)}" placeholder="http://192.168.1.20:3000" aria-label="Battle server address" />
+                  <button type="button" class="arena-btn-secondary" id="arenaApplyServerBtn">Connect</button>
+                </div>
+                <small class="arena-empty-note">Use your host computer's LAN address for Wi‑Fi or hotspot play. The host must run SnakeCity with its WebSocket origin allowlist configured.</small>
+              </div>
+
               <div class="arena-mode-controls">
                 <div class="arena-control-group">
                   <span class="arena-control-label">Battle Rule</span>
@@ -1262,6 +1315,11 @@ export function mountArenaRuntime(
     const joinInp = hudLayer.querySelector<HTMLInputElement>('#arenaJoinCodeInput');
     joinInp?.addEventListener('input', () => {
       joinCodeInput = joinInp.value.toUpperCase();
+    });
+
+    hudLayer.querySelector('#arenaApplyServerBtn')?.addEventListener('click', () => {
+      const input = hudLayer.querySelector<HTMLInputElement>('#arenaServerUrlInput');
+      switchArenaServer(input?.value ?? '');
     });
 
     hudLayer.querySelectorAll<HTMLButtonElement>('[data-faction-pick]').forEach((btn) => {

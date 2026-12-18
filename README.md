@@ -53,6 +53,18 @@ comma-separated `ARENA_BLOCKED_TERMS` setting. Room file sharing is peer-relayed
 through bounded WebSocket chunks and caps each transfer at 1 GB; it is not a
 persistent cloud file store or malware scanner.
 
+### Wi-Fi and hotspot rooms
+
+The arena can use the same server over a local Wi-Fi network or phone hotspot.
+Run the production server on a machine reachable by the other devices, bind it
+to `0.0.0.0`, and allow the connecting app origin in `ARENA_ALLOWED_ORIGINS`
+(Android Capacitor builds commonly use `http://localhost` or
+`capacitor://localhost`). In the Arena lobby, enter the host's address such as
+`http://192.168.1.20:3000` and press **Connect**. The address is stored locally
+on that device. This is LAN transport, not peer-to-peer discovery: the host
+machine must stay online, and the network must allow client isolation to be
+disabled for the devices that should play together.
+
 ## Chromium browser mode
 
 With the dev server running, launch system Chromium with the real Study Material
