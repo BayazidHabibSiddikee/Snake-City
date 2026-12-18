@@ -68,7 +68,8 @@
     "asar": true,
     "asarUnpack": [
       "node_modules/tsx/**/*",
-      "extensions/studyfish-ai-bridge/**/*"
+    "extensions/studyfish-ai-bridge/**/*",
+    "extensions/snakecity-shield/**/*"
     ],
     "files": [
       "desktop/**/*",
@@ -78,6 +79,7 @@
       "src/**/*",
       "public/**/*",
       "extensions/studyfish-ai-bridge/**/*",
+    "extensions/snakecity-shield/**/*",
       "package.json",
       "!android{,/**/*}",
       "!tests{,/**/*}",

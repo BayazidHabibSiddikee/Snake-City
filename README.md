@@ -38,7 +38,8 @@ container orchestrator, or uptime monitor. It returns JSON and does not expose
 secrets or require authentication.
 
 Run `npm run docker:smoke` to build the production image, start it on a temporary
-port, and verify both `/api/healthz` and the application shell before deployment.
+port, and verify `/api/healthz`, `/api/readyz`, the Shield extension download,
+and the application shell before deployment.
 
 Before public launch, replace `PRIVACY.md` and `TERMS.md` with reviewed legal
 documents and configure moderation, backups, domain/TLS, and a production room

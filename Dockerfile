@@ -20,5 +20,7 @@ COPY --from=build /app/server.ts ./server.ts
 COPY --from=build /app/server ./server
 COPY --from=build /app/src ./src
 COPY --from=build /app/public ./public
+COPY --from=build /app/extensions ./extensions
+USER node
 EXPOSE 3000
 CMD ["npm", "run", "start"]

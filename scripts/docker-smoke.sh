@@ -23,5 +23,9 @@ for attempt in $(seq 1 30); do
 done
 
 grep -q '"status":"ok"' /tmp/snakecity-healthz.json
+curl --fail --silent --show-error http://127.0.0.1:3011/api/readyz >/tmp/snakecity-readyz.json
+grep -q '"status":"ready"' /tmp/snakecity-readyz.json
+curl --fail --silent --show-error http://127.0.0.1:3011/api/browser/extensions/shield/download >/tmp/snakecity-shield.zip
+test "$(wc -c </tmp/snakecity-shield.zip)" -gt 100
 curl --fail --silent --show-error http://127.0.0.1:3011/ >/dev/null
 printf 'Docker smoke passed: %s\n' "$image"
