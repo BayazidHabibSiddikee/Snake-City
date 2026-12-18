@@ -37,6 +37,18 @@
       "short_name": "Browser",
       "description": "Open the standalone multi-tab Portal Chromium web browser",
       "url": "/?mode=browser"
+    },
+    {
+      "name": "Open Study Center",
+      "short_name": "Study Center",
+      "description": "Read documents, use focused study tools, and hand off material to AI providers",
+      "url": "/?mode=study"
+    },
+    {
+      "name": "Enter Battle Arena",
+      "short_name": "Battle Arena",
+      "description": "Join a multiplayer SnakeCity battle room",
+      "url": "/?mode=arena"
     }
   ]
 }

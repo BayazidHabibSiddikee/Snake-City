@@ -10266,7 +10266,7 @@ export class GameUI {
 
           <div class="bset-group bset-release-box">
             <label class="bset-label">Install as Standalone Browser &amp; Game App</label>
-            <p class="bset-hint">Install Serpent Peaks to your desktop or phone with dedicated app shortcuts for both "Play Serpent Peaks" and "Launch Portal Browser".</p>
+          <p class="bset-hint">Install SnakeCity to your desktop or phone with dedicated shortcuts for Play, Study Center, Portal Browser, and Battle Arena.</p>
             <div class="bset-inline-row">
               <button type="button" class="primary-cta compact ${isStandalonePwa() ? 'hidden' : ''}" id="inbInstallPwaBtn">Install App (PWA)</button>
               <button type="button" class="ghost-btn compact" id="inbResetSettingsBtn">Reset Defaults</button>
