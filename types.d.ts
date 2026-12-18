@@ -35,6 +35,7 @@ declare module 'sql.js/dist/sql-wasm-inline.js' {
 
 interface ImportMetaEnv {
   readonly VITE_SUPPORTER_CHECKOUT_URL?: string;
+  readonly VITE_SERVER_CHECKOUT_ENABLED?: string;
 }
 
 interface ImportMeta {

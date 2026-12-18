@@ -21,8 +21,13 @@ app on `http://localhost:3000`. Copy `.env.example` to `.env` first if you need
 the Gemini server integration or a supporter checkout link.
 
 `VITE_SUPPORTER_CHECKOUT_URL` accepts a hosted HTTPS checkout URL from Stripe,
-Paddle, PayPal, or another provider. The app intentionally does not pretend that
-payments are live until you configure that provider and its webhook/refund policy.
+Paddle, PayPal, or another provider. For a server-owned Stripe Checkout flow, set
+`STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_SUCCESS_URL`,
+`STRIPE_CANCEL_URL`, and `STRIPE_WEBHOOK_SECRET` in the server environment, then
+set `VITE_SERVER_CHECKOUT_ENABLED=true` at build time. The server verifies Stripe
+webhook signatures and rate-limits session creation; entitlement fulfillment,
+refunds, taxes, and supporter-account records still require operator policy and
+integration before public monetization.
 
 The production liveness endpoint is `/api/healthz`; use it for a reverse proxy,
 container orchestrator, or uptime monitor. It returns JSON and does not expose

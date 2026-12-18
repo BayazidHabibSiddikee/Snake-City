@@ -12286,6 +12286,19 @@ button:active {
   text-decoration: underline;
 }
 
+.scm-support-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.scm-support-button:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
 /* Loading Transition & Startup Recovery Overlay */
 .scm-loading-overlay {
   position: fixed;

@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'node:path';
@@ -19,6 +20,11 @@ import {
   ShortTtlCache,
   SlidingWindowRateLimiter,
 } from './server/security.ts';
+import {
+  createStripeCheckoutSession,
+  readStripeCheckoutConfig,
+  verifyStripeWebhookSignature,
+} from './server/billing.ts';
 
 function resolveServerPort(): number {
   const argv = process.argv.slice(2);
@@ -46,6 +52,7 @@ const COMPLIMENT_MODEL = 'gemini-4-hydrogen';
 const aiRateLimiter = new SlidingWindowRateLimiter(15, 60_000);
 const proxyRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
 const mediaRateLimiter = new SlidingWindowRateLimiter(6, 60_000);
+const billingRateLimiter = new SlidingWindowRateLimiter(5, 10 * 60_000);
 const aiDailyBudget = new DailyBudgetTracker(600);
 const complimentCache = new ShortTtlCache<string>(35_000, 120);
 const tauntCache = new ShortTtlCache<string>(25_000, 120);
@@ -239,7 +246,55 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // Stripe requires the exact raw request bytes for signature verification, so this
+  // route must be registered before the application-wide JSON parser below.
+  app.post(
+    '/api/billing/webhook',
+    express.raw({ type: 'application/json', limit: '256kb' }),
+    (req: Request, res: Response) => {
+      const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+      if (!secret || !verifyStripeWebhookSignature(rawBody, req.get('stripe-signature'), secret)) {
+        res.status(400).send('Invalid Stripe webhook signature.');
+        return;
+      }
+      try {
+        const event = JSON.parse(rawBody.toString('utf8')) as { id?: unknown; type?: unknown };
+        // Payment fulfillment is intentionally not automatic yet. The verified event
+        // is acknowledged so Stripe can retry only on transport/server failures; an
+        // operator can attach entitlements here once an account system is enabled.
+        if (event.type === 'checkout.session.completed') {
+          console.info(`Verified SnakeCity checkout completion ${String(event.id ?? 'unknown')}`);
+        }
+        res.json({ received: true });
+      } catch {
+        res.status(400).send('Invalid Stripe webhook payload.');
+      }
+    },
+  );
+
   app.use(express.json({ limit: '16kb' }));
+
+  app.post('/api/billing/create-checkout-session', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const rate = billingRateLimiter.check(`billing:${clientIp}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Checkout rate limit exceeded. Please try again later.' });
+      return;
+    }
+    const config = readStripeCheckoutConfig();
+    if (!config) {
+      res.status(503).json({ error: 'Supporter checkout is not configured for this deployment.' });
+      return;
+    }
+    try {
+      const session = await createStripeCheckoutSession(config);
+      res.json({ id: session.id, url: session.url, requestId: randomUUID() });
+    } catch {
+      res.status(502).json({ error: 'Supporter checkout is temporarily unavailable.' });
+    }
+  });
 
   app.post('/api/compliment', async (req: Request, res: Response) => {
     const clientIp = getClientIp(req);

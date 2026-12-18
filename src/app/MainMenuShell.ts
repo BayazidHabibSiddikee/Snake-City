@@ -4,7 +4,7 @@ import browserWorldArtUrl from '../assets/images/card_browser_world_179577537127
 import type { GlobalLeaderboardModal } from '../components/GlobalLeaderboardModal';
 import type { MenuBestiaryModal } from '../components/MenuBestiaryModal';
 import type { ParticleVfxEditorModal } from '../components/ParticleVfxEditorModal';
-import { hasSupporterCheckout, SUPPORTER_CHECKOUT_URL } from '../monetization';
+import { hasServerCheckout, hasSupporterCheckout, SUPPORTER_CHECKOUT_URL } from '../monetization';
 
 interface SavedJourneyPreview {
   hasProgress: boolean;
@@ -302,6 +302,7 @@ export class MainMenuShell {
           <span aria-hidden="true">·</span>
           <span>Offline Service Worker Cache</span>
           ${hasSupporterCheckout() ? `<span aria-hidden="true">·</span><a class="scm-support-link" href="${SUPPORTER_CHECKOUT_URL}" target="_blank" rel="noopener noreferrer">Support SnakeCity</a>` : ''}
+          ${!hasSupporterCheckout() && hasServerCheckout() ? '<span aria-hidden="true">·</span><button class="scm-support-link scm-support-button" id="scmSupportBtn" type="button">Support SnakeCity</button>' : ''}
         </footer>
       </div>
     `;
@@ -353,6 +354,31 @@ export class MainMenuShell {
     this.container.querySelector('#scmHeroLeaderboardBtn')?.addEventListener('click', openLeaderboard);
     this.container.querySelector('#scmHeroVfxBtn')?.addEventListener('click', () => {
       if (!this.destroyed) void this.openVfxStudioPanel();
+    });
+
+    this.container.querySelector<HTMLButtonElement>('#scmSupportBtn')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget as HTMLButtonElement;
+      const checkoutWindow = window.open('', '_blank', 'noopener,noreferrer');
+      button.disabled = true;
+      button.textContent = 'Opening checkout…';
+      try {
+        const response = await fetch('/api/billing/create-checkout-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        const payload = (await response.json().catch(() => ({}))) as { url?: unknown };
+        if (!response.ok || typeof payload.url !== 'string' || !/^https:\/\//i.test(payload.url)) {
+          throw new Error('Checkout unavailable');
+        }
+        if (checkoutWindow) checkoutWindow.location.href = payload.url;
+        else window.location.href = payload.url;
+      } catch {
+        checkoutWindow?.close();
+        button.disabled = false;
+        button.textContent = 'Support SnakeCity';
+        window.alert('Supporter checkout is temporarily unavailable.');
+      }
     });
 
     // Smooth-scroll internal section anchors within the scrollable menu shell
