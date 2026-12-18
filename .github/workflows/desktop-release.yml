@@ -1,0 +1,127 @@
+name: SnakeCity desktop release artifacts
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to package and attach desktop artifacts to
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            label: linux
+          - os: windows-latest
+            platform: win
+            label: windows
+          - os: macos-13
+            platform: mac
+            label: macos
+    runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Build Linux AppImage
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CI=false npx electron-builder --linux AppImage --publish never
+          mkdir -p release-artifacts
+          appimage="$(find dist -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
+          test -n "$appimage"
+          cp "$appimage" "release-artifacts/SnakeCity-linux-x64.AppImage"
+
+      - name: Build Windows installer and portable app
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CI=false npx electron-builder --win nsis portable --publish never
+          mkdir -p release-artifacts
+          setup="$(find dist -maxdepth 1 -type f -iname '*Setup*.exe' -print -quit)"
+          portable="$(find dist -maxdepth 1 -type f -iname '*.exe' ! -iname '*Setup*.exe' -print -quit)"
+          test -n "$setup"
+          test -n "$portable"
+          cp "$setup" release-artifacts/SnakeCity-windows-x64-setup.exe
+          cp "$portable" release-artifacts/SnakeCity-windows-x64-portable.exe
+
+      - name: Build macOS DMG and ZIP
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CI=false npx electron-builder --mac dmg zip --publish never
+          mkdir -p release-artifacts
+          dmg="$(find dist -maxdepth 1 -type f -name '*.dmg' -print -quit)"
+          zipfile="$(find dist -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          test -n "$dmg"
+          test -n "$zipfile"
+          cp "$dmg" release-artifacts/SnakeCity-macos-x64.dmg
+          cp "$zipfile" release-artifacts/SnakeCity-macos-x64.zip
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snakecity-desktop-${{ matrix.label }}-${{ env.RELEASE_TAG }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  attach:
+    needs: package
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: snakecity-desktop-*
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Wait for base release and attach desktop downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" release-artifacts/* \
+                --repo "$GITHUB_REPOSITORY" --clobber
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Base release $RELEASE_TAG was not published in time." >&2
+          exit 1

@@ -11,7 +11,8 @@ This release is the first public-beta readiness milestone for the SnakeCity suit
 - Capacitor Android project with a reproducible debug APK build
 - CI-verified unsigned Android release AAB build path for operator signing
 - Manual GitHub Actions workflow for secret-backed signed Android AAB builds
-- Electron desktop shell with Linux AppImage/tar.gz packaging scripts
+- Electron desktop shell with Linux AppImage/tar.gz packaging scripts and
+  tagged-release Windows/macOS packaging workflows
 - Native Chromium webview path for desktop external pages, with sandboxed proxy fallback for PWA
 - Bounded spreadsheet parsing with a 25 MB input and 100,000-row safety ceiling
 
@@ -21,4 +22,4 @@ Set `ARENA_ALLOWED_ORIGINS` to exact HTTPS origins and keep `ARENA_REQUIRE_ORIGI
 
 ## Known launch requirements
 
-Use HTTPS/WSS, review `PRIVACY.md` and `TERMS.md` for the deploying legal entity, configure backups and moderation, and test the Android package on physical devices before broad distribution. A signed Android AAB still requires an operator keystore. Spreadsheet conversion currently uses the upstream `xlsx` package; treat untrusted spreadsheet files as potentially unsafe and review the remaining `npm audit` advisory before enabling public uploads.
+Use HTTPS/WSS, review `PRIVACY.md` and `TERMS.md` for the deploying legal entity, configure backups and moderation, and test the Android package on physical devices before broad distribution. A signed Android AAB still requires an operator keystore. Windows and macOS desktop artifacts are unsigned until the operator supplies platform certificates and notarization credentials. Spreadsheet conversion currently uses the upstream `xlsx` package; treat untrusted spreadsheet files as potentially unsafe and review the remaining `npm audit` advisory before enabling public uploads.
