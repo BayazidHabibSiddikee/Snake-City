@@ -193,6 +193,23 @@ export interface ArenaWsOptions {
   matchmakingGraceMs?: number;
   matchmakingIntervalMs?: number;
   blockedChatTerms?: string[];
+  /** Number of trusted reverse-proxy hops in front of the WebSocket server. */
+  trustedProxyHops?: number;
+}
+
+/** Resolve a WebSocket client address without trusting forwarded headers by default. */
+export function resolveArenaClientIp(request: IncomingMessage, trustedProxyHops = 0): string {
+  const remote = request.socket.remoteAddress?.trim() || 'unknown';
+  const hops = Math.max(0, Math.min(4, Math.floor(trustedProxyHops)));
+  if (hops === 0) return remote.slice(0, 64);
+
+  const forwarded = request.headers['x-forwarded-for'];
+  const forwardedValues = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const chain = [...forwardedValues, remote];
+  return (chain[Math.max(0, chain.length - 1 - hops)] || remote).slice(0, 64);
 }
 
 export function attachArenaWebSocketServer(
@@ -211,6 +228,10 @@ export function attachArenaWebSocketServer(
     .map((term) => term.trim().slice(0, 48))
     .filter(Boolean)
     .slice(0, 64);
+  const trustedProxyHops = Math.max(
+    0,
+    Math.min(4, Number.isFinite(options.trustedProxyHops) ? Math.floor(options.trustedProxyHops!) : 0),
+  );
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -231,7 +252,7 @@ export function attachArenaWebSocketServer(
   const connectionCountsByIp = new Map<string, number>();
   let nextClientSeq = 1;
 
-  const requestIp = (request: IncomingMessage): string => request.socket.remoteAddress || 'unknown';
+  const requestIp = (request: IncomingMessage): string => resolveArenaClientIp(request, trustedProxyHops);
   const allowedOrigins = new Set(
     (process.env.ARENA_ALLOWED_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
   );

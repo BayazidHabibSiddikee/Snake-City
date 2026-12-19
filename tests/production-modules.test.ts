@@ -13,6 +13,7 @@ import {
   SlidingWindowRateLimiter,
   validateProxyUrl,
 } from '../server/security.ts';
+import { resolveArenaClientIp } from '../server/arenaServer.ts';
 import { resolveInitialStartupMode } from '../src/app/router.ts';
 import { GameplayEventBus } from '../src/game/core/EventBus.ts';
 import {
@@ -150,6 +151,18 @@ describe('Production Security Module (server/security.ts) — SSRF, Redirects, L
       resolveTrustedParentOrigin('https://snake-city.app', undefined, 'localhost:3000', 'https'),
       'https://snake-city.app',
     );
+  });
+});
+
+describe('Arena WebSocket client identity', () => {
+  it('ignores spoofed forwarding headers unless trusted proxy hops are explicitly configured', async () => {
+    const request = {
+      socket: { remoteAddress: '10.0.0.8' },
+      headers: { 'x-forwarded-for': '198.51.100.10, 203.0.113.20' },
+    } as any;
+    assert.equal(resolveArenaClientIp(request), '10.0.0.8');
+    assert.equal(resolveArenaClientIp(request, 1), '203.0.113.20');
+    assert.equal(resolveArenaClientIp(request, 2), '198.51.100.10');
   });
 });
 

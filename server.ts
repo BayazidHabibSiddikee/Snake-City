@@ -867,7 +867,7 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   const httpServer = http.createServer(app);
-  const arenaHandle = attachArenaWebSocketServer(httpServer);
+  const arenaHandle = attachArenaWebSocketServer(httpServer, { trustedProxyHops });
 
   let shuttingDown = false;
   const shutdown = (signal: string) => {
