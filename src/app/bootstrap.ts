@@ -215,7 +215,8 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
           () => {
             void launchMode('menu', false);
           },
-          initialBrowserRoute,
+          initialBrowserRoute ?? (mode === 'study' ? 'chrome://pdf-reader' : 'chrome://newtab'),
+          mode === 'study',
         );
         activeSubsystem = { mode: 'browser', destroy: () => shell.destroy() };
         return;
@@ -280,7 +281,7 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
           void launchMode('browser', false);
         },
         onOpenStudyCenter: () => {
-          void launchMode('study', false, 'chrome://tools');
+          void launchMode('study', false, 'chrome://pdf-reader');
         },
         onEnterBattleArena: () => {
           void launchMode('arena', false);

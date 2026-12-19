@@ -38,7 +38,9 @@ export class StandaloneBrowserShell {
     onEnterGameWorld: () => void,
     onReturnToMainMenu?: () => void,
     initialRoute = 'chrome://newtab',
+    initialStudyMode = false,
   ) {
+    this.studyMode = initialStudyMode;
     this.root = root;
     this.onEnterGameWorld = onEnterGameWorld;
     this.onReturnToMainMenu = onReturnToMainMenu;
@@ -484,6 +486,12 @@ export class StandaloneBrowserShell {
   }
 
   private render(forceFrameReload: boolean): void {
+    // Apply the restriction to every entry path, including restored tabs and
+    // back/forward navigation, before a viewport can load its destination.
+    if (this.studyMode && !isAllowedDuringStudyMode(this.browser.getActiveTab().url)) {
+      this.browser.navigateActiveTab('chrome://pdf-reader', false);
+      this.lastFrameKey = '';
+    }
     const tabs = this.browser.getTabs();
     const active = this.browser.getActiveTab();
     const toolsRoute = parseToolsRoute(active.url);
