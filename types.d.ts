@@ -46,6 +46,7 @@ interface Window {
   readonly snakeCityDesktop?: {
     readonly isElectron: boolean;
     readonly nativeWebview: boolean;
+    readonly setStudyMode: (enabled: boolean) => Promise<boolean>;
     readonly installExtension: () => Promise<{
       readonly ok: boolean;
       readonly canceled?: boolean;

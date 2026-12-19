@@ -37,6 +37,9 @@ jobs:
       - name: Run automated unit & security test suites
         run: npm test
 
+      - name: Verify native desktop study navigation
+        run: xvfb-run -a node_modules/.bin/electron --no-sandbox scripts/verify-desktop-study.cjs
+
       - name: Build production bundle
         run: npm run build
 

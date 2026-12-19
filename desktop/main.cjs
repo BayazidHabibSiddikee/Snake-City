@@ -11,6 +11,7 @@ const port = Number(process.env.SNAKECITY_PORT || 3111);
 const serverUrl = process.env.SNAKECITY_URL || `http://127.0.0.1:${port}/?mode=browser`;
 let serverProcess = null;
 let applicationContents = null;
+let studyNavigation = null;
 const loadedExtensionPaths = new Map();
 
 function extensionRegistryPath() {
@@ -195,12 +196,14 @@ app.on('web-contents-created', (_event, contents) => {
     let allowed = false;
     try {
       const url = new URL(params.src);
-      allowed = url.protocol === 'https:' ||
-        (url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname));
+      allowed = studyNavigation?.allowed(url.href) ?? false;
     } catch {
       allowed = false;
     }
     if (!allowed) event.preventDefault();
+  });
+  contents.on('did-attach-webview', (_event, guest) => {
+    studyNavigation.attach(guest);
   });
 });
 
@@ -272,6 +275,18 @@ async function createWindow() {
     },
   });
   applicationContents = window.webContents;
+  // Remote pages belong in the managed guest, never in the privileged app shell.
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const guardShellNavigation = (event, rawUrl) => {
+    try {
+      const target = new URL(event.url ?? rawUrl);
+      const expected = new URL(serverUrl);
+      if (target.origin === expected.origin && target.pathname === expected.pathname) return;
+    } catch {}
+    event.preventDefault();
+  };
+  window.webContents.on('will-navigate', guardShellNavigation);
+  window.webContents.on('will-redirect', guardShellNavigation);
   await window.loadURL(serverUrl);
 }
 
@@ -286,6 +301,9 @@ function handleDesktopCommand(channel, handler) {
 
 app.whenReady().then(async () => {
   try {
+    const { createStudyNavigation } = await import('./studyNavigation.mjs');
+    studyNavigation = createStudyNavigation(session.defaultSession);
+    handleDesktopCommand('snakecity:set-study-mode', (_event, enabled) => studyNavigation.setEnabled(enabled));
     handleDesktopCommand('snakecity:install-extension', installExtensionFromDialog);
     handleDesktopCommand('snakecity:install-extension-package', installExtensionPackageFromDialog);
     handleDesktopCommand('snakecity:install-extension-webstore', installExtensionFromWebStore);

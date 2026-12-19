@@ -32,6 +32,8 @@ export class StandaloneBrowserShell {
   private vaultMaster: string | null = null;
   private lastFrameKey = '';
   private destroyed = false;
+  private nativePolicyReady: Promise<boolean> = Promise.resolve(true);
+  private nativeViewportReady: Promise<void> = Promise.resolve();
 
   constructor(
     root: HTMLElement,
@@ -45,6 +47,7 @@ export class StandaloneBrowserShell {
     this.onEnterGameWorld = onEnterGameWorld;
     this.onReturnToMainMenu = onReturnToMainMenu;
     this.isNativeDesktop = Boolean(window.snakeCityDesktop?.nativeWebview);
+    this.syncNativeStudyMode();
 
     this.container = document.createElement('div');
     this.container.className = 'standalone-browser-shell';
@@ -118,7 +121,7 @@ export class StandaloneBrowserShell {
           sandbox="allow-scripts allow-forms allow-popups"
           referrerpolicy="no-referrer"
         ></iframe>
-        ${this.isNativeDesktop ? '<webview id="sbsNativeViewport" class="sbs-viewport hidden" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>' : ''}
+        ${this.isNativeDesktop ? '<webview id="sbsNativeViewport" src="about:blank" class="sbs-viewport hidden" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>' : ''}
       </main>
       <footer class="sbs-statusbar">
         <span id="sbsStatusText">Portal Browser Ready · Opaque Sandbox Isolation Active</span>
@@ -140,6 +143,11 @@ export class StandaloneBrowserShell {
     this.proxyBtnEl = this.container.querySelector('#sbsProxyBtn')!;
     this.iframeEl = this.container.querySelector('#sbsViewport')!;
     this.nativeWebviewEl = this.container.querySelector('#sbsNativeViewport');
+    if (this.nativeWebviewEl) {
+      this.nativeViewportReady = new Promise((resolve) => {
+        this.nativeWebviewEl!.addEventListener('dom-ready', () => resolve(), { once: true });
+      });
+    }
     this.toolsPanelEl = this.container.querySelector('#sbsToolsPanel')!;
     this.statusEl = this.container.querySelector('#sbsStatusText')!;
 
@@ -197,22 +205,6 @@ export class StandaloneBrowserShell {
     this.nativeWebviewEl?.addEventListener('did-stop-loading', () => {
       this.statusEl.textContent = 'Native Chromium page ready';
     });
-    this.nativeWebviewEl?.addEventListener('will-navigate', (event) => {
-      const url = (event as Event & { url?: string }).url ?? '';
-      if (this.studyMode && !isAllowedDuringStudyMode(url)) {
-        event.preventDefault();
-        this.statusEl.textContent = 'Study Mode blocked this link. Open a document or approved study assistant.';
-      }
-    });
-    this.nativeWebviewEl?.addEventListener('new-window', (event) => {
-      const url = (event as Event & { url?: string }).url ?? '';
-      event.preventDefault();
-      if (this.studyMode && !isAllowedDuringStudyMode(url)) {
-        this.statusEl.textContent = 'Study Mode blocked this new window.';
-        return;
-      }
-      this.navigate(url);
-    });
     this.nativeWebviewEl?.addEventListener('page-title-updated', (event) => {
       const title = (event as Event & { title?: string }).title;
       if (title) this.browser.updateActiveTabMetadata(undefined, title);
@@ -220,7 +212,8 @@ export class StandaloneBrowserShell {
     });
     this.nativeWebviewEl?.addEventListener('did-navigate', (event) => {
       const url = (event as Event & { url?: string }).url;
-      if (url) this.browser.updateActiveTabMetadata(url);
+      if (!url || url === 'about:blank') return;
+      this.browser.updateActiveTabMetadata(url);
       this.render(false);
     });
 
@@ -236,6 +229,7 @@ export class StandaloneBrowserShell {
 
     this.container.querySelector('#sbsStudyModeBtn')?.addEventListener('click', () => {
       this.studyMode = !this.studyMode;
+      this.syncNativeStudyMode();
       if (this.studyMode && !isAllowedDuringStudyMode(this.browser.getActiveTab().url)) {
         this.browser.navigateActiveTab('chrome://newtab', false);
         this.lastFrameKey = '';
@@ -535,6 +529,7 @@ export class StandaloneBrowserShell {
     const isSaved = this.browser.isBookmarked(active.url);
     this.bookmarkBtnEl.textContent = isSaved ? '★' : '☆';
     this.toolsBtnEl.classList.toggle('is-active', toolsRoute !== null);
+    this.proxyBtnEl.hidden = this.isNativeDesktop;
     this.proxyBtnEl.textContent = active.proxyMode ? 'Shield: ON' : 'Direct';
     const studyBtn = this.container.querySelector<HTMLButtonElement>('#sbsStudyModeBtn');
     if (studyBtn) {
@@ -563,7 +558,10 @@ export class StandaloneBrowserShell {
       if (this.isNativeDesktop && !isInternal && frameTarget.src) {
         const loadURL = (this.nativeWebviewEl as (HTMLElement & { loadURL?: (url: string) => Promise<void> }) | null)?.loadURL;
         if (loadURL && this.nativeWebviewEl) {
-          void loadURL.call(this.nativeWebviewEl, new URL(frameTarget.src, window.location.origin).toString()).catch(() => {
+          void Promise.all([this.nativePolicyReady, this.nativeViewportReady]).then(([ready]) => {
+            if (!ready || this.destroyed || this.lastFrameKey !== frameKey) return;
+            return loadURL.call(this.nativeWebviewEl, active.url);
+          }).catch(() => {
             this.statusEl.textContent = 'Native Chromium could not load this page.';
           });
         }
@@ -575,6 +573,16 @@ export class StandaloneBrowserShell {
         this.iframeEl.src = frameTarget.src;
       }
     }
+  }
+
+  private syncNativeStudyMode(): void {
+    if (!this.isNativeDesktop) return;
+    this.nativePolicyReady = window.snakeCityDesktop!.setStudyMode(this.studyMode)
+      .then(() => true)
+      .catch(() => {
+        if (!this.destroyed) this.statusEl.textContent = 'Could not apply Study Mode. Reopen the browser to retry.';
+        return false;
+      });
   }
 
   private async ensureToolsWorkspace(toolsRoute: Parameters<BrowserToolsWorkspace['setActiveTool']>[0]): Promise<void> {
