@@ -36,6 +36,16 @@ import {
 } from '../src/game/foundry/FoundrySimulation.ts';
 
 describe('Production Security Module (server/security.ts) — SSRF, Redirects, Limits & Abuse Guards', () => {
+  it('rejects new clients at capacity without resetting active quotas and recovers after expiry', () => {
+    const limiter = new SlidingWindowRateLimiter(2, 1000, 50);
+    for (let i = 0; i < 50; i++) assert.equal(limiter.check(`client-${i}`, 1000).allowed, true);
+    for (let i = 0; i < 200; i++) assert.equal(limiter.check(`new-${i}`, 1100).allowed, false);
+    assert.equal(limiter.check('client-0', 1200).allowed, true);
+    assert.equal(limiter.check('client-0', 1300).allowed, false);
+    assert.equal(limiter.check('new-client', 2000).allowed, true);
+    assert.equal(limiter.check('client-0', 2000).allowed, true);
+    assert.equal(limiter.check('client-0', 2001).allowed, false);
+  });
   it('blocks private IPv4, loopback, cloud metadata, CGNAT, IPv6 ULA/link-local, and IPv4-mapped IPv6 addresses', () => {
     const blockedIps = [
       '127.0.0.1',

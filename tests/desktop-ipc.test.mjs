@@ -1,0 +1,31 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { isTrustedDesktopSender } from '../desktop/ipcGuard.cjs';
+
+test('desktop IPC accepts only the live application main frame', () => {
+  const appUrl = 'http://127.0.0.1:3111/?mode=browser';
+  const frame = { origin: 'http://127.0.0.1:3111', url: appUrl, detached: false };
+  const contents = { mainFrame: frame, isDestroyed: () => false };
+  const event = { sender: contents, senderFrame: frame };
+  const allowed = () => isTrustedDesktopSender(event, contents, appUrl);
+  assert.equal(allowed(), true);
+  event.sender = { ...contents };
+  assert.equal(allowed(), false);
+  event.sender = contents;
+  event.senderFrame = { ...frame };
+  assert.equal(allowed(), false);
+  event.senderFrame = null;
+  assert.equal(allowed(), false);
+  event.senderFrame = frame;
+  frame.detached = true;
+  assert.equal(allowed(), false);
+  frame.detached = false;
+  frame.origin = 'https://attacker.example';
+  assert.equal(allowed(), false);
+  frame.origin = 'http://127.0.0.1:3111';
+  frame.url = 'http://127.0.0.1:3111/api/proxy?url=https://example.com';
+  assert.equal(allowed(), false);
+  frame.url = appUrl;
+  contents.isDestroyed = () => true;
+  assert.equal(allowed(), false);
+});

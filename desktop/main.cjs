@@ -3,12 +3,14 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
+const { isTrustedDesktopSender } = require('./ipcGuard.cjs');
 const { importExtensionCrx, importExtensionCrxBuffer, importExtensionZip } = require('./extensionImport.cjs');
 const { buildChromeWebStoreDownloadUrl, extractChromeWebStoreExtensionId, trustedChromeExtensionDownloadUrl } = require('./chromeWebStore.cjs');
 
 const port = Number(process.env.SNAKECITY_PORT || 3111);
 const serverUrl = process.env.SNAKECITY_URL || `http://127.0.0.1:${port}/?mode=browser`;
 let serverProcess = null;
+let applicationContents = null;
 const loadedExtensionPaths = new Map();
 
 function extensionRegistryPath() {
@@ -269,16 +271,26 @@ async function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
+  applicationContents = window.webContents;
   await window.loadURL(serverUrl);
+}
+
+function handleDesktopCommand(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isTrustedDesktopSender(event, applicationContents, serverUrl)) {
+      throw new Error('Desktop controls are available only from the SnakeCity application.');
+    }
+    return handler(event, ...args);
+  });
 }
 
 app.whenReady().then(async () => {
   try {
-    ipcMain.handle('snakecity:install-extension', installExtensionFromDialog);
-    ipcMain.handle('snakecity:install-extension-package', installExtensionPackageFromDialog);
-    ipcMain.handle('snakecity:install-extension-webstore', installExtensionFromWebStore);
-    ipcMain.handle('snakecity:list-extensions', () => listInstalledExtensions());
-    ipcMain.handle('snakecity:remove-extension', removeInstalledExtension);
+    handleDesktopCommand('snakecity:install-extension', installExtensionFromDialog);
+    handleDesktopCommand('snakecity:install-extension-package', installExtensionPackageFromDialog);
+    handleDesktopCommand('snakecity:install-extension-webstore', installExtensionFromWebStore);
+    handleDesktopCommand('snakecity:list-extensions', () => listInstalledExtensions());
+    handleDesktopCommand('snakecity:remove-extension', removeInstalledExtension);
     await startServer();
     for (const extensionPath of readExtensionRegistry()) {
       const result = await loadUnpackedExtension(extensionPath, false);

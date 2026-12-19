@@ -421,6 +421,22 @@ export class SlidingWindowRateLimiter {
     const safeKey = key || 'unknown';
     const cutoff = now - this.windowMs;
     const existing = this.buckets.get(safeKey);
+    if (!existing && this.buckets.size >= this.maxKeys) {
+      let earliestExpiry = Infinity;
+      for (const [trackedKey, timestamps] of this.buckets) {
+        const expiresAt = (timestamps[timestamps.length - 1] ?? -Infinity) + this.windowMs;
+        if (expiresAt <= now) this.buckets.delete(trackedKey);
+        else earliestExpiry = Math.min(earliestExpiry, expiresAt);
+      }
+      // Keep active quotas intact; evicting them would reset a client's limit.
+      if (this.buckets.size >= this.maxKeys) {
+        return {
+          allowed: false,
+          remaining: 0,
+          retryAfterSec: Math.max(1, Math.ceil((earliestExpiry - now) / 1000)),
+        };
+      }
+    }
     const active = existing ? existing.filter((ts) => ts > cutoff) : [];
 
     if (active.length >= this.maxRequests) {
@@ -436,16 +452,6 @@ export class SlidingWindowRateLimiter {
 
     active.push(now);
     this.buckets.set(safeKey, active);
-
-    // Opportunistic bound cleanup so unbounded IPs cannot grow memory forever
-    if (this.buckets.size > this.maxKeys) {
-      for (const [k, list] of this.buckets.entries()) {
-        if (list.length === 0 || list[list.length - 1] <= cutoff) {
-          this.buckets.delete(k);
-        }
-        if (this.buckets.size <= this.maxKeys * 0.75) break;
-      }
-    }
 
     return {
       allowed: true,
