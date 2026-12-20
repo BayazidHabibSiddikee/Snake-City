@@ -1,7 +1,7 @@
 {
   "name": "serpent-peaks",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0-beta.38",
   "type": "module",
   "main": "desktop/main.cjs",
   "description": "SnakeCity game, browser, and student study center",
@@ -12,7 +12,7 @@
     "dev": "tsx server.ts",
     "desktop": "electron desktop/main.cjs",
     "desktop:dir": "npm run build && electron-builder --dir",
-    "desktop:linux": "npm run build && electron-builder --linux AppImage tar.gz",
+    "desktop:linux": "npm run build && electron-builder --linux AppImage --publish never && tar --use-compress-program='gzip -1' -cf dist/SnakeCity-linux-x64.tar.gz -C dist/linux-unpacked .",
     "chromium": "chromium --user-data-dir=/tmp/snakecity-chromium-profile --no-first-run --no-default-browser-check --load-extension=extensions/studyfish-ai-bridge http://127.0.0.1:3111/?mode=browser",
     "android:sync": "npm run build && npx cap sync android",
     "android:debug": "npm run android:sync && cd android && ./gradlew assembleDebug --no-daemon",
