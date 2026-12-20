@@ -23,8 +23,10 @@ the Gemini server integration or a supporter checkout link.
 The browser's **Study Mode** limits top-level navigation to local study tools,
 ChatGPT, Gemini, Copilot, and Khan Academy. General YouTube pages and Shorts stay
 blocked. In desktop Chromium, embedded YouTube player frames are allowed only
-when requested by a Khan Academy page. SnakeCity links to Khan Academy directly
-and does not frame or redistribute its materials.
+when requested by a Khan Academy page. The web/PWA reader uses a stricter opaque
+sandbox that blocks third-party cookies, so it does not offer Khan Academy videos;
+the browser shows this limitation instead of opening a broken page. SnakeCity
+links to Khan Academy directly and does not redistribute its materials.
 
 `VITE_SUPPORTER_CHECKOUT_URL` accepts a hosted HTTPS checkout URL from Stripe,
 Paddle, PayPal, or another provider. For a server-owned Stripe Checkout flow, set

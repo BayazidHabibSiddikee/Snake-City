@@ -67,7 +67,9 @@ export class StandaloneBrowserShell {
           <button type="button" class="sbs-btn" data-study-route="https://chatgpt.com/">ChatGPT</button>
           <button type="button" class="sbs-btn" data-study-route="https://gemini.google.com/app">Gemini</button>
           <button type="button" class="sbs-btn" data-study-route="https://copilot.microsoft.com/">Copilot</button>
-          <button type="button" class="sbs-btn" data-study-route="https://www.khanacademy.org/" title="Open educational lessons and videos on Khan Academy">Khan Academy</button>
+          ${this.isNativeDesktop
+            ? '<button type="button" class="sbs-btn" data-study-route="https://www.khanacademy.org/" title="Open educational lessons and videos on Khan Academy">Khan Academy</button>'
+            : '<span class="sbs-study-unavailable" title="The isolated web reader blocks third-party cookies required by Khan Academy">Learning videos available in desktop Chromium</span>'}
         </div>
         <div class="sbs-top-actions">
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
@@ -258,7 +260,9 @@ export class StandaloneBrowserShell {
         this.lastFrameKey = '';
       }
       this.statusEl.textContent = this.studyMode
-        ? 'Study Mode ON · Reader, approved AI assistants, and Khan Academy learning videos are available'
+        ? this.isNativeDesktop
+          ? 'Study Mode ON · Reader, approved AI assistants, and Khan Academy learning videos are available'
+          : 'Study Mode ON · Reader and approved AI assistants are available; learning videos need desktop Chromium'
         : 'Study Mode OFF · Full browsing restored';
       this.render(false);
       const focusTarget = this.studyMode

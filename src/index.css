@@ -11274,6 +11274,11 @@ button:active {
   gap: 6px;
   flex: 1;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+.sbs-tabstrip::-webkit-scrollbar,
+.sbs-study-destinations::-webkit-scrollbar {
+  display: none;
 }
 
 .sbs-study-destinations {
@@ -11292,6 +11297,13 @@ button:active {
   font-size: .68rem;
   font-weight: 800;
   letter-spacing: .08em;
+}
+.sbs-study-unavailable {
+  flex: 0 0 auto;
+  color: #8fa8ad;
+  font-size: .72rem;
+  white-space: nowrap;
+  padding: 0 4px;
 }
 .sbs-study-destinations .sbs-btn[aria-current="page"] {
   border-color: rgba(45, 227, 255, .65);
