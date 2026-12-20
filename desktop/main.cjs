@@ -12,6 +12,7 @@ const serverUrl = process.env.SNAKECITY_URL || `http://127.0.0.1:${port}/?mode=b
 let serverProcess = null;
 let applicationContents = null;
 let studyNavigation = null;
+let browserSession = null;
 const loadedExtensionPaths = new Map();
 
 function extensionRegistryPath() {
@@ -63,7 +64,7 @@ async function loadUnpackedExtension(extensionPath, persist = true) {
   const existing = [...loadedExtensionPaths.values()].find((item) => item.path === absolutePath);
   if (existing) return { ok: true, name: existing.name, id: existing.id, alreadyLoaded: true };
   try {
-    const extension = await session.defaultSession.extensions.loadExtension(absolutePath, { allowFileAccess: false });
+    const extension = await browserSession.extensions.loadExtension(absolutePath, { allowFileAccess: false });
     loadedExtensionPaths.set(extension.id, { id: extension.id, name: inspected.name, version: inspected.version, path: absolutePath });
     if (persist) writeExtensionRegistry([...readExtensionRegistry(), absolutePath]);
     return { ok: true, name: inspected.name, id: extension.id };
@@ -81,7 +82,7 @@ async function removeInstalledExtension(_event, extensionId) {
     return { ok: false, error: 'That extension is not removable from this profile.' };
   }
   try {
-    await session.defaultSession.extensions.removeExtension(extensionId);
+    await browserSession.extensions.removeExtension(extensionId);
     const removedPath = loadedExtensionPaths.get(extensionId).path;
     loadedExtensionPaths.delete(extensionId);
     const remaining = [...loadedExtensionPaths.values()].map((item) => item.path);
@@ -203,7 +204,8 @@ app.on('web-contents-created', (_event, contents) => {
     if (!allowed) event.preventDefault();
   });
   contents.on('did-attach-webview', (_event, guest) => {
-    studyNavigation.attach(guest);
+    if (guest.session === browserSession) studyNavigation.attach(guest);
+    else guest.destroy();
   });
 });
 
@@ -254,7 +256,9 @@ async function createWindow() {
     const extensionPath = path.join(unpackedRoot, 'extensions', extensionName);
     if (fs.existsSync(extensionPath)) {
       try {
-        await session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true });
+        const extension = await browserSession.extensions.loadExtension(extensionPath, { allowFileAccess: true });
+        const inspected = inspectExtensionDirectory(extensionPath);
+        loadedExtensionPaths.set(extension.id, { id: extension.id, name: inspected.name || extensionName, version: inspected.version || '0', path: extensionPath });
       } catch (error) {
         console.warn(`Could not load bundled extension ${extensionName}:`, error);
       }
@@ -301,8 +305,9 @@ function handleDesktopCommand(channel, handler) {
 
 app.whenReady().then(async () => {
   try {
+    browserSession = session.fromPartition('persist:snakecity-browser');
     const { createStudyNavigation } = await import('./studyNavigation.mjs');
-    studyNavigation = createStudyNavigation(session.defaultSession);
+    studyNavigation = createStudyNavigation(browserSession);
     handleDesktopCommand('snakecity:set-study-mode', (_event, enabled) => studyNavigation.setEnabled(enabled));
     handleDesktopCommand('snakecity:install-extension', installExtensionFromDialog);
     handleDesktopCommand('snakecity:install-extension-package', installExtensionPackageFromDialog);

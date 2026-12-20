@@ -121,7 +121,7 @@ export class StandaloneBrowserShell {
           sandbox="allow-scripts allow-forms allow-popups"
           referrerpolicy="no-referrer"
         ></iframe>
-        ${this.isNativeDesktop ? '<webview id="sbsNativeViewport" src="about:blank" class="sbs-viewport hidden" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>' : ''}
+        ${this.isNativeDesktop ? '<webview id="sbsNativeViewport" src="about:blank" partition="persist:snakecity-browser" class="sbs-viewport hidden" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>' : ''}
       </main>
       <footer class="sbs-statusbar">
         <span id="sbsStatusText">Portal Browser Ready · Opaque Sandbox Isolation Active</span>

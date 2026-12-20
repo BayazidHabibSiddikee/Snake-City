@@ -23,9 +23,10 @@ app.whenReady().then(async () => {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
+  const browserSession = session.fromPartition('persist:snakecity-test-study');
   const { createStudyNavigation } = await import('../desktop/studyNavigation.mjs');
-  const policy = createStudyNavigation(session.defaultSession);
-  window = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  const policy = createStudyNavigation(browserSession);
+  window = new BrowserWindow({ show: false, webPreferences: { partition: 'persist:snakecity-test-study', sandbox: true, contextIsolation: true, nodeIntegration: false } });
   policy.setEnabled(true);
   policy.attach(window.webContents);
   const approved = `http://khanacademy.org:${port}`;
