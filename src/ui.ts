@@ -58,7 +58,7 @@ import {
   type MobileControlMode,
 } from './game/controller/mobile';
 import type { ParticleVfxEditorModal } from './components/ParticleVfxEditorModal';
-import { classifyLeaderboardError } from './components/globalLeaderboardHelpers';
+import { classifyLeaderboardError, sanitizeLeaderboardCallsign } from './components/globalLeaderboardHelpers';
 import { renderHumanityGrowthChart } from './humanityChart';
 import {
   LOOT_RARITY_META,
@@ -97,23 +97,7 @@ import {
 } from './missions';
 import type { User } from 'firebase/auth';
 import type { Unsubscribe } from 'firebase/firestore';
-import {
-  isFirebaseReady,
-  signInWithGooglePopup,
-  signOutCultivator,
-  subscribeAuthState,
-} from './firebase';
-import {
-  GlobalRankingEntry,
-  RankingSortMode,
-  computePlayerStanding,
-  deleteOwnRankingRecord,
-  fetchGlobalRankings,
-  sanitizeCallsign,
-  sortRankingEntries,
-  submitCultivationRanking,
-  subscribeGlobalRankings,
-} from './ranking';
+import type { GlobalRankingEntry, RankingSortMode } from './ranking';
 import {
   LoreUnlockNotice,
   SENTRY_ARCHETYPES,
@@ -245,6 +229,7 @@ function renderPhaseGlyphSvg(level: number): string {
 }
 
 export class GameUI {
+  private destroyed = false;
   private root: HTMLElement;
   private game: SnakeGameController;
 
@@ -534,6 +519,10 @@ export class GameUI {
   private rankingSelectedRivalUid: string | null = null;
   private rankingEnteredViaPortal = false;
   private rankingUnsubscribe: Unsubscribe | null = null;
+  private rankingAuthUnsubscribe: (() => void) | null = null;
+  private rankingModule: typeof import('./ranking') | null = null;
+  private firebaseModule: typeof import('./firebase') | null = null;
+  private rankingServicesPromise: Promise<void> | null = null;
   private rankingLoading = false;
   private rankingSubmitting = false;
   private rankingStatusMsg = '';
@@ -4974,6 +4963,11 @@ export class GameUI {
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    this.rankingUnsubscribe?.();
+    this.rankingUnsubscribe = null;
+    this.rankingAuthUnsubscribe?.();
+    this.rankingAuthUnsubscribe = null;
     this.vfxEditorModal?.destroy();
     this.vfxEditorModal = null;
     this.mobileController?.destroy();
@@ -11036,16 +11030,6 @@ export class GameUI {
   }
 
   private bindGlobalRankingEvents(): void {
-    subscribeAuthState((user) => {
-      this.rankingAuthUser = user;
-      if (user && !this.rankingCallsignDirty) {
-        this.rankingCallsignInput.value = sanitizeCallsign(user.displayName || 'Jade Cultivator');
-      }
-      if (!this.globalRankingModal.classList.contains('hidden')) {
-        this.renderGlobalRankingModal();
-      }
-    });
-
     this.root.querySelector('#closeGlobalRankingBtn')!.addEventListener('click', () => {
       this.closeGlobalRankingModal();
     });
@@ -11121,13 +11105,15 @@ export class GameUI {
     this.rankingErrorMsg = '';
     if (!this.rankingCallsignDirty) {
       const defaultName = this.rankingAuthUser?.displayName || 'Jade Cultivator';
-      this.rankingCallsignInput.value = sanitizeCallsign(defaultName);
+      this.rankingCallsignInput.value = sanitizeLeaderboardCallsign(defaultName);
     }
 
     this.globalRankingModal.classList.remove('hidden');
     this.syncModalFreeze();
-    this.attachGlobalRankingsListener();
-    this.renderGlobalRankingModal();
+    this.rankingLoading = true;
+    this.rankingStatusEl.classList.remove('hidden');
+    this.rankingStatusEl.textContent = 'Loading Global Ranking…';
+    void this.initializeGlobalRankingServices();
   }
 
   public closeGlobalRankingModal(): void {
@@ -11137,6 +11123,8 @@ export class GameUI {
       this.rankingUnsubscribe();
       this.rankingUnsubscribe = null;
     }
+    this.rankingAuthUnsubscribe?.();
+    this.rankingAuthUnsubscribe = null;
     this.syncModalFreeze();
   }
 
@@ -11148,19 +11136,60 @@ export class GameUI {
     }
   }
 
+  private async loadGlobalRankingServices(): Promise<void> {
+    if (this.rankingModule && this.firebaseModule) return;
+    this.rankingServicesPromise ??= Promise.all([import('./ranking'), import('./firebase')]).then(
+      ([ranking, firebase]) => {
+        this.rankingModule = ranking;
+        this.firebaseModule = firebase;
+      },
+    );
+    try {
+      await this.rankingServicesPromise;
+    } finally {
+      if (!this.rankingModule || !this.firebaseModule) this.rankingServicesPromise = null;
+    }
+  }
+
+  private async initializeGlobalRankingServices(): Promise<void> {
+    try {
+      await this.loadGlobalRankingServices();
+      if (this.destroyed || this.globalRankingModal.classList.contains('hidden') || !this.firebaseModule) return;
+      if (!this.rankingAuthUnsubscribe) {
+        this.rankingAuthUnsubscribe = this.firebaseModule.subscribeAuthState((user) => {
+          this.rankingAuthUser = user;
+          if (user && !this.rankingCallsignDirty) {
+            this.rankingCallsignInput.value = sanitizeLeaderboardCallsign(user.displayName || 'Jade Cultivator');
+          }
+          if (!this.globalRankingModal.classList.contains('hidden')) this.renderGlobalRankingModal();
+        });
+      }
+      this.attachGlobalRankingsListener();
+      this.renderGlobalRankingModal();
+    } catch {
+      this.rankingLoading = false;
+      this.rankingErrorMsg = 'Global Ranking could not be loaded. Check your connection and try again.';
+      if (!this.globalRankingModal.classList.contains('hidden')) {
+        this.rankingStatusEl.textContent = this.rankingErrorMsg;
+        this.rankingStatusEl.classList.remove('hidden');
+      }
+    }
+  }
+
   private attachGlobalRankingsListener(): void {
+    if (!this.rankingModule || !this.firebaseModule) return;
     if (this.rankingUnsubscribe) {
       this.rankingUnsubscribe();
       this.rankingUnsubscribe = null;
     }
-    if (!isFirebaseReady()) {
+    if (!this.firebaseModule.isFirebaseReady()) {
       this.rankingErrorMsg = 'Global Ranking service is unavailable right now.';
       this.rankingLoading = false;
       this.renderGlobalRankingModal();
       return;
     }
     this.rankingLoading = true;
-    this.rankingUnsubscribe = subscribeGlobalRankings(
+    this.rankingUnsubscribe = this.rankingModule.subscribeGlobalRankings(
       (entries) => {
         this.rankingEntries = entries;
         this.rankingLoading = false;
@@ -11181,12 +11210,13 @@ export class GameUI {
   }
 
   private async refreshGlobalRankingsOnce(): Promise<void> {
-    if (!isFirebaseReady()) return;
+    await this.loadGlobalRankingServices();
+    if (!this.firebaseModule?.isFirebaseReady() || !this.rankingModule) return;
     this.rankingLoading = true;
     this.rankingErrorMsg = '';
     this.renderGlobalRankingModal();
     try {
-      this.rankingEntries = await fetchGlobalRankings(50);
+      this.rankingEntries = await this.rankingModule.fetchGlobalRankings(50);
     } catch (err) {
       this.rankingErrorMsg = classifyLeaderboardError(err).message;
     } finally {
@@ -11197,15 +11227,17 @@ export class GameUI {
 
   private async handleGlobalRankingSignIn(): Promise<void> {
     try {
+      await this.loadGlobalRankingServices();
+      if (!this.firebaseModule) return;
       this.rankingStatusMsg = 'Opening Google Sign-In...';
       this.rankingStatusTone = 'neutral';
       this.renderGlobalRankingModal();
-      const user = await signInWithGooglePopup();
+      const user = await this.firebaseModule.signInWithGooglePopup();
       this.rankingAuthUser = user;
       if (!this.rankingCallsignDirty || !this.rankingCallsignInput.value.trim()) {
-        this.rankingCallsignInput.value = sanitizeCallsign(user.displayName || 'Jade Cultivator');
+        this.rankingCallsignInput.value = sanitizeLeaderboardCallsign(user.displayName || 'Jade Cultivator');
       }
-      this.rankingStatusMsg = `Signed in as ${sanitizeCallsign(user.displayName || 'Jade Cultivator')}. Ready to inscribe your cultivation progress!`;
+      this.rankingStatusMsg = `Signed in as ${sanitizeLeaderboardCallsign(user.displayName || 'Jade Cultivator')}. Ready to inscribe your cultivation progress!`;
       this.rankingStatusTone = 'success';
       this.renderGlobalRankingModal();
     } catch (err) {
@@ -11222,7 +11254,7 @@ export class GameUI {
   }
 
   private async handleGlobalRankingSignOut(): Promise<void> {
-    await signOutCultivator();
+    await this.firebaseModule?.signOutCultivator();
     this.rankingAuthUser = null;
     this.rankingStatusMsg = 'Signed out. You can still browse Global Rankings anytime.';
     this.rankingStatusTone = 'neutral';
@@ -11230,6 +11262,8 @@ export class GameUI {
   }
 
   private async handleGlobalRankingSubmit(): Promise<void> {
+    await this.loadGlobalRankingServices();
+    if (!this.rankingModule) return;
     if (this.rankingSubmitting) return;
     if (!this.rankingAuthUser) {
       await this.handleGlobalRankingSignIn();
@@ -11242,12 +11276,12 @@ export class GameUI {
     this.renderGlobalRankingModal();
 
     try {
-      const sanitizedName = sanitizeCallsign(
+      const sanitizedName = sanitizeLeaderboardCallsign(
         this.rankingCallsignInput.value || this.rankingAuthUser.displayName || 'Jade Cultivator',
       );
       this.rankingCallsignInput.value = sanitizedName;
       const snapshot = this.game.getCultivationSubmissionSnapshot(sanitizedName);
-      const saved = await submitCultivationRanking(snapshot);
+      const saved = await this.rankingModule.submitCultivationRanking(snapshot);
       const reward = this.game.handleGlobalRankingSubmitted(this.rankingEnteredViaPortal);
       const bonusNote =
         reward.bonusXpAwarded > 0
@@ -11273,9 +11307,11 @@ export class GameUI {
 
   private async handleGlobalRankingDeleteOwn(): Promise<void> {
     if (!this.rankingAuthUser || this.rankingSubmitting) return;
+    await this.loadGlobalRankingServices();
+    if (!this.rankingModule) return;
     this.rankingSubmitting = true;
     try {
-      await deleteOwnRankingRecord();
+      await this.rankingModule.deleteOwnRankingRecord();
       this.rankingEntries = this.rankingEntries.filter((e) => e.userId !== this.rankingAuthUser?.uid);
       this.rankingStatusMsg = 'Your public record has been removed from the Global Ranking Stele.';
       this.rankingStatusTone = 'neutral';
@@ -11289,13 +11325,14 @@ export class GameUI {
   }
 
   private renderGlobalRankingModal(): void {
+    if (!this.rankingModule) return;
     const portalState = this.game.getGlobalRankingPortalState();
     const myStats = this.game.getCultivationSubmissionSnapshot(
       this.rankingCallsignInput.value || this.rankingAuthUser?.displayName || 'Jade Cultivator',
     );
     const uid = this.rankingAuthUser?.uid ?? null;
-    const sorted = sortRankingEntries(this.rankingEntries, this.rankingSortMode);
-    const standing = computePlayerStanding(sorted, myStats.score, uid);
+    const sorted = this.rankingModule.sortRankingEntries(this.rankingEntries, this.rankingSortMode);
+    const standing = this.rankingModule.computePlayerStanding(sorted, myStats.score, uid);
     const ownEntry = uid ? this.rankingEntries.find((e) => e.userId === uid) ?? null : null;
 
     // 1. Portal Banner
@@ -11322,7 +11359,7 @@ export class GameUI {
     // 2. Auth Bar
     if (this.rankingAuthUser) {
       const safeUser = this.escapeHtmlText(
-        sanitizeCallsign(this.rankingAuthUser.displayName || 'Jade Cultivator'),
+        sanitizeLeaderboardCallsign(this.rankingAuthUser.displayName || 'Jade Cultivator'),
       );
       this.rankingAuthBarEl.innerHTML = `
         <span class="ranking-auth-chip">✓ ${safeUser}</span>

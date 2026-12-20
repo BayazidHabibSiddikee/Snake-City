@@ -16,13 +16,10 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { isDeepWater, isInWorldBounds, WORLD_LANDMARKS } from './terrain';
 import {
   BiomeId,
-  FormationProp,
   SpeedPreset,
   WeatherMode,
-  WORLD_PLAY_RADIUS,
 } from './types';
 
 export const GLOBAL_RANKINGS_COLLECTION = 'globalRankings';
@@ -47,17 +44,6 @@ const VALID_WEATHERS: ReadonlySet<WeatherMode> = new Set([
   'ashstorm',
 ]);
 const VALID_SPEED_PRESETS: ReadonlySet<SpeedPreset> = new Set(['chill', 'classic', 'turbo']);
-
-export const GLOBAL_RANKING_PORTAL_CONFIG = {
-  firstSpawnDelaySec: 18,
-  activeDurationSec: 75,
-  cooldownMinSec: 55,
-  cooldownMaxSec: 85,
-  triggerRadius: 6.2,
-  minSpawnDistFromPlayer: 52,
-  maxSpawnDistFromPlayer: 132,
-  portalSubmissionBonusXp: 150,
-} as const;
 
 export type RankingSortMode = 'score' | 'cultivation' | 'souls' | 'shrines';
 
@@ -248,62 +234,6 @@ export function buildSanitizedRankingPayload(
     submissionsCount,
     portalWave: clampInt(input.portalWave, 0, 100_000),
   };
-}
-
-/**
- * Picks an accessible, scenic 3D world coordinate for a periodic Global Ranking Portal manifestation.
- * Spawns within 52m..132m of the player so it is always reachable before fading, while avoiding
- * deep alpine/jungle lakes, Trial Peak shrines, existing props, and outer continent cliffs.
- */
-export function pickGlobalRankingPortalLocation(
-  playerX: number,
-  playerZ: number,
-  biome: BiomeId,
-  existingProps: readonly FormationProp[],
-  wave: number,
-  rng: () => number = Math.random,
-): { x: number; z: number } {
-  const maxR = WORLD_PLAY_RADIUS - 32;
-  const minDist = GLOBAL_RANKING_PORTAL_CONFIG.minSpawnDistFromPlayer;
-  const maxDist = GLOBAL_RANKING_PORTAL_CONFIG.maxSpawnDistFromPlayer;
-
-  const isSpotSafe = (x: number, z: number, minPropClearance: number): boolean => {
-    if (!isInWorldBounds(x, z)) return false;
-    if (Math.hypot(x, z) > maxR) return false;
-    if (isDeepWater(x, z, biome)) return false;
-    for (const lm of WORLD_LANDMARKS) {
-      if (Math.hypot(x - lm.x, z - lm.z) < 17) return false;
-    }
-    for (const p of existingProps) {
-      if (Math.hypot(x - p.x, z - p.z) < minPropClearance) return false;
-    }
-    return true;
-  };
-
-  for (let attempt = 0; attempt < 96; attempt++) {
-    // Rotate base azimuth across waves so each manifestation appears in a fresh direction
-    const waveBias = (wave * 2.3999632) % (Math.PI * 2);
-    const angle = waveBias + (rng() - 0.5) * Math.PI * 1.65;
-    const dist = minDist + rng() * (maxDist - minDist);
-    const x = Math.round((playerX + Math.sin(angle) * dist) * 10) / 10;
-    const z = Math.round((playerZ + Math.cos(angle) * dist) * 10) / 10;
-    if (isSpotSafe(x, z, 13)) {
-      return { x, z };
-    }
-  }
-
-  // Fallback ring aimed back toward continent center so it is never out-of-bounds
-  const towardCenter = Math.atan2(-playerX, -playerZ);
-  for (let step = 0; step < 24; step++) {
-    const ang = towardCenter + (step * Math.PI) / 12;
-    const x = Math.round((playerX + Math.sin(ang) * 64) * 10) / 10;
-    const z = Math.round((playerZ + Math.cos(ang) * 64) * 10) / 10;
-    if (isSpotSafe(x, z, 7)) {
-      return { x, z };
-    }
-  }
-
-  return { x: 0, z: -64 };
 }
 
 export function sortRankingEntries(

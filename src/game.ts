@@ -153,11 +153,8 @@ import {
   sanitizeMarkerLabel,
   savePersistentMarker,
 } from './minimapMarker';
-import {
-  CultivationSubmissionInput,
-  GLOBAL_RANKING_PORTAL_CONFIG,
-  pickGlobalRankingPortalLocation,
-} from './ranking';
+import type { CultivationSubmissionInput } from './ranking';
+import { GLOBAL_RANKING_PORTAL_CONFIG, pickGlobalRankingPortalLocation } from './rankingPortal';
 import { getVisibleSoulStrongholds } from './strongholds';
 import {
   LoreUnlockNotice,
