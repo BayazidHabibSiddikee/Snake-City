@@ -78,9 +78,9 @@ describe('Browser File, Archive, PDF & Document Tools', () => {
     assert.equal(formatProgressSummary(0, 0, 104), '100%');
   });
 
-  it('bounds spreadsheet parsing before handing bytes to the upstream parser', () => {
-    assert.throws(
-      () => parseSpreadsheetBytes(new Uint8Array(MAX_SPREADSHEET_BYTES + 1)),
+  it('bounds spreadsheet parsing before handing bytes to the upstream parser', async () => {
+    await assert.rejects(
+      parseSpreadsheetBytes(new Uint8Array(MAX_SPREADSHEET_BYTES + 1)),
       /spreadsheet exceeds the 25 MB safety limit/i,
     );
   });
@@ -202,7 +202,7 @@ describe('Browser File, Archive, PDF & Document Tools', () => {
     assert.match(mdHtml, /<strong>bold<\/strong>/);
 
     const csvBytes = new TextEncoder().encode('Peak,Level\nJade Valley,1\nSky Summit,12\n');
-    const sheets = parseSpreadsheetBytes(csvBytes);
+    const sheets = await parseSpreadsheetBytes(csvBytes);
     assert.equal(sheets.length, 1);
     assert.equal(sheets[0].rows[1][0], 'Jade Valley');
     assert.match(spreadsheetRowsToCsv(sheets[0].rows), /Jade Valley,1/);
