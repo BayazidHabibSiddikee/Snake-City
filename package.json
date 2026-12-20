@@ -87,6 +87,13 @@
       "extensions/studyfish-ai-bridge/**/*",
       "extensions/snakecity-shield/**/*",
       "package.json",
+      "!dist/linux-unpacked{,/**/*}",
+      "!dist/win-unpacked{,/**/*}",
+      "!dist/mac{,/**/*}",
+      "!dist/*.AppImage",
+      "!dist/*.dmg",
+      "!dist/*.tar.gz",
+      "!dist/*.zip",
       "!android{,/**/*}",
       "!tests{,/**/*}",
       "!coverage{,/**/*}"
