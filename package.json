@@ -72,6 +72,8 @@
     "asar": true,
     "asarUnpack": [
       "node_modules/tsx/**/*",
+      "node_modules/esbuild/**/*",
+      "node_modules/@esbuild/**/*",
       "extensions/studyfish-ai-bridge/**/*",
       "extensions/snakecity-shield/**/*"
     ],
