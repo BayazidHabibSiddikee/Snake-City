@@ -56,6 +56,7 @@ const aiRateLimiter = new SlidingWindowRateLimiter(15, 60_000);
 const proxyRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
 const mediaRateLimiter = new SlidingWindowRateLimiter(6, 60_000);
 const mediaInFlightByIp = new Map<string, number>();
+let activeMediaDownloads = 0;
 const billingRateLimiter = new SlidingWindowRateLimiter(5, 10 * 60_000);
 const aiDailyBudget = new DailyBudgetTracker(600);
 const complimentCache = new ShortTtlCache<string>(35_000, 120);
@@ -522,9 +523,13 @@ async function startServer(): Promise<void> {
       return;
     }
     const activeDownloads = mediaInFlightByIp.get(clientIp) ?? 0;
-    if (activeDownloads >= 2) {
+    if (activeDownloads >= 2 || activeMediaDownloads >= 32) {
       res.setHeader('Retry-After', '10');
-      res.status(429).send('Two media downloads are already active for this connection.');
+      res.status(429).send(
+        activeDownloads >= 2
+          ? 'Two media downloads are already active for this connection.'
+          : 'The media download service is busy. Try again shortly.',
+      );
       return;
     }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
@@ -533,6 +538,7 @@ async function startServer(): Promise<void> {
       return;
     }
     mediaInFlightByIp.set(clientIp, activeDownloads + 1);
+    activeMediaDownloads += 1;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30_000);
     const abortIfDisconnected = () => {
@@ -550,6 +556,7 @@ async function startServer(): Promise<void> {
       const contentLength = Number(upstream.headers.get('content-length') || 0);
       const maxBytes = 250 * 1024 * 1024;
       if (contentLength > maxBytes) {
+        await upstream.body.cancel();
         res.status(413).send('Media download exceeds the 250 MB browser limit.');
         return;
       }
@@ -576,6 +583,7 @@ async function startServer(): Promise<void> {
     } finally {
       clearTimeout(timeoutId);
       res.off('close', abortIfDisconnected);
+      activeMediaDownloads = Math.max(0, activeMediaDownloads - 1);
       const remainingDownloads = Math.max(0, (mediaInFlightByIp.get(clientIp) ?? 1) - 1);
       if (remainingDownloads === 0) mediaInFlightByIp.delete(clientIp);
       else mediaInFlightByIp.set(clientIp, remainingDownloads);

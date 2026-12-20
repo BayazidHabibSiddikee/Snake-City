@@ -65,7 +65,7 @@ Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 
 53. **Android Project Restoration & Study Center Code Splitting**: Regenerated the complete Capacitor Android project and Gradle wrapper from the checked-in configuration, aligned the Android/PWA display name to SnakeCity, added reproducible `android:sync` and `android:debug` scripts plus CI SDK/Gradle verification, and verified `app-debug.apk` assembly. Moved the heavy PDF/DOCX/spreadsheet/Anki workspace behind a route-triggered dynamic import and lazy-loaded Anki export so ordinary browser startup no longer eagerly loads the full Study Center toolchain.
 
-54. **Bounded Media Downloads**: Changed the safe media proxy to stream through Node's backpressure-aware pipeline, abort upstream work when the client disconnects, preserve the 250 MB cap for unknown-length responses, and limit each client IP to two simultaneous media downloads in addition to the existing request rate limit. Verified with `npm run lint` and `npm run build`.
+54. **Bounded Media Downloads**: Changed the safe media proxy to stream through Node's backpressure-aware pipeline, abort upstream work when the client disconnects, cancel oversized upstream bodies, preserve the 250 MB cap for unknown-length responses, and cap media concurrency at two downloads per client IP and 32 service-wide in addition to the existing request rate limit. Verified with `npm run lint` and `npm run build`.
 
 ## Remaining Backlog (To Polish for Production Release)
 1. **Ghost Clan Bestiary Portraits**: Add dedicated artwork for `nether_earth_wraith` and `soul_hall_reaper` in `src/bestiary.ts` (currently reusing `guardianPlate`).
