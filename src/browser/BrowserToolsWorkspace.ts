@@ -1,10 +1,6 @@
-import JSZip from 'jszip';
 import { ASSISTANT_URLS, requestAssistantHandoff } from './assistantHandoff';
-import mammoth from 'mammoth';
-import { PDFDocument } from 'pdf-lib';
-import * as pdfjsLib from 'pdfjs-dist';
+import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import * as XLSX from 'xlsx';
 import {
   type BrowserToolId,
   CONVERTER_FORMAT_PRESETS,
@@ -91,7 +87,21 @@ import {
   type AnkiDeckSyncClientSnapshot,
 } from '../ankiWsClient';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+let pdfJsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+let pdfLibPromise: Promise<typeof import('pdf-lib')> | null = null;
+
+async function loadPdfJs(): Promise<typeof import('pdfjs-dist')> {
+  pdfJsPromise ??= import('pdfjs-dist').then((pdfjs) => {
+    pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+    return pdfjs;
+  });
+  return pdfJsPromise;
+}
+
+async function loadPdfLib(): Promise<typeof import('pdf-lib')> {
+  pdfLibPromise ??= import('pdf-lib');
+  return pdfLibPromise;
+}
 
 type ImageFormat = 'image/png' | 'image/jpeg' | 'image/webp' | 'ico' | 'pdf';
 type ImageFilter = 'none' | 'grayscale' | 'sepia' | 'invert' | 'contrast';
@@ -260,8 +270,8 @@ export class BrowserToolsWorkspace {
   // PDF Reader state
   private readerPdfName = '';
   private readerPdfBytes: Uint8Array | null = null;
-  private readerPdfTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
-  private readerPdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
+  private readerPdfTask: PDFDocumentLoadingTask | null = null;
+  private readerPdfDoc: PDFDocumentProxy | null = null;
   private readerPageNum = 1;
   private readerTotalPages = 0;
   private readerZoom: number | 'fit' = 'fit';
@@ -1575,6 +1585,7 @@ export class BrowserToolsWorkspace {
       await this.yieldFrame();
 
       const inspected = await inspectZipBytes(bytes);
+      const JSZip = (await import('jszip')).default;
       const zip = await JSZip.loadAsync(bytes);
       const total = inspected.entries.length;
       this.updateProgress({
@@ -2109,6 +2120,7 @@ export class BrowserToolsWorkspace {
   // ==================== 4. PDF TOOLKIT ====================
 
   private async addFilesToPdfMerge(files: File[]): Promise<void> {
+    const { PDFDocument } = await loadPdfLib();
     let added = 0;
     for (const f of files) {
       try {
@@ -2138,6 +2150,7 @@ export class BrowserToolsWorkspace {
 
   private async loadPdfIntoToolkitSingle(name: string, bytes: Uint8Array, switchTab: boolean): Promise<void> {
     try {
+      const { PDFDocument } = await loadPdfLib();
       const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
       const item: PdfQueueItem = {
         id: `pdfs-${Date.now().toString(36)}`,
@@ -2183,6 +2196,7 @@ export class BrowserToolsWorkspace {
   }
 
   private async addFilesToPdfWatermarkQueue(files: File[]): Promise<void> {
+    const { PDFDocument } = await loadPdfLib();
     let added = 0;
     let firstAddedId: string | null = null;
     for (const f of files) {
@@ -2329,6 +2343,7 @@ export class BrowserToolsWorkspace {
   }
 
   private async addFilesToPdfProtectQueue(files: File[]): Promise<void> {
+    const { PDFDocument } = await loadPdfLib();
     let added = 0;
     for (const f of files) {
       try {
@@ -4189,9 +4204,10 @@ export class BrowserToolsWorkspace {
       }
     }
 
-    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
-    let doc: pdfjsLib.PDFDocumentProxy | null = null;
+    let loadingTask: PDFDocumentLoadingTask | null = null;
+    let doc: PDFDocumentProxy | null = null;
     try {
+      const pdfjsLib = await loadPdfJs();
       loadingTask = pdfjsLib.getDocument({ data: sourceBytes.slice() });
       doc = await loadingTask.promise;
       if (seq !== this.pdfWmPreviewSeq) return;
@@ -4742,9 +4758,10 @@ export class BrowserToolsWorkspace {
   }
 
   private async exportPdfPagesAsImages(item: PdfQueueItem, rangeSpec: string): Promise<void> {
-    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
-    let doc: pdfjsLib.PDFDocumentProxy | null = null;
+    let loadingTask: PDFDocumentLoadingTask | null = null;
+    let doc: PDFDocumentProxy | null = null;
     try {
+      const pdfjsLib = await loadPdfJs();
       this.pdfToolBusy = true;
       this.render();
       this.startProgress('pdf-tools', 'Rendering PDF pages', `Opening ${item.name}...`, 1);
@@ -4851,6 +4868,7 @@ export class BrowserToolsWorkspace {
 
   private async loadPdfIntoReader(name: string, bytes: Uint8Array, password?: string): Promise<void> {
     try {
+      const pdfjsLib = await loadPdfJs();
       if (this.readerPdfDoc) {
         await this.readerPdfDoc.cleanup();
         this.readerPdfDoc = null;
@@ -5078,9 +5096,10 @@ export class BrowserToolsWorkspace {
     const canvases = this.stageEl.querySelectorAll<HTMLCanvasElement>('[data-org-thumb-idx]');
     if (canvases.length === 0) return;
 
-    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
-    let doc: pdfjsLib.PDFDocumentProxy | null = null;
+    let loadingTask: PDFDocumentLoadingTask | null = null;
+    let doc: PDFDocumentProxy | null = null;
     try {
+      const pdfjsLib = await loadPdfJs();
       loadingTask = pdfjsLib.getDocument({ data: this.pdfSingleItem.bytes.slice() });
       doc = await loadingTask.promise;
       for (const canvas of canvases) {
@@ -5397,6 +5416,7 @@ export class BrowserToolsWorkspace {
     try {
       if (ext === 'docx') {
         const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        const mammoth = (await import('mammoth')).default;
         const htmlRes = await mammoth.convertToHtml({ arrayBuffer: ab });
         const rawRes = await mammoth.extractRawText({ arrayBuffer: ab });
         this.docState = {
@@ -5448,7 +5468,7 @@ export class BrowserToolsWorkspace {
           showSource: false,
         };
       } else if (['xlsx', 'xls', 'ods', 'csv', 'tsv'].includes(ext)) {
-        const sheets = parseSpreadsheetBytes(bytes);
+        const sheets = await parseSpreadsheetBytes(bytes);
         const combinedText = sheets
           .map((s) => `Sheet: ${s.name}\n${s.csv}`)
           .join('\n\n');
@@ -5803,7 +5823,8 @@ export class BrowserToolsWorkspace {
       this.setStatus(`Exported ${outName}.`, 'ok');
     });
 
-    this.stageEl.querySelector('#btDocExportXlsxBtn')?.addEventListener('click', () => {
+    this.stageEl.querySelector('#btDocExportXlsxBtn')?.addEventListener('click', async () => {
+      const XLSX = await import('xlsx');
       const wb = XLSX.utils.book_new();
       for (const s of doc.sheets) {
         const ws = XLSX.utils.aoa_to_sheet(s.rows);
@@ -6257,6 +6278,7 @@ export class BrowserToolsWorkspace {
           const category = classifyConverterCategory(item.name, item.bytes);
 
           if (category === 'zip') {
+            const JSZip = (await import('jszip')).default;
             const zip = await JSZip.loadAsync(item.bytes);
             let extractedCount = 0;
             for (const [entryPath, fileObj] of Object.entries(zip.files)) {
@@ -6303,13 +6325,14 @@ export class BrowserToolsWorkspace {
             try {
               if (ext === 'docx') {
                 const ab = item.bytes.buffer.slice(item.bytes.byteOffset, item.bytes.byteOffset + item.bytes.byteLength) as ArrayBuffer;
+                const mammoth = (await import('mammoth')).default;
                 const r = await mammoth.extractRawText({ arrayBuffer: ab });
                 textContent = r.value || '';
               } else if (ext === 'odt') {
                 const odt = await extractOdtBytes(item.bytes);
                 textContent = odt.text;
               } else if (['xlsx', 'xls', 'ods', 'csv', 'tsv'].includes(ext)) {
-                const sheets = parseSpreadsheetBytes(item.bytes);
+                const sheets = await parseSpreadsheetBytes(item.bytes);
                 textContent = sheets.map((s) => `Sheet: ${s.name}\n${s.csv}`).join('\n\n');
               } else {
                 textContent = new TextDecoder('utf-8', { fatal: false }).decode(item.bytes);
@@ -6911,6 +6934,7 @@ export class BrowserToolsWorkspace {
       let extractedText = '';
       const ext = getFileExtension(name);
       if (ext === 'pdf') {
+        const pdfjsLib = await loadPdfJs();
         const loadingTask = pdfjsLib.getDocument({ data: bytes });
         const pdfDoc = await loadingTask.promise;
         const total = pdfDoc.numPages;
@@ -6930,6 +6954,7 @@ export class BrowserToolsWorkspace {
         }
         extractedText = pageTexts.join('\n\n');
       } else if (['docx', 'doc'].includes(ext)) {
+        const mammoth = (await import('mammoth')).default;
         const res = await mammoth.extractRawText({ arrayBuffer: bytes.buffer as ArrayBuffer });
         extractedText = res.value || '';
       } else if (ext === 'odt') {

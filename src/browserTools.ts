@@ -1,16 +1,4 @@
-import JSZip from 'jszip';
 import { marked } from 'marked';
-import {
-  PDFDocument,
-  StandardFonts,
-  beginMarkedContent,
-  degrees,
-  endMarkedContent,
-  popGraphicsState,
-  pushGraphicsState,
-  rgb,
-} from 'pdf-lib';
-import * as XLSX from 'xlsx';
 
 export type BrowserToolId =
   | 'overview'
@@ -474,6 +462,7 @@ export async function exportTextToPdfBytes(
   text: string,
   options: { monospace?: boolean; fontSize?: number; pageSize?: 'a4' | 'letter' } = {},
 ): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.create();
   if (title.trim()) {
     doc.setTitle(normalizeWinAnsiText(title.trim().slice(0, 120)));
@@ -564,6 +553,7 @@ export async function exportTextToPdfBytes(
 }
 
 export async function mergePdfBytes(inputs: Uint8Array[]): Promise<Uint8Array> {
+  const { PDFDocument } = await import('pdf-lib');
   if (inputs.length === 0) {
     throw new Error('Select at least one PDF file to merge.');
   }
@@ -582,6 +572,7 @@ export async function splitPdfBytes(
   pdfBytes: Uint8Array,
   pageNumbers1Based: number[],
 ): Promise<Uint8Array> {
+  const { PDFDocument } = await import('pdf-lib');
   const src = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const total = src.getPageCount();
   const validIndices = pageNumbers1Based
@@ -601,6 +592,7 @@ export async function splitPdfBytes(
 export async function splitPdfEveryPageBytes(
   pdfBytes: Uint8Array,
 ): Promise<Array<{ pageNumber: number; bytes: Uint8Array }>> {
+  const { PDFDocument } = await import('pdf-lib');
   const src = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const total = src.getPageCount();
   const results: Array<{ pageNumber: number; bytes: Uint8Array }> = [];
@@ -621,6 +613,7 @@ export async function rotatePdfBytes(
   degreesDelta: 90 | 180 | 270,
   pageNumbers1Based?: number[],
 ): Promise<Uint8Array> {
+  const { PDFDocument, degrees } = await import('pdf-lib');
   const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const total = doc.getPageCount();
   const targets =
@@ -641,6 +634,7 @@ export async function reorderAndRotatePdfBytes(
   pdfBytes: Uint8Array,
   pageOperations: Array<{ originalIndex: number; rotationDelta: number }>,
 ): Promise<Uint8Array> {
+  const { PDFDocument, degrees } = await import('pdf-lib');
   const src = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const total = src.getPageCount();
   const validOps = pageOperations.filter((op) => op.originalIndex >= 0 && op.originalIndex < total);
@@ -666,6 +660,7 @@ export async function imagesToPdfBytes(
   images: Array<{ bytes: Uint8Array; mimeType: 'image/png' | 'image/jpeg' }>,
   options: { pageSize?: 'fit' | 'a4' | 'letter'; marginPt?: number } = {},
 ): Promise<Uint8Array> {
+  const { PDFDocument } = await import('pdf-lib');
   if (images.length === 0) {
     throw new Error('Add at least one image to build a PDF.');
   }
@@ -721,6 +716,7 @@ export async function watermarkAndCompressPdfBytes(
     stripMetadata?: boolean;
   },
 ): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, beginMarkedContent, degrees, endMarkedContent, popGraphicsState, pushGraphicsState, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   if (options.stripMetadata) {
     doc.setTitle('');
@@ -769,6 +765,7 @@ export async function inspectZipBytes(zipBytes: Uint8Array): Promise<{
   totalUncompressed: number;
   totalCompressed: number;
 }> {
+  const JSZip = (await import('jszip')).default;
   const zip = await JSZip.loadAsync(zipBytes);
   const entries: ZipInspectEntry[] = [];
   let totalUncompressed = 0;
@@ -844,6 +841,7 @@ export async function buildZipBytes(
   compressionLevel = 6,
   onProgress?: (percent: number, currentFile: string | null) => void,
 ): Promise<Uint8Array> {
+  const JSZip = (await import('jszip')).default;
   const zip = new JSZip();
   const level = Math.max(0, Math.min(9, Math.round(compressionLevel)));
   for (const item of entries) {
@@ -873,6 +871,7 @@ export async function extractZipEntryBytes(
   zipBytes: Uint8Array,
   entryPath: string,
 ): Promise<Uint8Array | null> {
+  const JSZip = (await import('jszip')).default;
   const zip = await JSZip.loadAsync(zipBytes);
   const file = zip.file(entryPath);
   if (!file || file.dir) return null;
@@ -1099,6 +1098,7 @@ export function parseOdtXmlContent(xml: string): OdtParsedDocument {
 }
 
 export async function extractOdtBytes(odtBytes: Uint8Array): Promise<OdtParsedDocument> {
+  const JSZip = (await import('jszip')).default;
   const zip = await JSZip.loadAsync(odtBytes);
   const contentFile = zip.file('content.xml');
   if (!contentFile) {
@@ -1228,7 +1228,8 @@ export function renderMarkdownToSafeHtml(markdown: string): string {
   return sanitizeHtmlFragment(typeof rawHtml === 'string' ? rawHtml : '');
 }
 
-export function parseSpreadsheetBytes(bytes: Uint8Array): SpreadsheetSheetData[] {
+export async function parseSpreadsheetBytes(bytes: Uint8Array): Promise<SpreadsheetSheetData[]> {
+  const XLSX = await import('xlsx');
   if (bytes.byteLength > MAX_SPREADSHEET_BYTES) {
     throw new Error(`Spreadsheet exceeds the ${Math.round(MAX_SPREADSHEET_BYTES / 1024 / 1024)} MB safety limit.`);
   }
