@@ -1,5 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import type { Request, Response } from 'express';
@@ -53,6 +55,7 @@ const COMPLIMENT_MODEL = 'gemini-4-hydrogen';
 const aiRateLimiter = new SlidingWindowRateLimiter(15, 60_000);
 const proxyRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
 const mediaRateLimiter = new SlidingWindowRateLimiter(6, 60_000);
+const mediaInFlightByIp = new Map<string, number>();
 const billingRateLimiter = new SlidingWindowRateLimiter(5, 10 * 60_000);
 const aiDailyBudget = new DailyBudgetTracker(600);
 const complimentCache = new ShortTtlCache<string>(35_000, 120);
@@ -511,10 +514,17 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/browser/media-download', async (req: Request, res: Response) => {
-    const mediaRate = mediaRateLimiter.check(`media:${getClientIp(req)}`);
+    const clientIp = getClientIp(req);
+    const mediaRate = mediaRateLimiter.check(`media:${clientIp}`);
     if (!mediaRate.allowed) {
       res.setHeader('Retry-After', String(mediaRate.retryAfterSec));
       res.status(429).send('Media download rate limit exceeded. Please wait briefly and try again.');
+      return;
+    }
+    const activeDownloads = mediaInFlightByIp.get(clientIp) ?? 0;
+    if (activeDownloads >= 2) {
+      res.setHeader('Retry-After', '10');
+      res.status(429).send('Two media downloads are already active for this connection.');
       return;
     }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
@@ -522,8 +532,13 @@ async function startServer(): Promise<void> {
       res.status(400).send('Missing media URL.');
       return;
     }
+    mediaInFlightByIp.set(clientIp, activeDownloads + 1);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30_000);
+    const abortIfDisconnected = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', abortIfDisconnected);
     try {
       const { response: upstream, finalUrl } = await fetchWithSafeRedirects(rawUrl, {
         maxRedirects: MAX_PROXY_REDIRECTS,
@@ -540,25 +555,30 @@ async function startServer(): Promise<void> {
       }
       const safeName = (new URL(finalUrl).pathname.split('/').pop() || 'snakecity-media').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120);
       res.status(upstream.status).setHeader('Content-Type', contentType).setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
-      const reader = upstream.body.getReader();
       let total = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel();
-          if (!res.headersSent) res.status(413).send('Media download exceeds the 250 MB browser limit.');
-          else res.destroy();
-          return;
-        }
-        res.write(Buffer.from(value));
+      const sizeGuard = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          total += chunk.byteLength;
+          if (total > maxBytes) callback(new Error('MEDIA_DOWNLOAD_TOO_LARGE'));
+          else callback(null, chunk);
+        },
+      });
+      await pipeline(Readable.from(upstream.body as unknown as AsyncIterable<Uint8Array>), sizeGuard, res);
+    } catch (error) {
+      const tooLarge = error instanceof Error && error.message === 'MEDIA_DOWNLOAD_TOO_LARGE';
+      if (!res.headersSent) {
+        res.status(tooLarge ? 413 : 502).send(
+          tooLarge ? 'Media download exceeds the 250 MB browser limit.' : 'Media could not be downloaded through the safe proxy.',
+        );
+      } else if (!res.destroyed) {
+        res.destroy();
       }
-      res.end();
-    } catch {
-      if (!res.headersSent) res.status(502).send('Media could not be downloaded through the safe proxy.');
     } finally {
       clearTimeout(timeoutId);
+      res.off('close', abortIfDisconnected);
+      const remainingDownloads = Math.max(0, (mediaInFlightByIp.get(clientIp) ?? 1) - 1);
+      if (remainingDownloads === 0) mediaInFlightByIp.delete(clientIp);
+      else mediaInFlightByIp.set(clientIp, remainingDownloads);
     }
   });
 
