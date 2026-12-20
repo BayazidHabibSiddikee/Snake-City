@@ -19,13 +19,21 @@ test('desktop study policy guards requests, redirects, popups, and existing page
   policy.setEnabled(true);
   assert.equal(stopped, true);
   assert.equal(url, 'about:blank');
-  const canceled = (target, resourceType = 'mainFrame', webContentsId = 12) => {
+  const canceled = (target, resourceType = 'mainFrame', webContentsId = 12, initiatorOrigin) => {
     let result;
-    beforeRequest({ url: target, resourceType, webContentsId }, (response) => { result = response.cancel; });
+    beforeRequest({ url: target, resourceType, webContentsId, initiatorOrigin }, (response) => { result = response.cancel; });
     return result;
   };
   assert.equal(canceled('https://example.com'), true);
   assert.equal(canceled('https://youtube.com/shorts/a', 'subFrame'), true);
+  assert.equal(
+    canceled('https://www.youtube-nocookie.com/embed/abcdefghijk', 'subFrame', 12, 'https://www.khanacademy.org'),
+    false,
+  );
+  assert.equal(
+    canceled('https://www.youtube-nocookie.com/embed/abcdefghijk', 'subFrame', 12, 'https://chatgpt.com'),
+    true,
+  );
   assert.equal(canceled('https://gemini.google.com/app'), false);
   assert.equal(canceled('https://cdn.example.com/app.js', 'script'), false);
   assert.equal(canceled('http://127.0.0.1:3111/', 'mainFrame', 99), false);

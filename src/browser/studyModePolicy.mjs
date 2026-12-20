@@ -5,6 +5,14 @@ const STUDY_ASSISTANT_HOSTS = new Set([
   'copilot.microsoft.com',
 ]);
 
+const STUDY_LEARNING_HOSTS = new Set(['khanacademy.org', 'www.khanacademy.org']);
+const STUDY_VIDEO_FRAME_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+]);
+
 const STUDY_LOCAL_ROUTES = new Set([
   'chrome://tools',
   'chrome://image-tools',
@@ -38,5 +46,37 @@ export function isAllowedDuringStudyMode(raw) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
 
   const host = url.hostname.toLowerCase();
-  return STUDY_ASSISTANT_HOSTS.has(host);
+  return STUDY_ASSISTANT_HOSTS.has(host) || STUDY_LEARNING_HOSTS.has(host);
+}
+
+/** Allow only embedded video-player frames requested by Khan Academy pages. */
+export function isAllowedStudyVideoFrame(rawUrl, initiatorOrigin) {
+  let target;
+  let initiator;
+  try {
+    target = new URL(rawUrl);
+    initiator = new URL(initiatorOrigin);
+  } catch {
+    return false;
+  }
+  return (
+    target.protocol === 'https:' &&
+    STUDY_VIDEO_FRAME_HOSTS.has(target.hostname.toLowerCase()) &&
+    /^\/embed\/[a-zA-Z0-9_-]{11}\/?$/.test(target.pathname) &&
+    !target.searchParams.has('list') &&
+    !target.searchParams.has('listType') &&
+    initiator.protocol === 'https:' &&
+    STUDY_LEARNING_HOSTS.has(initiator.hostname.toLowerCase())
+  );
+}
+
+/** Restrict child frames inside proxied Khan Academy pages on web/PWA builds. */
+export function getStudyPageFrameDirective(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== 'https:' || !STUDY_LEARNING_HOSTS.has(url.hostname.toLowerCase())) return '';
+    return 'frame-src https://www.youtube.com/embed/ https://www.youtube-nocookie.com/embed/;';
+  } catch {
+    return '';
+  }
 }

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import { Readable, Transform } from 'node:stream';
+import { getStudyPageFrameDirective } from './src/browser/studyModePolicy.mjs';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
 import express from 'express';
@@ -660,7 +661,7 @@ async function startServer(): Promise<void> {
       // can NEVER access parent localStorage, cookies, Firebase auth, or application DOM.
       res.setHeader(
         'Content-Security-Policy',
-        "sandbox allow-scripts allow-forms allow-popups; object-src 'none'; base-uri https: http:;",
+        `sandbox allow-scripts allow-forms allow-popups; ${getStudyPageFrameDirective(finalUrl)} object-src 'none'; base-uri https: http:;`,
       );
 
       if (!isHtml) {

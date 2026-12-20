@@ -1,1 +1,1 @@
-export { isAllowedDuringStudyMode } from './studyModePolicy.mjs';
+export { getStudyPageFrameDirective, isAllowedDuringStudyMode, isAllowedStudyVideoFrame } from './studyModePolicy.mjs';

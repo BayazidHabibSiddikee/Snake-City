@@ -20,6 +20,12 @@ Actions verification workflow. Run `docker compose up --build` to serve the buil
 app on `http://localhost:3000`. Copy `.env.example` to `.env` first if you need
 the Gemini server integration or a supporter checkout link.
 
+The browser's **Study Mode** limits top-level navigation to local study tools,
+ChatGPT, Gemini, Copilot, and Khan Academy. General YouTube pages and Shorts stay
+blocked. In desktop Chromium, embedded YouTube player frames are allowed only
+when requested by a Khan Academy page. SnakeCity links to Khan Academy directly
+and does not frame or redistribute its materials.
+
 `VITE_SUPPORTER_CHECKOUT_URL` accepts a hosted HTTPS checkout URL from Stripe,
 Paddle, PayPal, or another provider. For a server-owned Stripe Checkout flow, set
 `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_SUCCESS_URL`,
@@ -51,9 +57,10 @@ normal browser requests and arena WebSockets through Caddy.
 Run `npm run deploy:smoke` to validate the public Compose profile and Caddy
 configuration without starting a public server.
 
-Before public launch, replace `PRIVACY.md` and `TERMS.md` with reviewed legal
-documents and configure moderation, backups, domain/TLS, and a production room
-server for multiplayer.
+Before public launch, complete the operator name, jurisdiction, and support
+contact in `PRIVACY.md` and `TERMS.md`, and have those documents reviewed for the
+operator's jurisdiction. Configure moderation, backups, domain/TLS, and a
+production room server for multiplayer.
 
 For a reverse-proxy deployment, set `TRUST_PROXY_HOPS` only to the number of
 trusted proxy hops in front of Node; forwarded client-IP headers are ignored by

@@ -67,6 +67,7 @@ export class StandaloneBrowserShell {
           <button type="button" class="sbs-btn" data-study-route="https://chatgpt.com/">ChatGPT</button>
           <button type="button" class="sbs-btn" data-study-route="https://gemini.google.com/app">Gemini</button>
           <button type="button" class="sbs-btn" data-study-route="https://copilot.microsoft.com/">Copilot</button>
+          <button type="button" class="sbs-btn" data-study-route="https://www.khanacademy.org/" title="Open educational lessons and videos on Khan Academy">Khan Academy</button>
         </div>
         <div class="sbs-top-actions">
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
@@ -257,7 +258,7 @@ export class StandaloneBrowserShell {
         this.lastFrameKey = '';
       }
       this.statusEl.textContent = this.studyMode
-        ? 'Study Mode ON · Only local study tools and approved AI assistants are available'
+        ? 'Study Mode ON · Reader, approved AI assistants, and Khan Academy learning videos are available'
         : 'Study Mode OFF · Full browsing restored';
       this.render(false);
       const focusTarget = this.studyMode

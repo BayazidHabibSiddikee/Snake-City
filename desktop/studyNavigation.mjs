@@ -1,4 +1,4 @@
-import { isAllowedDuringStudyMode } from '../src/browser/studyModePolicy.mjs';
+import { isAllowedDuringStudyMode, isAllowedStudyVideoFrame } from '../src/browser/studyModePolicy.mjs';
 
 export function createStudyNavigation(browserSession) {
   const guests = new Map();
@@ -13,7 +13,12 @@ export function createStudyNavigation(browserSession) {
   };
   browserSession.webRequest.onBeforeRequest((details, callback) => {
     const navigation = ['mainFrame', 'subFrame'].includes(details.resourceType);
-    callback({ cancel: guests.has(details.webContentsId) && navigation && !allowed(details.url) });
+    const approvedVideoFrame =
+      details.resourceType === 'subFrame' &&
+      isAllowedStudyVideoFrame(details.url, details.initiatorOrigin);
+    callback({
+      cancel: guests.has(details.webContentsId) && navigation && !allowed(details.url) && !approvedVideoFrame,
+    });
   });
   return {
     allowed,
