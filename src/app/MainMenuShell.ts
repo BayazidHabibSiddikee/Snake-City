@@ -385,7 +385,6 @@ export class MainMenuShell {
 
     this.container.querySelector<HTMLButtonElement>('#scmSupportBtn')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const checkoutWindow = window.open('', '_blank', 'noopener,noreferrer');
       button.disabled = true;
       button.textContent = 'Opening checkout…';
       try {
@@ -398,10 +397,10 @@ export class MainMenuShell {
         if (!response.ok || typeof payload.url !== 'string' || !/^https:\/\//i.test(payload.url)) {
           throw new Error('Checkout unavailable');
         }
-        if (checkoutWindow) checkoutWindow.location.href = payload.url;
-        else window.location.href = payload.url;
+        // Navigate in the current top-level page. Electron deliberately blocks
+        // popups so remote checkout pages cannot inherit the app shell.
+        window.location.assign(payload.url);
       } catch {
-        checkoutWindow?.close();
         button.disabled = false;
         button.textContent = 'Support SnakeCity';
         window.alert('Supporter checkout is temporarily unavailable.');
