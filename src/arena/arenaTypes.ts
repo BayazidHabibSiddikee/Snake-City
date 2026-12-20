@@ -495,6 +495,7 @@ export type ArenaServerMessage =
   | { type: 'room_chat'; message: ArenaRoomChatMessage }
   | { type: 'room_file_start'; transfer: ArenaRoomFileTransfer }
   | { type: 'room_file_chunk'; transferId: string; index: number; data: string }
+  | { type: 'room_file_abort'; transferId: string; reason: string }
   | { type: 'room_ttt_state'; state: ArenaTicTacToeState }
   | {
       type: 'anki_subscribed';

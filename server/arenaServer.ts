@@ -58,6 +58,8 @@ import {
   type SkillSlotIndex,
 } from '../src/arena/arenaTypes.ts';
 
+const MAX_ARENA_FILE_RELAY_BUFFERED_BYTES = 4 * 1024 * 1024;
+
 interface ConnectedClient {
   id: string;
   profileId: string;
@@ -1336,6 +1338,18 @@ export function attachArenaWebSocketServer(
         const expectedBytes = Math.min(ARENA_FILE_CHUNK_BYTES, transfer.size - msg.index * ARENA_FILE_CHUNK_BYTES);
         if (msg.data.length !== 4 * Math.ceil(expectedBytes / 3)) return;
         if (transfer.receivedChunks.has(msg.index)) return;
+        const hasSlowRecipient = room.players.some((player) => {
+          if (!player || player.clientId === client.id) return false;
+          const recipient = clients.get(player.clientId);
+          return Boolean(recipient && recipient.ws.readyState === WebSocket.OPEN && recipient.ws.bufferedAmount > MAX_ARENA_FILE_RELAY_BUFFERED_BYTES);
+        });
+        if (hasSlowRecipient) {
+          const reason = 'File transfer stopped because a room member’s connection is receiving too slowly.';
+          fileTransfers.delete(transfer.transferId);
+          broadcastFileMessage(room, client.id, { type: 'room_file_abort', transferId: transfer.transferId, reason });
+          sendToClient(client, { type: 'room_file_abort', transferId: transfer.transferId, reason });
+          break;
+        }
         transfer.receivedChunks.add(msg.index);
         broadcastFileMessage(room, client.id, { type: 'room_file_chunk', transferId: transfer.transferId, index: msg.index, data: msg.data });
         if (transfer.receivedChunks.size >= transfer.totalChunks) fileTransfers.delete(transfer.transferId);

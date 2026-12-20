@@ -281,6 +281,7 @@ export function mountArenaRuntime(
   let roomChatMessages: ArenaRoomChatMessage[] = [];
   let ticTacToe: ArenaTicTacToeState = { board: Array(9).fill(null), nextPlayerId: null, xPlayerId: null, oPlayerId: null, winnerId: null, draw: false };
   const incomingFileTransfers = new Map<string, { name: string; size: number; mime: string; totalChunks: number; chunks: Array<Uint8Array | undefined>; received: number; receivedBytes: number }>();
+  const outgoingFileTransfers = new Set<string>();
   let ankiCardIdx = 0;
   let ankiDrawerOpen = false;
   let ankiExportBusy = false;
@@ -577,6 +578,8 @@ export function mountArenaRuntime(
 
       ws.addEventListener('close', () => {
         if (disposed || epoch !== connectionEpoch) return;
+        incomingFileTransfers.clear();
+        outgoingFileTransfers.clear();
         wsStatus = 'offline';
         rankedQueueStatus = null;
         renderHud();
@@ -802,6 +805,12 @@ export function mountArenaRuntime(
         }
         break;
       }
+      case 'room_file_abort':
+        incomingFileTransfers.delete(msg.transferId);
+        outgoingFileTransfers.delete(msg.transferId);
+        statusNotice = msg.reason;
+        if (mode === 'lobby') renderHud();
+        break;
       case 'match_snapshot':
         localMatch = msg.match;
         mode = 'online_match';
@@ -1536,15 +1545,18 @@ export function mountArenaRuntime(
     const chunkSize = ARENA_FILE_CHUNK_BYTES;
     const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
     const transferId = `${myClientId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    outgoingFileTransfers.add(transferId);
     sendWs({ type: 'room_file_start', transferId, name: file.name, size: file.size, mime: file.type || 'application/octet-stream', totalChunks });
     for (let index = 0; index < totalChunks; index += 1) {
-      if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!outgoingFileTransfers.has(transferId) || disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
       while (ws.bufferedAmount > 2 * 1024 * 1024) await new Promise((resolve) => window.setTimeout(resolve, 25));
       const bytes = new Uint8Array(await file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize)).arrayBuffer());
+      if (!outgoingFileTransfers.has(transferId)) return;
       sendWs({ type: 'room_file_chunk', transferId, index, data: encodeBase64(bytes) });
       statusNotice = `Sharing ${file.name} · ${Math.round(((index + 1) / totalChunks) * 100)}%`;
       if (mode === 'lobby') renderHud();
     }
+    outgoingFileTransfers.delete(transferId);
     statusNotice = `Shared ${file.name} with the room.`;
     if (mode === 'lobby') renderHud();
   }
