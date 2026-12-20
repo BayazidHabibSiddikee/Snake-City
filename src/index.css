@@ -11276,6 +11276,37 @@ button:active {
   overflow-x: auto;
 }
 
+.sbs-study-destinations {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+.sbs-study-destinations.hidden { display: none; }
+.sbs-study-destinations > span {
+  flex: 0 0 auto;
+  color: #9bc8bb;
+  font-size: .68rem;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+.sbs-study-destinations .sbs-btn[aria-current="page"] {
+  border-color: rgba(45, 227, 255, .65);
+  background: rgba(45, 227, 255, .16);
+  color: #fff;
+}
+.standalone-browser-shell.is-study-mode #sbsTabStrip,
+.standalone-browser-shell.is-study-mode #sbsNewTabBtn,
+.standalone-browser-shell.is-study-mode #sbsExtensionsBtn,
+.standalone-browser-shell.is-study-mode #sbsVaultBtn,
+.standalone-browser-shell.is-study-mode #sbsEnterWorldBtn,
+.standalone-browser-shell.is-study-mode .sbs-navbar {
+  display: none;
+}
+
 .sbs-tab {
   display: inline-flex;
   align-items: center;

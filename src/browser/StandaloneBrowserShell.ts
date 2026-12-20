@@ -61,6 +61,13 @@ export class StandaloneBrowserShell {
           </div>
         </div>
         <div class="sbs-tabstrip" id="sbsTabStrip"></div>
+        <div class="sbs-study-destinations hidden" id="sbsStudyDestinations" role="group" aria-label="Study workspace tabs">
+          <span>STUDY ·</span>
+          <button type="button" class="sbs-btn" data-study-route="chrome://pdf-reader">Reader</button>
+          <button type="button" class="sbs-btn" data-study-route="https://chatgpt.com/">ChatGPT</button>
+          <button type="button" class="sbs-btn" data-study-route="https://gemini.google.com/app">Gemini</button>
+          <button type="button" class="sbs-btn" data-study-route="https://copilot.microsoft.com/">Copilot</button>
+        </div>
         <div class="sbs-top-actions">
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
           <button type="button" class="sbs-btn" id="sbsStudyModeBtn" title="Block general browsing while studying">Study: OFF</button>
@@ -218,13 +225,28 @@ export class StandaloneBrowserShell {
     });
 
     this.render(true);
+    if (this.studyMode) {
+      this.container.querySelector<HTMLButtonElement>('[data-study-route="chrome://pdf-reader"]')?.focus();
+    }
     void this.initOfflineCache();
   }
 
   private bindEvents(): void {
     this.container.querySelector('#sbsNewTabBtn')?.addEventListener('click', () => {
+      if (this.studyMode) return;
       this.browser.createTab('chrome://newtab');
       this.render(true);
+    });
+
+    this.container.querySelectorAll<HTMLButtonElement>('[data-study-route]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (!this.studyMode) return;
+        const route = button.dataset.studyRoute;
+        if (!route || !this.isAllowedDuringStudyMode(route)) return;
+        const title = button.textContent?.trim() || 'Study workspace';
+        this.browser.openOrFocusUrl(route, title);
+        this.render(true);
+      });
     });
 
     this.container.querySelector('#sbsStudyModeBtn')?.addEventListener('click', () => {
@@ -235,9 +257,13 @@ export class StandaloneBrowserShell {
         this.lastFrameKey = '';
       }
       this.statusEl.textContent = this.studyMode
-        ? 'Study Mode ON · General browsing and entertainment video sites are blocked'
+        ? 'Study Mode ON · Only local study tools and approved AI assistants are available'
         : 'Study Mode OFF · Full browsing restored';
       this.render(false);
+      const focusTarget = this.studyMode
+        ? this.container.querySelector<HTMLButtonElement>('[data-study-route="chrome://pdf-reader"]')
+        : this.container.querySelector<HTMLButtonElement>('#sbsNewTabBtn');
+      focusTarget?.focus();
     });
 
     this.container.querySelector('#sbsEnterWorldBtn')?.addEventListener('click', () => {
@@ -489,8 +515,15 @@ export class StandaloneBrowserShell {
     const tabs = this.browser.getTabs();
     const active = this.browser.getActiveTab();
     const toolsRoute = parseToolsRoute(active.url);
+    this.container.classList.toggle('is-study-mode', this.studyMode);
+    this.container.querySelector('#sbsStudyDestinations')?.classList.toggle('hidden', !this.studyMode);
+    this.container.querySelectorAll<HTMLButtonElement>('[data-study-route]').forEach((button) => {
+      if (button.dataset.studyRoute === active.url) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
 
     this.tabStripEl.innerHTML = tabs
+      .filter((tab) => !this.studyMode || isAllowedDuringStudyMode(tab.url))
       .slice(0, 8)
       .map((t) => {
         const isActive = t.id === active.id;
