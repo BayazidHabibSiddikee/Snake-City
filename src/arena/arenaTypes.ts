@@ -398,12 +398,8 @@ export type ArenaClientMessage =
   | { type: 'list_rooms' }
   | {
       type: 'register_profile';
-      profileId?: string;
+      idToken: string;
       name?: string;
-      elo?: number;
-      matchesPlayed?: number;
-      wins?: number;
-      losses?: number;
     }
   | {
       type: 'create_room';

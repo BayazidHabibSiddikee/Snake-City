@@ -288,11 +288,37 @@ describe('Firestore /arenaRankings Security Rules Invariants', () => {
 });
 
 describe('WebSocket /ws/arena — Ranked Matchmaking Queue, Balancing & Elo Payout', () => {
+  it('rejects ranked identity and queue access when Firebase token verification fails', async () => {
+    const httpServer = http.createServer();
+    const arenaHandle = attachArenaWebSocketServer(httpServer, {
+      verifyRankedToken: async () => null,
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = httpServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/arena`);
+    const queue = createMessageQueue(ws);
+    try {
+      await queue.nextWhere((m) => m.type === 'welcome');
+      ws.send(JSON.stringify({ type: 'register_profile', idToken: 'invalid-token' }));
+      const registrationError = await queue.nextWhere((m) => m.type === 'error');
+      assert.match(registrationError.type === 'error' ? registrationError.message : '', /Verified Google sign-in/);
+      ws.send(JSON.stringify({ type: 'join_ranked_queue', name: 'Guest', faction: 'human' }));
+      const queueError = await queue.nextWhere((m) => m.type === 'error');
+      assert.match(queueError.type === 'error' ? queueError.message : '', /verified account/);
+    } finally {
+      ws.close();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      arenaHandle.close();
+    }
+  });
+
   it('queues 8 mixed-Elo duelists into an auto-balanced 4v4 ranked battle and supports host auto-balance', async () => {
     const httpServer = http.createServer();
     const arenaHandle = attachArenaWebSocketServer(httpServer, {
       matchmakingGraceMs: 4000,
       matchmakingIntervalMs: 60,
+      verifyRankedToken: async (token) => typeof token === 'string' ? token : null,
     });
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
     const addr = httpServer.address();
@@ -304,6 +330,10 @@ describe('WebSocket /ws/arena — Ranked Matchmaking Queue, Balancing & Elo Payo
 
     try {
       await Promise.all(queues.map((q) => q.nextWhere((m) => m.type === 'welcome')));
+      for (let i = 0; i < sockets.length; i += 1) {
+        sockets[i].send(JSON.stringify({ type: 'register_profile', idToken: `ranked-8p-${i}`, profileId: 'spoofed-profile', name: `Ranked_${i + 1}` }));
+      }
+      await Promise.all(queues.map((q) => q.nextWhere((m) => m.type === 'elo_profile_updated')));
 
       // Seed 8 Elos within initial ±150 window that split evenly into Δ0 4v4 squads
       const elos = [1290, 1270, 1250, 1230, 1210, 1190, 1170, 1150];
@@ -398,6 +428,7 @@ describe('WebSocket /ws/arena — Ranked Matchmaking Queue, Balancing & Elo Payo
     const arenaHandle = attachArenaWebSocketServer(httpServer, {
       matchmakingGraceMs: 180,
       matchmakingIntervalMs: 50,
+      verifyRankedToken: async (token) => typeof token === 'string' ? token : null,
     });
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
     const addr = httpServer.address();
@@ -413,6 +444,12 @@ describe('WebSocket /ws/arena — Ranked Matchmaking Queue, Balancing & Elo Payo
       await Promise.all([
         qA.nextWhere((m) => m.type === 'welcome'),
         qB.nextWhere((m) => m.type === 'welcome'),
+      ]);
+      wsA.send(JSON.stringify({ type: 'register_profile', idToken: 'grace-a', profileId: 'spoof-a', name: 'Alpha' }));
+      wsB.send(JSON.stringify({ type: 'register_profile', idToken: 'grace-b', profileId: 'spoof-b', name: 'Beta' }));
+      await Promise.all([
+        qA.nextWhere((m) => m.type === 'elo_profile_updated'),
+        qB.nextWhere((m) => m.type === 'elo_profile_updated'),
       ]);
 
       // Queue both targeting 8P, compatible Elos -> should wait briefly then form 2P ranked match after 180ms grace

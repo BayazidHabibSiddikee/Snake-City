@@ -302,15 +302,14 @@ export function mountArenaRuntime(
     }
   };
 
-  const pushProfileRegistrationToServer = () => {
+  const pushProfileRegistrationToServer = async () => {
+    const user = auth?.currentUser;
+    if (!user?.emailVerified) return;
+    const idToken = await user.getIdToken();
     sendWs({
       type: 'register_profile',
-      profileId: rankedProfile.profileId,
+      idToken,
       name: playerName || rankedProfile.displayName,
-      elo: rankedProfile.elo,
-      matchesPlayed: rankedProfile.matchesPlayed,
-      wins: rankedProfile.wins,
-      losses: rankedProfile.losses,
     });
   };
 
@@ -1381,7 +1380,13 @@ export function mountArenaRuntime(
 
     hudLayer.querySelector('#arenaJoinRankedQueueBtn')?.addEventListener('click', () => {
       statusNotice = '';
-      sendWs({
+      const user = auth?.currentUser;
+      if (!user?.emailVerified) {
+        statusNotice = 'Verify your Google account to join ranked matchmaking.';
+        renderHud();
+        return;
+      }
+      void pushProfileRegistrationToServer().then(() => sendWs({
         type: 'join_ranked_queue',
         name: playerName || 'Cultivator',
         faction: selectedFaction,
@@ -1393,7 +1398,7 @@ export function mountArenaRuntime(
         matchesPlayed: rankedProfile.matchesPlayed,
         wins: rankedProfile.wins,
         losses: rankedProfile.losses,
-      });
+      }));
     });
 
     hudLayer.querySelector('#arenaLeaveRankedQueueBtn')?.addEventListener('click', () => {

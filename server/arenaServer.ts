@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { SlidingWindowRateLimiter } from './security.ts';
+import { verifyFirebaseRankedToken } from './firebaseAuth.ts';
 import {
   isSafeArenaBase64Chunk,
   ARENA_FILE_CHUNK_BYTES,
@@ -55,6 +56,8 @@ import {
 interface ConnectedClient {
   id: string;
   profileId: string;
+  verifiedUid: string | null;
+  messageQueue: Promise<void>;
   ws: WebSocket;
   roomCode: string | null;
   ankiRooms: Set<string>;
@@ -191,6 +194,7 @@ export interface ArenaWsHandle {
 }
 
 export interface ArenaWsOptions {
+  verifyRankedToken?: (token: unknown) => Promise<string | null>;
   matchmakingGraceMs?: number;
   matchmakingIntervalMs?: number;
   blockedChatTerms?: string[];
@@ -221,6 +225,7 @@ export function attachArenaWebSocketServer(
     typeof options.matchmakingGraceMs === 'number' && options.matchmakingGraceMs >= 0
       ? options.matchmakingGraceMs
       : 4500;
+  const verifyRankedToken = options.verifyRankedToken ?? verifyFirebaseRankedToken;
   const matchmakingIntervalMs =
     typeof options.matchmakingIntervalMs === 'number' && options.matchmakingIntervalMs >= 40
       ? options.matchmakingIntervalMs
@@ -988,7 +993,7 @@ export function attachArenaWebSocketServer(
     }
   };
 
-  const handleMessage = (client: ConnectedClient, msg: ArenaClientMessage) => {
+  const handleMessage = async (client: ConnectedClient, msg: ArenaClientMessage) => {
     switch (msg.type) {
       case 'list_rooms': {
         sendToClient(client, { type: 'room_list', rooms: listPublicRooms() });
@@ -996,15 +1001,26 @@ export function attachArenaWebSocketServer(
       }
 
       case 'register_profile': {
+        const uid = await verifyRankedToken(msg.idToken);
+        if (!uid || client.ws.readyState !== WebSocket.OPEN) {
+          sendArenaError(client, 'Verified Google sign-in is required for ranked identity.');
+          break;
+        }
+        client.verifiedUid = uid;
+        client.profileId = uid;
         if (msg.name) {
           client.peerName = sanitizePlayerName(msg.name, client.peerName);
         }
-        const profile = resolveOrCreateProfile(client, msg);
+        const profile = resolveOrCreateProfile(client, { ...msg, profileId: uid });
         sendToClient(client, { type: 'elo_profile_updated', profile });
         break;
       }
 
       case 'join_ranked_queue': {
+        if (!client.verifiedUid || client.verifiedUid !== client.profileId) {
+          sendArenaError(client, 'Register a verified account before joining ranked matchmaking.');
+          break;
+        }
         if (client.roomCode) removeClientFromRoom(client);
         const name = sanitizePlayerName(msg.name, 'Cultivator');
         client.peerName = name;
@@ -1014,7 +1030,7 @@ export function attachArenaWebSocketServer(
         const preferredMapId: ArenaMapId = isArenaMapId(msg.preferredMapId)
           ? msg.preferredMapId
           : 'crimson_graveyard';
-        const profile = resolveOrCreateProfile(client, msg);
+        const profile = resolveOrCreateProfile(client, { ...msg, profileId: client.verifiedUid });
 
         rankedQueue.set(client.id, {
           clientId: client.id,
@@ -1516,6 +1532,8 @@ export function attachArenaWebSocketServer(
     const client: ConnectedClient = {
       id,
       profileId: id,
+      verifiedUid: null,
+      messageQueue: Promise.resolve(),
       ws,
       roomCode: null,
       ankiRooms: new Set<string>(),
@@ -1541,7 +1559,9 @@ export function attachArenaWebSocketServer(
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
         const parsed = JSON.parse(text) as ArenaClientMessage;
         if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
-          handleMessage(client, parsed);
+          client.messageQueue = client.messageQueue
+            .then(() => handleMessage(client, parsed))
+            .catch(() => sendArenaError(client, 'Ranked identity verification failed.'));
         }
       } catch {
         sendToClient(client, { type: 'error', message: 'Malformed arena message payload.' });
