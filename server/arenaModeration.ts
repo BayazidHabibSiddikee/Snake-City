@@ -1,7 +1,10 @@
 import { ARENA_FILE_SHARE_MAX_BYTES } from '../src/arena/arenaTypes.ts';
 
 export const MAX_ARENA_FILE_BYTES = ARENA_FILE_SHARE_MAX_BYTES;
-export const MAX_ARENA_FILE_CHUNKS = 100_000;
+// 1 GB transfers use 48 KiB chunks. Bound attacker-created transfer metadata
+// before allocating the receiver's per-chunk array.
+export const MAX_ARENA_FILE_CHUNKS = Math.ceil(MAX_ARENA_FILE_BYTES / (48 * 1024));
+export const ARENA_FILE_CHUNK_BYTES = 48 * 1024;
 export const MAX_ACTIVE_FILE_TRANSFERS_PER_CLIENT = 2;
 
 export function sanitizeArenaChatText(raw: unknown, blockedTerms: readonly string[] = []): string {

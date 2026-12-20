@@ -754,6 +754,8 @@ export function mountArenaRuntime(
         if (mode === 'lobby') renderHud();
         break;
       case 'room_file_start':
+        if (!Number.isInteger(msg.transfer.totalChunks) || msg.transfer.totalChunks <= 0 || msg.transfer.totalChunks > Math.ceil(ARENA_FILE_SHARE_MAX_BYTES / (48 * 1024)) || msg.transfer.size <= 0 || msg.transfer.size > ARENA_FILE_SHARE_MAX_BYTES || msg.transfer.totalChunks !== Math.ceil(msg.transfer.size / (48 * 1024))) break;
+        if (!Number.isInteger(msg.transfer.totalChunks) || msg.transfer.totalChunks <= 0 || msg.transfer.totalChunks > Math.ceil(ARENA_FILE_SHARE_MAX_BYTES / (48 * 1024)) || msg.transfer.size <= 0 || msg.transfer.size > ARENA_FILE_SHARE_MAX_BYTES || msg.transfer.totalChunks !== Math.ceil(msg.transfer.size / (48 * 1024))) break;
         incomingFileTransfers.set(msg.transfer.transferId, {
           name: msg.transfer.name,
           size: msg.transfer.size,

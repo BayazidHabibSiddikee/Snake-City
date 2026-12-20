@@ -3,6 +3,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { SlidingWindowRateLimiter } from './security.ts';
 import {
   isSafeArenaBase64Chunk,
+  ARENA_FILE_CHUNK_BYTES,
   MAX_ACTIVE_FILE_TRANSFERS_PER_CLIENT,
   MAX_ARENA_FILE_BYTES,
   MAX_ARENA_FILE_CHUNKS,
@@ -1259,7 +1260,8 @@ export function attachArenaWebSocketServer(
         const size = typeof msg.size === 'number' && Number.isFinite(msg.size) ? Math.max(0, Math.min(msg.size, 50 * 1024 * 1024 * 1024)) : 0;
         const totalChunks = Number.isInteger(msg.totalChunks) ? Math.max(1, Math.min(msg.totalChunks, MAX_ARENA_FILE_CHUNKS)) : 0;
         const transferId = sanitizeArenaFileName(msg.transferId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
-        if (!room || !name || !transferId || !totalChunks || size <= 0 || size > MAX_ARENA_FILE_BYTES) {
+        const expectedChunks = Math.ceil(size / ARENA_FILE_CHUNK_BYTES);
+        if (!room || !name || !transferId || !totalChunks || totalChunks !== expectedChunks || size <= 0 || size > MAX_ARENA_FILE_BYTES) {
           sendArenaError(client, 'Shared files must be between 1 byte and 1 GB.');
           break;
         }
