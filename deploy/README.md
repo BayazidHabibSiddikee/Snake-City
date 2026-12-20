@@ -13,7 +13,13 @@ useful for local or LAN deployments on port 3000.
    TLS_CONTACT_EMAIL=ops@example.com
    ARENA_ALLOWED_ORIGINS=https://play.example.com
    TRUST_PROXY_HOPS=1
+   FIREBASE_PROJECT_ID=your-firebase-project-id
    ```
+
+   Ranked matches also require Firebase Admin credentials. Set
+   `FIREBASE_SERVICE_ACCOUNT_JSON` to the service-account JSON as a deployment
+   secret. Grant the identity only the required Firestore access. Ranked
+   matchmaking is unavailable until server credentials are configured.
 
 3. Start the public profile from the repository root:
 
@@ -34,8 +40,8 @@ enabled but any Stripe value is missing or malformed.
 
 Caddy obtains and renews the certificate automatically. The app container is
 not published directly to the host; browser traffic and `wss://` arena traffic
-enter through Caddy. Keep Stripe and Gemini secrets only in the server `.env`
-and never commit that file.
+enter through Caddy. Keep Stripe, Gemini, and Firebase credentials only in the
+server `.env` and never commit that file.
 
 Check deployment readiness with:
 

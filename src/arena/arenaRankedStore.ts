@@ -7,7 +7,6 @@ import {
   orderBy,
   query,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   type Timestamp,
@@ -183,75 +182,37 @@ export async function persistArenaRankedProfileToFirestore(
   }
 
   const safeElo = clampElo(profile.elo);
-  const safePeak = Math.max(safeElo, clampElo(profile.peakElo));
-  const safeMatches = Math.max(0, Math.min(100_000, Math.round(profile.matchesPlayed)));
-  const safeWins = Math.max(0, Math.min(100_000, Math.round(profile.wins)));
-  const safeLosses = Math.max(0, Math.min(100_000, Math.round(profile.losses)));
-  const safeKills = Math.max(0, Math.min(500_000, Math.round(profile.kills)));
   const rankTier = getArenaRankTier(safeElo).label.slice(0, 32);
   const displayName = sanitizeCallsign(profile.displayName);
   const preferredFaction: ArenaFactionId =
     profile.preferredFaction === 'soul_hall' ? 'soul_hall' : 'human';
 
   const docRef = doc(db, ARENA_RANKINGS_COLLECTION, user.uid);
-  const path = `${ARENA_RANKINGS_COLLECTION}/${user.uid}`;
-
   try {
     const snap = await getDoc(docRef);
     if (!snap.exists()) {
-      await setDoc(docRef, {
-        userId: user.uid,
-        displayName,
-        elo: safeElo,
-        peakElo: safePeak,
-        rankTier,
-        matchesPlayed: safeMatches,
-        wins: safeWins,
-        losses: safeLosses,
-        kills: safeKills,
-        preferredFaction,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const existingData = snap.data();
-      const prevMatches =
-        typeof existingData.matchesPlayed === 'number'
-          ? Math.max(0, Math.round(existingData.matchesPlayed))
-          : 0;
-      const clampedMatches = Math.max(prevMatches, Math.min(prevMatches + 20, safeMatches));
-      await updateDoc(docRef, {
-        displayName,
-        elo: safeElo,
-        peakElo: safePeak,
-        rankTier,
-        matchesPlayed: clampedMatches,
-        wins: safeWins,
-        losses: safeLosses,
-        kills: safeKills,
-        preferredFaction,
-        updatedAt: serverTimestamp(),
-      });
+      return { ...profile, profileId: user.uid, syncedToCloud: false };
     }
+    await updateDoc(docRef, { displayName, preferredFaction, updatedAt: serverTimestamp() });
 
     const saved: LocalArenaRankedProfile = {
       ...profile,
       profileId: user.uid,
       displayName,
       elo: safeElo,
-      peakElo: safePeak,
+      peakElo: Math.max(safeElo, clampElo(profile.peakElo)),
       rankTier,
-      matchesPlayed: safeMatches,
-      wins: safeWins,
-      losses: safeLosses,
-      kills: safeKills,
+      matchesPlayed: Math.max(0, Math.min(100_000, Math.round(profile.matchesPlayed))),
+      wins: Math.max(0, Math.min(100_000, Math.round(profile.wins))),
+      losses: Math.max(0, Math.min(100_000, Math.round(profile.losses))),
+      kills: Math.max(0, Math.min(500_000, Math.round(profile.kills))),
       preferredFaction,
       syncedToCloud: true,
     };
     saveLocalArenaRankedProfile(saved);
     return saved;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.WRITE, `${ARENA_RANKINGS_COLLECTION}/${user.uid}`);
   }
 }
 

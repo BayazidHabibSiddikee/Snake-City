@@ -180,19 +180,6 @@ const ARENA_REQUIRED_KEYS = [
   'updatedAt',
 ];
 
-const ARENA_MUTABLE_KEYS = new Set([
-  'displayName',
-  'elo',
-  'peakElo',
-  'rankTier',
-  'matchesPlayed',
-  'wins',
-  'losses',
-  'kills',
-  'preferredFaction',
-  'updatedAt',
-]);
-
 export function isValidArenaRankingRule(data: Record<string, unknown>, auth: MockAuth | null): boolean {
   if (!auth) return false;
   const keys = Object.keys(data);
@@ -224,11 +211,11 @@ export function simulateArenaCreateRule(
   auth: MockAuth | null,
   requestTime: number,
 ): 'ALLOW' | 'PERMISSION_DENIED' {
-  if (!auth || !auth.token.email_verified) return 'PERMISSION_DENIED';
-  if (!isValidId(pathUserId) || pathUserId !== auth.uid) return 'PERMISSION_DENIED';
-  if (!isValidArenaRankingRule(incoming, auth)) return 'PERMISSION_DENIED';
-  if (incoming.createdAt !== requestTime || incoming.updatedAt !== requestTime) return 'PERMISSION_DENIED';
-  return 'ALLOW';
+  void pathUserId;
+  void incoming;
+  void auth;
+  void requestTime;
+  return 'PERMISSION_DENIED';
 }
 
 export function simulateArenaUpdateRule(
@@ -244,14 +231,7 @@ export function simulateArenaUpdateRule(
   if (incoming.userId !== existing.userId || incoming.createdAt !== existing.createdAt) return 'PERMISSION_DENIED';
   if (incoming.updatedAt !== requestTime) return 'PERMISSION_DENIED';
   const changedKeys = Object.keys(incoming).filter((k) => incoming[k] !== existing[k]);
-  if (!changedKeys.every((k) => ARENA_MUTABLE_KEYS.has(k))) return 'PERMISSION_DENIED';
-  if (
-    typeof incoming.matchesPlayed === 'number' &&
-    typeof existing.matchesPlayed === 'number' &&
-    (incoming.matchesPlayed < existing.matchesPlayed || incoming.matchesPlayed > existing.matchesPlayed + 20)
-  ) {
-    return 'PERMISSION_DENIED';
-  }
+  if (!changedKeys.every((k) => k === 'displayName' || k === 'preferredFaction' || k === 'updatedAt')) return 'PERMISSION_DENIED';
   return 'ALLOW';
 }
 

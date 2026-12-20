@@ -252,12 +252,8 @@ service cloud.firestore {
 
       allow list: if existing().elo >= 400 && request.query.limit <= 100;
 
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
-        && isValidArenaRanking(incoming())
-        && isOwner(userId)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+      // Ranked documents are created and scored by the trusted arena server.
+      allow create: if false;
 
       allow update: if isVerifiedUser()
         && isValidId(userId)
@@ -266,26 +262,13 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName',
-            'elo',
-            'peakElo',
-            'rankTier',
-            'matchesPlayed',
-            'wins',
-            'losses',
-            'kills',
-            'preferredFaction',
-            'updatedAt'
-          ])
-          && incoming().matchesPlayed >= existing().matchesPlayed
-          && incoming().matchesPlayed <= existing().matchesPlayed + 20
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'preferredFaction',
+          'updatedAt'
+        ]);
 
-      allow delete: if isVerifiedUser()
-        && isValidId(userId)
-        && isOwner(userId);
+      allow delete: if false;
     }
   }
 }

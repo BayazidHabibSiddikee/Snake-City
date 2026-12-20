@@ -1,7 +1,11 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { SlidingWindowRateLimiter } from './security.ts';
-import { verifyFirebaseRankedToken } from './firebaseAuth.ts';
+import {
+  loadFirebaseArenaProfile,
+  saveFirebaseArenaProfiles,
+  verifyFirebaseRankedToken,
+} from './firebaseAuth.ts';
 import {
   isSafeArenaBase64Chunk,
   ARENA_FILE_CHUNK_BYTES,
@@ -195,6 +199,8 @@ export interface ArenaWsHandle {
 
 export interface ArenaWsOptions {
   verifyRankedToken?: (token: unknown) => Promise<string | null>;
+  loadRankedProfile?: (uid: string) => Promise<ArenaRankedPlayerProfile | null>;
+  saveRankedProfiles?: (profiles: ArenaRankedPlayerProfile[]) => Promise<void>;
   matchmakingGraceMs?: number;
   matchmakingIntervalMs?: number;
   blockedChatTerms?: string[];
@@ -226,6 +232,8 @@ export function attachArenaWebSocketServer(
       ? options.matchmakingGraceMs
       : 4500;
   const verifyRankedToken = options.verifyRankedToken ?? verifyFirebaseRankedToken;
+  const loadRankedProfile = options.loadRankedProfile ?? loadFirebaseArenaProfile;
+  const saveRankedProfiles = options.saveRankedProfiles ?? saveFirebaseArenaProfiles;
   const matchmakingIntervalMs =
     typeof options.matchmakingIntervalMs === 'number' && options.matchmakingIntervalMs >= 40
       ? options.matchmakingIntervalMs
@@ -611,6 +619,11 @@ export function attachArenaWebSocketServer(
         profile: nextProfile,
       });
     }
+    void saveRankedProfiles(updates.map((update) => profilesById.get(update.profileId)).filter(
+      (profile): profile is ArenaRankedPlayerProfile => Boolean(profile),
+    )).catch((error: unknown) => {
+      console.error('Failed to persist authoritative Arena rankings.', error);
+    });
   };
 
   const resolveMatchAfterDisconnect = (room: ArenaRoom, departedName: string, reason: string) => {
@@ -1006,12 +1019,19 @@ export function attachArenaWebSocketServer(
           sendArenaError(client, 'Verified Google sign-in is required for ranked identity.');
           break;
         }
+        if (client.verifiedUid && client.verifiedUid !== uid) {
+          sendArenaError(client, 'Ranked identity cannot change during this connection.');
+          break;
+        }
+        const persistedProfile = await loadRankedProfile(uid);
+        if (client.ws.readyState !== WebSocket.OPEN) break;
         client.verifiedUid = uid;
         client.profileId = uid;
         if (msg.name) {
           client.peerName = sanitizePlayerName(msg.name, client.peerName);
         }
-        const profile = resolveOrCreateProfile(client, { ...msg, profileId: uid });
+        if (persistedProfile) profilesById.set(uid, persistedProfile);
+        const profile = resolveOrCreateProfile(client, { profileId: uid });
         sendToClient(client, { type: 'elo_profile_updated', profile });
         break;
       }

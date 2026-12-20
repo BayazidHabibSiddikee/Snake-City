@@ -64,6 +64,15 @@ comma-separated `ARENA_BLOCKED_TERMS` setting. Room file sharing is peer-relayed
 through bounded WebSocket chunks and caps each transfer at 1 GB; it is not a
 persistent cloud file store or malware scanner.
 
+Ranked Arena verifies Firebase ID tokens on the server and stores ELO results in
+the `arenaRankings` collection through Firebase Admin. Configure
+`FIREBASE_PROJECT_ID` and a server credential (`FIREBASE_SERVICE_ACCOUNT_JSON`
+or `GOOGLE_APPLICATION_CREDENTIALS`) in the deployment environment. Never ship
+the service-account key to the client. Firestore clients can read the ladder and
+edit their display name or preferred faction; only the arena server can create
+or change ranked results. Ranked sign-in and persistence are unavailable until
+the server credential is configured.
+
 ### Wi-Fi and hotspot rooms
 
 The arena can use the same server over a local Wi-Fi network or phone hotspot.

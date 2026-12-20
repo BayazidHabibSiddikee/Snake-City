@@ -220,8 +220,8 @@ describe('Firestore /arenaRankings Security Rules Invariants', () => {
     updatedAt: now,
   };
 
-  it('allows valid create/update and rejects spoofing, ghost fields, and Elo tampering', () => {
-    assert.equal(simulateArenaCreateRule('cultivator_01', validPayload, verifiedAuth, now), 'ALLOW');
+  it('denies client ranking writes and allows only profile customization after server creation', () => {
+    assert.equal(simulateArenaCreateRule('cultivator_01', validPayload, verifiedAuth, now), 'PERMISSION_DENIED');
     assert.equal(
       simulateArenaCreateRule('other_uid', validPayload, verifiedAuth, now),
       'PERMISSION_DENIED',
@@ -258,11 +258,21 @@ describe('Firestore /arenaRankings Security Rules Invariants', () => {
       simulateArenaUpdateRule(
         'cultivator_01',
         validPayload,
-        { ...validPayload, elo: 1280, peakElo: 1280, matchesPlayed: 4, wins: 3, updatedAt: later },
+        { ...validPayload, displayName: 'New Name', preferredFaction: 'soul_hall', updatedAt: later },
         verifiedAuth,
         later,
       ),
       'ALLOW',
+    );
+    assert.equal(
+      simulateArenaUpdateRule(
+        'cultivator_01',
+        validPayload,
+        { ...validPayload, elo: 1280, peakElo: 1280, updatedAt: later },
+        verifiedAuth,
+        later,
+      ),
+      'PERMISSION_DENIED',
     );
     assert.equal(
       simulateArenaUpdateRule(
@@ -319,6 +329,8 @@ describe('WebSocket /ws/arena — Ranked Matchmaking Queue, Balancing & Elo Payo
       matchmakingGraceMs: 4000,
       matchmakingIntervalMs: 60,
       verifyRankedToken: async (token) => typeof token === 'string' ? token : null,
+      loadRankedProfile: async () => null,
+      saveRankedProfiles: async () => {},
     });
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
     const addr = httpServer.address();
@@ -429,6 +441,8 @@ describe('WebSocket /ws/arena — Ranked Matchmaking Queue, Balancing & Elo Payo
       matchmakingGraceMs: 180,
       matchmakingIntervalMs: 50,
       verifyRankedToken: async (token) => typeof token === 'string' ? token : null,
+      loadRankedProfile: async () => null,
+      saveRankedProfiles: async () => {},
     });
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
     const addr = httpServer.address();
