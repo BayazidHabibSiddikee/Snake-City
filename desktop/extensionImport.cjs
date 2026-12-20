@@ -6,6 +6,40 @@ const MAX_EXTENSION_ARCHIVE_BYTES = 100 * 1024 * 1024;
 const MAX_EXTENSION_UNCOMPRESSED_BYTES = 300 * 1024 * 1024;
 const MAX_EXTENSION_FILES = 10_000;
 
+function cleanManifestEntries(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value
+    .filter((item) => typeof item === 'string')
+    .map((item) => item.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 240))
+    .filter(Boolean))].slice(0, 80);
+}
+
+function isHostPermission(value) {
+  return value === '<all_urls>' || /^(?:\*|https?|file|ftp|chrome-extension):\/\//i.test(value);
+}
+
+function summarizeExtensionPermissions(manifest) {
+  const permissions = cleanManifestEntries(manifest?.permissions);
+  const requiredHosts = [
+    ...permissions.filter(isHostPermission),
+    ...cleanManifestEntries(manifest?.host_permissions),
+    ...(Array.isArray(manifest?.content_scripts)
+      ? manifest.content_scripts.flatMap((script) => cleanManifestEntries(script?.matches))
+      : []),
+  ];
+  const optionalPermissions = cleanManifestEntries(manifest?.optional_permissions);
+  const optionalHosts = [
+    ...optionalPermissions.filter(isHostPermission),
+    ...cleanManifestEntries(manifest?.optional_host_permissions),
+  ];
+  return {
+    requiredApis: [...new Set(permissions.filter((item) => !isHostPermission(item)))],
+    requiredHosts: [...new Set(requiredHosts)].slice(0, 80),
+    optionalApis: [...new Set(optionalPermissions.filter((item) => !isHostPermission(item)))],
+    optionalHosts: [...new Set(optionalHosts)].slice(0, 80),
+  };
+}
+
 function safeArchivePath(name) {
   const normalized = String(name).replaceAll('\\', '/');
   if (!normalized || normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)) return null;
@@ -118,4 +152,11 @@ async function importExtensionCrxBuffer(crxBuffer, installRoot, inspectExtension
   return importExtensionBuffer(extracted.zip, installRoot, inspectExtensionDirectory);
 }
 
-module.exports = { extractCrxZipBuffer, importExtensionCrx, importExtensionCrxBuffer, importExtensionZip, safeArchivePath };
+module.exports = {
+  extractCrxZipBuffer,
+  importExtensionCrx,
+  importExtensionCrxBuffer,
+  importExtensionZip,
+  safeArchivePath,
+  summarizeExtensionPermissions,
+};

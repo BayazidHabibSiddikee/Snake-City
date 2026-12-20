@@ -100,3 +100,28 @@ test('Chrome Web Store installer accepts only HTTPS detail URLs with valid exten
   assert.match(chromeWebStore.buildChromeWebStoreDownloadUrl(id), /clients2\.google\.com\/service\/update2\/crx/);
   assert.throws(() => chromeWebStore.buildChromeWebStoreDownloadUrl('not-an-extension-id'), /Invalid Chrome extension id/);
 });
+
+test('extension permission review includes required and optional site access', () => {
+  const summary = extensionImport.summarizeExtensionPermissions({
+    permissions: ['storage', 'tabs', '<all_urls>', 'storage'],
+    host_permissions: ['https://*.example.com/*'],
+    optional_permissions: ['downloads', 'https://files.example/*'],
+    optional_host_permissions: ['https://later.example/*'],
+    content_scripts: [{ matches: ['https://reader.example/*', 'https://*.example.com/*'] }],
+  });
+  assert.deepEqual(summary, {
+    requiredApis: ['storage', 'tabs'],
+    requiredHosts: ['<all_urls>', 'https://*.example.com/*', 'https://reader.example/*'],
+    optionalApis: ['downloads'],
+    optionalHosts: ['https://files.example/*', 'https://later.example/*'],
+  });
+});
+
+test('extension permission review strips control characters and ignores invalid entries', () => {
+  const summary = extensionImport.summarizeExtensionPermissions({
+    permissions: ['tabs\nSilent', 42, null],
+    host_permissions: ['https://trusted.example/*\u0000suffix'],
+  });
+  assert.deepEqual(summary.requiredApis, ['tabsSilent']);
+  assert.deepEqual(summary.requiredHosts, ['https://trusted.example/*suffix']);
+});

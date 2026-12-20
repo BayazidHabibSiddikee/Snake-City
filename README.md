@@ -126,12 +126,15 @@ Imported packages are checked for a valid manifest, path traversal, symlinks,
 file-count, archive-size, and expansion-size limits before they are loaded.
 Installed extensions are remembered in the desktop user's profile and loaded on
 later launches. Only load extensions from sources you trust; the app does not
-claim to vet third-party extension permissions. CRX signatures are not
-independently verified by SnakeCity, so only install packages from sources you
-trust. Native desktop builds also accept a Chrome Web Store **detail URL**; the
+claim to vet third-party extension publishers. Before loading an external
+extension, SnakeCity shows its declared site access and required/optional API
+permissions and asks for confirmation. CRX signatures are not independently
+verified for local packages, so only import files from sources you trust.
+Native desktop builds also accept a Chrome Web Store **detail URL**; the
 downloader only follows HTTPS redirects through Google's extension download
-hosts and then applies the same CRX and manifest safety checks. Chrome Web Store
-account/purchase flows are not supported.
+hosts, checks that the loaded extension ID matches the listing, and applies the
+same CRX and manifest safety checks. Chrome Web Store account/purchase flows are
+not supported.
 
 ## Android debug build
 

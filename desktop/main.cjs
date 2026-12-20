@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const { isTrustedDesktopSender } = require('./ipcGuard.cjs');
-const { importExtensionCrx, importExtensionCrxBuffer, importExtensionZip } = require('./extensionImport.cjs');
+const { importExtensionCrx, importExtensionCrxBuffer, importExtensionZip, summarizeExtensionPermissions } = require('./extensionImport.cjs');
 const { buildChromeWebStoreDownloadUrl, extractChromeWebStoreExtensionId, trustedChromeExtensionDownloadUrl } = require('./chromeWebStore.cjs');
 
 const port = Number(process.env.SNAKECITY_PORT || 3111);
@@ -13,6 +13,7 @@ let serverProcess = null;
 let applicationContents = null;
 let studyNavigation = null;
 let browserSession = null;
+let mainWindow = null;
 const loadedExtensionPaths = new Map();
 
 function extensionRegistryPath() {
@@ -47,7 +48,12 @@ function inspectExtensionDirectory(extensionPath) {
     if (typeof manifest.name !== 'string' || !manifest.name.trim() || typeof manifest.version !== 'string') {
       return { ok: false, error: 'The selected folder has an invalid Chrome extension manifest.' };
     }
-    return { ok: true, name: manifest.name.trim(), version: manifest.version.trim() };
+    return {
+      ok: true,
+      name: manifest.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120),
+      version: manifest.version.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80),
+      permissions: summarizeExtensionPermissions(manifest),
+    };
   } catch {
     return { ok: false, error: 'The selected folder does not contain a readable manifest.json.' };
   }
@@ -57,14 +63,52 @@ function extensionInstallRoot() {
   return path.join(app.getPath('userData'), 'installed-extensions');
 }
 
-async function loadUnpackedExtension(extensionPath, persist = true) {
+function formatExtensionPermissionReview(name, version, sourceLabel, permissions) {
+  const section = (label, values) => `${label}\n${values.length ? values.map((value) => `• ${value}`).join('\n') : '• None declared'}`;
+  return [
+    `Extension: ${name}`,
+    `Version: ${version}`,
+    `Source: ${sourceLabel}`,
+    '',
+    section('Pages it can access:', permissions.requiredHosts),
+    '',
+    section('Required browser permissions:', permissions.requiredApis),
+    '',
+    section('Optional permissions it may request later:', [...permissions.optionalHosts, ...permissions.optionalApis]),
+    '',
+    'Extensions run code in this Chromium profile. Install only if you trust the publisher and these access requests.',
+  ].join('\n');
+}
+
+async function confirmExtensionPermissions(inspected, sourceLabel) {
+  const response = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: 'Review extension access',
+    message: `Install ${inspected.name}?`,
+    detail: formatExtensionPermissionReview(inspected.name, inspected.version, sourceLabel, inspected.permissions),
+    buttons: ['Cancel', 'Install extension'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  return response.response === 1;
+}
+
+async function loadUnpackedExtension(extensionPath, persist = true, options = {}) {
   const absolutePath = path.resolve(extensionPath);
   const inspected = inspectExtensionDirectory(absolutePath);
   if (!inspected.ok) return inspected;
   const existing = [...loadedExtensionPaths.values()].find((item) => item.path === absolutePath);
   if (existing) return { ok: true, name: existing.name, id: existing.id, alreadyLoaded: true };
+  if (persist && !await confirmExtensionPermissions(inspected, options.sourceLabel || 'Local extension package')) {
+    return { ok: false, canceled: true, error: 'Extension installation canceled.' };
+  }
   try {
     const extension = await browserSession.extensions.loadExtension(absolutePath, { allowFileAccess: false });
+    if (options.expectedId && extension.id !== options.expectedId) {
+      await browserSession.extensions.removeExtension(extension.id);
+      return { ok: false, error: 'The downloaded extension ID did not match the Chrome Web Store listing.' };
+    }
     loadedExtensionPaths.set(extension.id, { id: extension.id, name: inspected.name, version: inspected.version, path: absolutePath });
     if (persist) writeExtensionRegistry([...readExtensionRegistry(), absolutePath]);
     return { ok: true, name: inspected.name, id: extension.id };
@@ -104,7 +148,7 @@ async function installExtensionFromDialog() {
     properties: ['openDirectory'],
   });
   if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
-  return loadUnpackedExtension(result.filePaths[0]);
+  return loadUnpackedExtension(result.filePaths[0], true, { sourceLabel: 'Selected extension folder' });
 }
 
 async function installExtensionPackageFromDialog() {
@@ -119,7 +163,7 @@ async function installExtensionPackageFromDialog() {
     ? await importExtensionCrx(selectedPath, extensionInstallRoot(), inspectExtensionDirectory)
     : await importExtensionZip(selectedPath, extensionInstallRoot(), inspectExtensionDirectory);
   if (!imported.ok || !imported.extensionPath) return imported;
-  const loaded = await loadUnpackedExtension(imported.extensionPath);
+  const loaded = await loadUnpackedExtension(imported.extensionPath, true, { sourceLabel: 'Local ZIP or CRX package' });
   if (!loaded.ok) fs.rmSync(imported.extensionPath, { recursive: true, force: true });
   return loaded;
 }
@@ -178,7 +222,10 @@ async function installExtensionFromWebStore(_event, listingUrl) {
     const crx = await downloadChromeWebStoreCrx(extensionId);
     const imported = await importExtensionCrxBuffer(crx, extensionInstallRoot(), inspectExtensionDirectory);
     if (!imported.ok || !imported.extensionPath) return imported;
-    const loaded = await loadUnpackedExtension(imported.extensionPath);
+    const loaded = await loadUnpackedExtension(imported.extensionPath, true, {
+      sourceLabel: `Chrome Web Store HTTPS download · listing ID ${extensionId}`,
+      expectedId: extensionId,
+    });
     if (!loaded.ok) fs.rmSync(imported.extensionPath, { recursive: true, force: true });
     return loaded;
   } catch (error) {
@@ -278,6 +325,7 @@ async function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
+  mainWindow = window;
   applicationContents = window.webContents;
   // Remote pages belong in the managed guest, never in the privileged app shell.
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
