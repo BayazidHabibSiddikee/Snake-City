@@ -20,7 +20,7 @@ test('arena file metadata is bounded and path-safe', () => {
   assert.equal(sanitizeArenaMime('Application/PDF'), 'application/pdf');
   assert.equal(sanitizeArenaMime('not a mime'), 'application/octet-stream');
   assert.equal(MAX_ARENA_FILE_BYTES, 1024 * 1024 * 1024);
-  assert.equal(MAX_ARENA_FILE_CHUNKS, 100_000);
+  assert.equal(MAX_ARENA_FILE_CHUNKS, Math.ceil(MAX_ARENA_FILE_BYTES / (48 * 1024)));
   assert.equal(MAX_ACTIVE_FILE_TRANSFERS_PER_CLIENT, 2);
 });
 
