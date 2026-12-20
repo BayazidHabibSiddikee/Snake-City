@@ -1,6 +1,6 @@
-import heroArtUrl from '../assets/images/hero_serpent_peaks_1795775367743.jpg';
-import gameWorldArtUrl from '../assets/images/card_game_world_1795775370616.jpg';
-import browserWorldArtUrl from '../assets/images/card_browser_world_1795775371271.jpg';
+import heroArtUrl from '../assets/images/hero_serpent_peaks_1795775367743.webp';
+import gameWorldArtUrl from '../assets/images/card_game_world_1795775370616.webp';
+import browserWorldArtUrl from '../assets/images/card_browser_world_1795775371271.webp';
 import type { GlobalLeaderboardModal } from '../components/GlobalLeaderboardModal';
 import type { MenuBestiaryModal } from '../components/MenuBestiaryModal';
 import type { ParticleVfxEditorModal } from '../components/ParticleVfxEditorModal';

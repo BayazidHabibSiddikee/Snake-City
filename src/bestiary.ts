@@ -1,7 +1,7 @@
-import boarPlate from './assets/images/beast_boar_plate_1795527257536.jpg';
-import eaglePlate from './assets/images/beast_eagle_plate_1795527261403.jpg';
-import guardianPlate from './assets/images/beast_guardian_plate_1795527260796.jpg';
-import wolfPlate from './assets/images/beast_wolf_plate_1795527258729.jpg';
+import boarPlate from './assets/images/beast_boar_plate_1795527257536.webp';
+import eaglePlate from './assets/images/beast_eagle_plate_1795527261403.webp';
+import guardianPlate from './assets/images/beast_guardian_plate_1795527260796.webp';
+import wolfPlate from './assets/images/beast_wolf_plate_1795527258729.webp';
 import { BeastKind, BestiaryEntryId, BestiaryRecord, BiomeId } from './types';
 import {
   renderBestiaryInteractionHistoryTabHtml,
