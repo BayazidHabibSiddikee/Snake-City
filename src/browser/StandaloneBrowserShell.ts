@@ -595,6 +595,10 @@ export class StandaloneBrowserShell {
       const { BrowserToolsWorkspace } = await import('./BrowserToolsWorkspace');
       if (this.destroyed) return;
       this.toolsWorkspace = new BrowserToolsWorkspace(this.toolsPanelEl, {
+        onOpenAssistant: (url) => {
+          this.browser.createTab(url);
+          this.render(true);
+        },
         onStatus: (msg) => {
           this.statusEl.textContent = msg;
         },

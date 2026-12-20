@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "SnakeCity Study Material Bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "background": { "service_worker": "background.js" },
   "description": "Explicitly hands selected SnakeCity reader material to a user-approved ChatGPT, Gemini, or Copilot page.",
   "permissions": ["storage"],
   "host_permissions": [

@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { ASSISTANT_URLS, requestAssistantHandoff } from './assistantHandoff';
 import mammoth from 'mammoth';
 import { PDFDocument } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -155,6 +156,7 @@ interface ConverterQueueItem {
 }
 
 export interface BrowserToolsWorkspaceCallbacks {
+  onOpenAssistant?: (url: string) => void;
   onStatus?: (msg: string) => void;
   onToolRouteChange?: (toolId: BrowserToolId) => void;
   getCultivationTelemetry?: () => CultivationTelemetryReportSnapshot;
@@ -5189,7 +5191,6 @@ export class BrowserToolsWorkspace {
       () => this.extractPageTextCached(this.readerPageNum),
       this.readerPdfName,
       'pdf',
-      this.readerPdfBytes ?? undefined,
     );
   }
 
@@ -5197,49 +5198,46 @@ export class BrowserToolsWorkspace {
     getText: () => Promise<string> | string,
     documentName: string,
     format: string,
-    documentBytes?: Uint8Array,
   ): void {
     this.stageEl.querySelectorAll<HTMLButtonElement>('[data-ai-assistant]').forEach((button) => {
       button.addEventListener('click', async () => {
         const assistant = button.dataset.aiAssistant ?? 'AI assistant';
-        const text = await getText();
-        window.postMessage(
-          {
-            source: 'snake-city',
-            type: 'study-material-request',
-            assistant,
-            documentName,
-            format,
-            text,
-          },
-          '*',
-        );
-        const urls: Record<string, string> = {
-          ChatGPT: 'https://chatgpt.com/',
-          Gemini: 'https://gemini.google.com/',
-          Copilot: 'https://copilot.microsoft.com/',
-        };
-        window.open(urls[assistant] ?? 'https://chatgpt.com/', '_blank', 'noopener,noreferrer');
-        this.setStatus(`${assistant} opened. Material handoff requested for ${documentName}.`, 'ok');
+        button.disabled = true;
+        try {
+          const text = window.getSelection()?.toString().trim() || await getText();
+          if (!text.trim()) {
+            this.setStatus('No readable text found. For a scanned PDF, upload the original file to the assistant.', 'error');
+            return;
+          }
+          const handedOff = await requestAssistantHandoff({ assistant, documentName, format, text });
+          let copied = false;
+          if (!handedOff) {
+            try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+          }
+          if (!handedOff && !copied) {
+            this.setStatus('Material could not be shared. Select and copy the text, then open your assistant.', 'error');
+            return;
+          }
+          const url = ASSISTANT_URLS[assistant];
+          if (this.callbacks.onOpenAssistant) this.callbacks.onOpenAssistant(url);
+          else window.open(url, '_blank', 'noopener,noreferrer');
+          this.setStatus(handedOff
+            ? `${assistant}: use Insert into prompt, then review before sending. Shared text only; the original file stays local.`
+            : `${assistant}: material copied. Paste it into the prompt and review before sending.`, 'ok');
+        } catch {
+          this.setStatus('Could not read this material. Try selecting and copying the text.', 'error');
+        } finally { button.disabled = false; }
       });
     });
 
     this.stageEl.querySelector('#btReaderShareSelectionBtn, #btDocShareSelectionBtn')?.addEventListener('click', async () => {
       const selected = window.getSelection()?.toString().trim();
       const text = selected || (await getText());
-      if (text && navigator.clipboard) await navigator.clipboard.writeText(text);
-      window.postMessage(
-        {
-          source: 'snake-city',
-          type: 'study-material-selection',
-          documentName,
-          format,
-          text,
-          bytes: selected ? undefined : documentBytes,
-        },
-        '*',
-      );
-      this.setStatus(selected ? 'Selected study text copied and handed to the browser bridge.' : `Full ${format.toUpperCase()} handoff requested with permission.`, 'ok');
+      try {
+        if (!text.trim()) throw new Error('No text');
+        await navigator.clipboard.writeText(text);
+        this.setStatus('Study text copied. Choose an assistant to share it, or paste it yourself.', 'ok');
+      } catch { this.setStatus('Could not copy material. Select the text and use your system copy command.', 'error'); }
     });
   }
 
@@ -5664,7 +5662,7 @@ export class BrowserToolsWorkspace {
     `;
 
     this.bindDocReaderEvents(doc);
-    this.bindAiHandoffEvents(() => doc.plainText, doc.name, doc.ext, doc.bytes);
+    this.bindAiHandoffEvents(() => doc.plainText, doc.name, doc.ext);
   }
 
   private bindDocReaderEvents(doc: LoadedDocumentState): void {
