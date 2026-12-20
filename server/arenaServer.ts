@@ -16,6 +16,7 @@ import {
   sanitizeArenaFileName,
   sanitizeArenaMime,
 } from './arenaModeration.ts';
+import { getArenaFileChunkCount } from '../src/arena/fileTransfer.ts';
 import {
   applyCardStudyUpdateToDeck,
   normalizeRoomCode,
@@ -1296,7 +1297,7 @@ export function attachArenaWebSocketServer(
         const size = typeof msg.size === 'number' && Number.isFinite(msg.size) ? Math.max(0, Math.min(msg.size, 50 * 1024 * 1024 * 1024)) : 0;
         const totalChunks = Number.isInteger(msg.totalChunks) ? Math.max(1, Math.min(msg.totalChunks, MAX_ARENA_FILE_CHUNKS)) : 0;
         const transferId = sanitizeArenaFileName(msg.transferId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
-        const expectedChunks = Math.ceil(size / ARENA_FILE_CHUNK_BYTES);
+        const expectedChunks = getArenaFileChunkCount(size);
         if (!room || !name || !transferId || !totalChunks || totalChunks !== expectedChunks || size <= 0 || size > MAX_ARENA_FILE_BYTES) {
           sendArenaError(client, 'Shared files must be between 1 byte and 1 GB.');
           break;
@@ -1332,6 +1333,8 @@ export function attachArenaWebSocketServer(
         if (!transfer || !room || transfer.roomCode !== room.roomCode || transfer.senderId !== client.id) return;
         if (Date.now() > transfer.expiresAtMs || !Number.isInteger(msg.index) || msg.index < 0 || msg.index >= transfer.totalChunks) return;
         if (!isSafeArenaBase64Chunk(msg.data)) return;
+        const expectedBytes = Math.min(ARENA_FILE_CHUNK_BYTES, transfer.size - msg.index * ARENA_FILE_CHUNK_BYTES);
+        if (msg.data.length !== 4 * Math.ceil(expectedBytes / 3)) return;
         if (transfer.receivedChunks.has(msg.index)) return;
         transfer.receivedChunks.add(msg.index);
         broadcastFileMessage(room, client.id, { type: 'room_file_chunk', transferId: transfer.transferId, index: msg.index, data: msg.data });

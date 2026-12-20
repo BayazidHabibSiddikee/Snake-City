@@ -1,10 +1,8 @@
 import { ARENA_FILE_SHARE_MAX_BYTES } from '../src/arena/arenaTypes.ts';
+import { ARENA_FILE_CHUNK_BYTES, MAX_ARENA_FILE_CHUNKS } from '../src/arena/fileTransfer.ts';
 
 export const MAX_ARENA_FILE_BYTES = ARENA_FILE_SHARE_MAX_BYTES;
-// 1 GB transfers use 48 KiB chunks. Bound attacker-created transfer metadata
-// before allocating the receiver's per-chunk array.
-export const MAX_ARENA_FILE_CHUNKS = Math.ceil(MAX_ARENA_FILE_BYTES / (48 * 1024));
-export const ARENA_FILE_CHUNK_BYTES = 48 * 1024;
+export { ARENA_FILE_CHUNK_BYTES, MAX_ARENA_FILE_CHUNKS };
 export const MAX_ACTIVE_FILE_TRANSFERS_PER_CLIENT = 2;
 
 export function sanitizeArenaChatText(raw: unknown, blockedTerms: readonly string[] = []): string {
@@ -35,6 +33,6 @@ export function sanitizeArenaMime(raw: unknown): string {
   return /^[a-z0-9][a-z0-9!#$&^_.+\-\/]*$/.test(cleaned) ? cleaned : 'application/octet-stream';
 }
 
-export function isSafeArenaBase64Chunk(raw: unknown, maxLength = 90_000): raw is string {
+export function isSafeArenaBase64Chunk(raw: unknown, maxLength = 220_000): raw is string {
   return typeof raw === 'string' && raw.length > 0 && raw.length <= maxLength && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(raw);
 }

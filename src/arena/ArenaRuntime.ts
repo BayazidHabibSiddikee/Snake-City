@@ -47,6 +47,7 @@ import {
   type SkillSlotIndex,
 } from './arenaTypes';
 import { getArenaRankTier } from './arenaRanked';
+import { ARENA_FILE_CHUNK_BYTES, decodeArenaFileChunk, getArenaFileChunkCount } from './fileTransfer';
 import {
   fetchArenaRankedLadder,
   loadLocalArenaRankedProfile,
@@ -279,7 +280,7 @@ export function mountArenaRuntime(
   let roomAnkiPeerCount = 0;
   let roomChatMessages: ArenaRoomChatMessage[] = [];
   let ticTacToe: ArenaTicTacToeState = { board: Array(9).fill(null), nextPlayerId: null, xPlayerId: null, oPlayerId: null, winnerId: null, draw: false };
-  const incomingFileTransfers = new Map<string, { name: string; size: number; mime: string; totalChunks: number; chunks: Array<string | undefined>; received: number }>();
+  const incomingFileTransfers = new Map<string, { name: string; size: number; mime: string; totalChunks: number; chunks: Array<Uint8Array | undefined>; received: number; receivedBytes: number }>();
   let ankiCardIdx = 0;
   let ankiDrawerOpen = false;
   let ankiExportBusy = false;
@@ -753,8 +754,7 @@ export function mountArenaRuntime(
         if (mode === 'lobby') renderHud();
         break;
       case 'room_file_start':
-        if (!Number.isInteger(msg.transfer.totalChunks) || msg.transfer.totalChunks <= 0 || msg.transfer.totalChunks > Math.ceil(ARENA_FILE_SHARE_MAX_BYTES / (48 * 1024)) || msg.transfer.size <= 0 || msg.transfer.size > ARENA_FILE_SHARE_MAX_BYTES || msg.transfer.totalChunks !== Math.ceil(msg.transfer.size / (48 * 1024))) break;
-        if (!Number.isInteger(msg.transfer.totalChunks) || msg.transfer.totalChunks <= 0 || msg.transfer.totalChunks > Math.ceil(ARENA_FILE_SHARE_MAX_BYTES / (48 * 1024)) || msg.transfer.size <= 0 || msg.transfer.size > ARENA_FILE_SHARE_MAX_BYTES || msg.transfer.totalChunks !== Math.ceil(msg.transfer.size / (48 * 1024))) break;
+        if (!msg.transfer.transferId || incomingFileTransfers.has(msg.transfer.transferId) || msg.transfer.totalChunks !== getArenaFileChunkCount(msg.transfer.size)) break;
         incomingFileTransfers.set(msg.transfer.transferId, {
           name: msg.transfer.name,
           size: msg.transfer.size,
@@ -762,6 +762,7 @@ export function mountArenaRuntime(
           totalChunks: msg.transfer.totalChunks,
           chunks: Array.from({ length: msg.transfer.totalChunks }),
           received: 0,
+          receivedBytes: 0,
         });
         statusNotice = `Receiving ${msg.transfer.name} from ${msg.transfer.senderName}…`;
         if (mode === 'lobby') renderHud();
@@ -769,13 +770,25 @@ export function mountArenaRuntime(
       case 'room_file_chunk': {
         const transfer = incomingFileTransfers.get(msg.transferId);
         if (!transfer || transfer.chunks[msg.index] !== undefined) break;
-        transfer.chunks[msg.index] = msg.data;
+        const bytes = decodeArenaFileChunk(msg.data, msg.index, transfer.size);
+        if (!bytes) {
+          incomingFileTransfers.delete(msg.transferId);
+          statusNotice = `Could not receive ${transfer.name}: invalid file data.`;
+          if (mode === 'lobby') renderHud();
+          break;
+        }
+        transfer.chunks[msg.index] = bytes;
         transfer.received += 1;
+        transfer.receivedBytes += bytes.byteLength;
         if (transfer.received >= transfer.totalChunks) {
-          const bytes = decodeBase64Chunks(transfer.chunks as string[]);
-          const blobBytes = new Uint8Array(new ArrayBuffer(bytes.byteLength));
-          blobBytes.set(bytes);
-          const blob = new Blob([blobBytes.buffer], { type: transfer.mime || 'application/octet-stream' });
+          if (transfer.receivedBytes !== transfer.size || transfer.chunks.some((chunk) => !chunk)) {
+            incomingFileTransfers.delete(msg.transferId);
+            statusNotice = `Could not receive ${transfer.name}: file size mismatch.`;
+            if (mode === 'lobby') renderHud();
+            break;
+          }
+          const blobParts = (transfer.chunks as Uint8Array[]).map((chunk) => chunk.buffer as ArrayBuffer);
+          const blob = new Blob(blobParts, { type: transfer.mime || 'application/octet-stream' });
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
@@ -1520,7 +1533,7 @@ export function mountArenaRuntime(
       renderHud();
       return;
     }
-    const chunkSize = 48 * 1024;
+    const chunkSize = ARENA_FILE_CHUNK_BYTES;
     const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
     const transferId = `${myClientId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     sendWs({ type: 'room_file_start', transferId, name: file.name, size: file.size, mime: file.type || 'application/octet-stream', totalChunks });
@@ -1541,18 +1554,6 @@ export function mountArenaRuntime(
     const step = 0x8000;
     for (let i = 0; i < bytes.length; i += step) binary += String.fromCharCode(...bytes.subarray(i, i + step));
     return btoa(binary);
-  }
-
-  function decodeBase64Chunks(chunks: string[]): Uint8Array {
-    const decoded = chunks.map((chunk) => atob(chunk));
-    const total = decoded.reduce((sum, item) => sum + item.length, 0);
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const item of decoded) {
-      for (let i = 0; i < item.length; i += 1) bytes[offset + i] = item.charCodeAt(i);
-      offset += item.length;
-    }
-    return bytes;
   }
 
   function buildRoomAnkiBoxMarkup(): string {
