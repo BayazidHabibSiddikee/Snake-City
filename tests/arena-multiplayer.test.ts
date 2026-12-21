@@ -527,6 +527,18 @@ describe('Multiplayer Battle Arena — WebSocket Server (/ws/arena, up to 8 Play
       const reset = await queues[1].nextWhere((m) => m.type === 'room_state' && m.room.rockPaperScissors.submittedPlayerIds.length === 0);
       assert.equal(reset.type, 'room_state');
       assert.equal(reset.room.rockPaperScissors.revealed, null);
+      sockets[0].send(JSON.stringify({ type: 'room_ttt_move', index: 0 }));
+      await queues[1].nextWhere((m) => m.type === 'room_ttt_state' && m.state.board[0] === 'X');
+      sockets[1].send(JSON.stringify({ type: 'room_ttt_move', index: 1 }));
+      await queues[0].nextWhere((m) => m.type === 'room_ttt_state' && m.state.board[1] === 'O');
+      sockets[0].send(JSON.stringify({ type: 'room_rps_choose', choice: 'paper' }));
+      await queues[1].nextWhere((m) => m.type === 'room_state' && m.room.rockPaperScissors.submittedPlayerIds.length === 1);
+      sockets[1].send(JSON.stringify({ type: 'leave_room' }));
+      const afterLeave = await queues[0].nextWhere((m) => m.type === 'room_state' && m.room.players.length === 1);
+      assert.equal(afterLeave.type, 'room_state');
+      assert.equal(afterLeave.room.rockPaperScissors.submittedPlayerIds.length, 0);
+      assert.ok(afterLeave.room.ticTacToe.board.every((cell) => cell === null));
+      assert.equal(afterLeave.room.ticTacToe.nextPlayerId, joined.room.hostId);
     } finally {
       sockets.forEach((socket) => socket.close());
       arenaHandle.close();

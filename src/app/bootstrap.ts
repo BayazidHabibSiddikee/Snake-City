@@ -217,6 +217,7 @@ export function initAppBootstrap(rootElement: HTMLElement = document.body): AppB
           },
           initialBrowserRoute ?? (mode === 'study' ? 'chrome://pdf-reader' : 'chrome://newtab'),
           mode === 'study',
+          () => { void launchMode('arena', false); },
         );
         activeSubsystem = { mode: 'browser', destroy: () => shell.destroy() };
         return;

@@ -42,6 +42,7 @@ export class StandaloneBrowserShell {
     onReturnToMainMenu?: () => void,
     initialRoute = 'chrome://newtab',
     initialStudyMode = false,
+    private readonly onOpenGames?: () => void,
   ) {
     this.studyMode = initialStudyMode;
     this.root = root;
@@ -74,6 +75,8 @@ export class StandaloneBrowserShell {
         </div>
         <div class="sbs-top-actions">
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
+          <button type="button" class="sbs-btn" id="sbsReaderBtn" title="Open the PDF reader">PDF reader</button>
+          ${this.onOpenGames ? '<button type="button" class="sbs-btn" id="sbsGamesBtn" title="Open local multiplayer games">Games</button>' : ''}
           <button type="button" class="sbs-btn" id="sbsStudyModeBtn" title="Block general browsing while studying">Study: OFF</button>
           <button type="button" class="sbs-btn" id="sbsAssistantBtn" aria-expanded="false" title="Open an AI assistant beside this page">AI sidebar</button>
           <button type="button" class="sbs-btn" id="sbsExtensionsBtn" title="Manage browser extensions">Extensions</button>
@@ -244,8 +247,14 @@ export class StandaloneBrowserShell {
   }
 
   private bindEvents(): void {
+    this.container.querySelector('#sbsReaderBtn')?.addEventListener('click', () => {
+      this.browser.openOrFocusUrl('chrome://pdf-reader', 'PDF Reader');
+      this.render(true);
+    });
+    this.container.querySelector('#sbsGamesBtn')?.addEventListener('click', () => this.onOpenGames?.());
     this.container.querySelector('#sbsAssistantBtn')?.addEventListener('click', () => {
-      this.openAssistant(ASSISTANT_URLS.ChatGPT);
+      const selected = this.container.querySelector<HTMLSelectElement>('#sbsAssistantProvider')?.value ?? 'ChatGPT';
+      this.openAssistant(ASSISTANT_URLS[selected] ?? ASSISTANT_URLS.ChatGPT);
     });
     this.container.querySelector('#sbsAssistantClose')?.addEventListener('click', () => {
       this.container.querySelector('#sbsAssistantPanel')?.classList.add('hidden');
