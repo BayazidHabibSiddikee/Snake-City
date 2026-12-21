@@ -1,5 +1,6 @@
 import { ASSISTANT_URLS, requestAssistantHandoff } from './assistantHandoff';
-import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
+import { buildPdfAssistantExcerpt } from './pdfAssistantText';
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   type BrowserToolId,
@@ -275,6 +276,7 @@ export class BrowserToolsWorkspace {
   private readerPageNum = 1;
   private readerTotalPages = 0;
   private readerZoom: number | 'fit' = 'fit';
+  private readerAiScope: 'page' | 'document' = 'page';
   private readerRotation = 0;
   private readerTheme: PdfTheme = 'paper';
   private readerShowThumbs = true;
@@ -283,6 +285,7 @@ export class BrowserToolsWorkspace {
   private readerSearchMatchIdx = -1;
   private readerPageTexts = new Map<number, string>();
   private readerRenderSeq = 0;
+  private readerRenderTask: RenderTask | null = null;
   private readerPendingLockedPdf: { name: string; bytes: Uint8Array; wrongPassword: boolean } | null = null;
   private readerAllowCopy = true;
   private readerAllowPrint = true;
@@ -746,6 +749,7 @@ export class BrowserToolsWorkspace {
       },
     ];
 
+    this.host.querySelector('#btWorkspaceRoot')?.classList.toggle('is-reading', this.activeTool === 'pdf-reader');
     this.sidebarNavEl.innerHTML = navItems
       .map(
         (item) => `
@@ -753,6 +757,7 @@ export class BrowserToolsWorkspace {
             type="button"
             class="bt-nav-btn ${this.activeTool === item.id ? 'is-active' : ''}"
             data-tool-id="${item.id}"
+            ${this.activeTool === item.id ? 'aria-current="page"' : ''}
           >
             <span>${item.label}</span>
             ${item.count ? `<span class="bt-nav-count">${item.count}</span>` : ''}
@@ -5000,18 +5005,19 @@ export class BrowserToolsWorkspace {
     this.stageEl.innerHTML = `
       <div class="bt-reader-shell is-theme-${this.readerTheme}">
         <div class="bt-reader-toolbar">
+          <strong class="bt-reader-filename" title="${this.escapeHtml(this.readerPdfName)}">${this.escapeHtml(this.readerPdfName)}</strong>
           <div class="bt-row-btns">
             <button type="button" class="bt-mini-btn ${this.readerShowThumbs ? 'is-active' : ''}" id="btReaderThumbToggle">Thumbs</button>
             <button type="button" class="bt-mini-btn" id="btReaderPrevBtn" ${this.readerPageNum <= 1 ? 'disabled' : ''}>Prev</button>
             <form class="bt-page-jump" id="btReaderJumpForm">
-              <input type="number" id="btReaderPageInp" class="bt-input bt-input-xs bt-tabular" min="1" max="${this.readerTotalPages}" value="${this.readerPageNum}" />
+              <input type="number" id="btReaderPageInp" aria-label="Page number" class="bt-input bt-input-xs bt-tabular" min="1" max="${this.readerTotalPages}" value="${this.readerPageNum}" />
               <span class="bt-tabular">/ ${this.readerTotalPages}</span>
             </form>
             <button type="button" class="bt-mini-btn" id="btReaderNextBtn" ${this.readerPageNum >= this.readerTotalPages ? 'disabled' : ''}>Next</button>
           </div>
 
           <div class="bt-row-btns">
-            <select id="btReaderZoomSel" class="bt-input bt-input-sm">
+            <select id="btReaderZoomSel" aria-label="PDF zoom" class="bt-input bt-input-sm">
               <option value="fit" ${this.readerZoom === 'fit' ? 'selected' : ''}>Fit Width</option>
               <option value="0.75" ${this.readerZoom === 0.75 ? 'selected' : ''}>75%</option>
               <option value="1" ${this.readerZoom === 1 ? 'selected' : ''}>100%</option>
@@ -5052,11 +5058,13 @@ export class BrowserToolsWorkspace {
             }
             <button type="button" class="bt-mini-btn" id="btReaderCopyTxtBtn" ${!this.readerAllowCopy ? 'disabled title="Text copying is restricted by PDF permissions"' : ''}>Copy Page Text</button>
             <button type="button" class="bt-mini-btn" id="btReaderExportTxtBtn" ${!this.readerAllowCopy ? 'disabled title="Text extraction is restricted by PDF permissions"' : ''}>Export .txt</button>
-            <button type="button" class="bt-mini-btn" data-ai-assistant="ChatGPT">ChatGPT</button>
-            <button type="button" class="bt-mini-btn" data-ai-assistant="Gemini">Gemini</button>
-            <button type="button" class="bt-mini-btn" data-ai-assistant="Copilot">Copilot</button>
-            <button type="button" class="bt-mini-btn" id="btReaderShareSelectionBtn">Share Material</button>
+            <label class="bt-reader-share-scope">Share <select id="btReaderAiScope" class="bt-input bt-input-sm" aria-label="PDF text to share with AI"><option value="page" ${this.readerAiScope === 'page' ? 'selected' : ''}>Current page</option><option value="document" ${this.readerAiScope === 'document' ? 'selected' : ''}>Document text (limited)</option></select></label>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="ChatGPT" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Ask ChatGPT</button>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="Gemini" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Ask Gemini</button>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="Copilot" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Ask Copilot</button>
+            <button type="button" class="bt-mini-btn" id="btReaderShareSelectionBtn" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Copy for AI</button>
             <button type="button" class="bt-mini-btn" id="btReaderToToolkitBtn">PDF Toolkit</button>
+            <details class="bt-ai-help"><summary>How AI sharing works</summary><p>Choose the current page or document text. Ask prepares that text for the bridge or copies it. Long documents are truncated; scanned images may not have readable text. Open your assistant, insert or paste the text, then review and send. Sign-in and free-tier limits depend on the provider.</p><p><a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT</a> · <a href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Open Gemini</a> · <a href="https://copilot.microsoft.com/" target="_blank" rel="noopener noreferrer">Open Copilot</a></p></details>
           </div>
         </div>
 
@@ -5206,10 +5214,14 @@ export class BrowserToolsWorkspace {
         void this.loadPdfIntoToolkitSingle(this.readerPdfName, this.readerPdfBytes, true);
       }
     });
+    this.stageEl.querySelector<HTMLSelectElement>('#btReaderAiScope')?.addEventListener('change', (event) => {
+      this.readerAiScope = (event.currentTarget as HTMLSelectElement).value === 'document' ? 'document' : 'page';
+    });
     this.bindAiHandoffEvents(
-      () => this.extractPageTextCached(this.readerPageNum),
+      () => this.readerAllowCopy ? this.extractPdfForAssistant() : '',
       this.readerPdfName,
       'pdf',
+      false,
     );
   }
 
@@ -5217,13 +5229,14 @@ export class BrowserToolsWorkspace {
     getText: () => Promise<string> | string,
     documentName: string,
     format: string,
+    useSelection = true,
   ): void {
     this.stageEl.querySelectorAll<HTMLButtonElement>('[data-ai-assistant]').forEach((button) => {
       button.addEventListener('click', async () => {
         const assistant = button.dataset.aiAssistant ?? 'AI assistant';
         button.disabled = true;
         try {
-          const text = window.getSelection()?.toString().trim() || await getText();
+          const text = (useSelection ? window.getSelection()?.toString().trim() : '') || await getText();
           if (!text.trim()) {
             this.setStatus('No readable text found. For a scanned PDF, upload the original file to the assistant.', 'error');
             return;
@@ -5250,7 +5263,7 @@ export class BrowserToolsWorkspace {
     });
 
     this.stageEl.querySelector('#btReaderShareSelectionBtn, #btDocShareSelectionBtn')?.addEventListener('click', async () => {
-      const selected = window.getSelection()?.toString().trim();
+      const selected = useSelection ? window.getSelection()?.toString().trim() : '';
       const text = selected || (await getText());
       try {
         if (!text.trim()) throw new Error('No text');
@@ -5260,9 +5273,22 @@ export class BrowserToolsWorkspace {
     });
   }
 
+  /** Refit the open page after the surrounding browser changes size. */
+  refreshReaderLayout(): void {
+    if (this.activeTool === 'pdf-reader' && this.readerPdfDoc && this.readerZoom === 'fit') {
+      requestAnimationFrame(() => { if (!this.destroyed) void this.renderCurrentPdfPage(); });
+    }
+  }
+
   private async renderCurrentPdfPage(): Promise<void> {
     if (!this.readerPdfDoc) return;
     const seq = ++this.readerRenderSeq;
+    const previous = this.readerRenderTask;
+    if (previous) {
+      previous.cancel();
+      await previous.promise.catch(() => {});
+      if (seq !== this.readerRenderSeq || this.destroyed) return;
+    }
     const canvas = this.stageEl.querySelector<HTMLCanvasElement>('#btReaderCanvas');
     const viewportEl = this.stageEl.querySelector<HTMLElement>('#btReaderViewport');
     if (!canvas || !viewportEl) return;
@@ -5274,8 +5300,8 @@ export class BrowserToolsWorkspace {
       const baseVp = page.getViewport({ scale: 1, rotation: this.readerRotation });
       let scale = typeof this.readerZoom === 'number' ? this.readerZoom : 1;
       if (this.readerZoom === 'fit') {
-        const availW = Math.max(320, viewportEl.clientWidth - 44);
-        scale = Math.max(0.45, Math.min(2.4, availW / baseVp.width));
+        const availW = Math.max(120, viewportEl.clientWidth - 44);
+        scale = Math.max(0.15, Math.min(2.4, availW / baseVp.width));
       }
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -5286,14 +5312,18 @@ export class BrowserToolsWorkspace {
       canvas.style.height = `${Math.floor(vp.height)}px`;
 
       const ctx = canvas.getContext('2d')!;
-      await page.render({
+      const task = page.render({
         canvas,
         canvasContext: ctx,
         viewport: vp,
         transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-      }).promise;
-    } catch {
-      // ignore cancelled/transient render
+      });
+      this.readerRenderTask = task;
+      try { await task.promise; } finally { if (this.readerRenderTask === task) this.readerRenderTask = null; }
+    } catch (error) {
+      if (seq === this.readerRenderSeq && !this.destroyed && !(error instanceof Error && error.name === 'RenderingCancelledException')) {
+        this.setStatus('Could not render this PDF page. Try changing pages or reopening the file.', 'error');
+      }
     }
   }
 
@@ -5315,6 +5345,19 @@ export class BrowserToolsWorkspace {
         // skip thumbnail error
       }
     }
+  }
+
+  private async extractPdfForAssistant(): Promise<string> {
+    const document = this.readerPdfDoc;
+    if (!document || !this.readerAllowCopy) return '';
+    const first = this.readerAiScope === 'page' ? this.readerPageNum : 1;
+    const last = this.readerAiScope === 'page' ? this.readerPageNum : document.numPages;
+    return buildPdfAssistantExcerpt(first, last, async (page) => {
+      if (this.destroyed || this.readerPdfDoc !== document) throw new Error('Document changed');
+      const text = await this.extractPageTextCached(page);
+      if (this.destroyed || this.readerPdfDoc !== document) throw new Error('Document changed');
+      return text;
+    });
   }
 
   private async extractPageTextCached(pageNum: number): Promise<string> {
@@ -7739,6 +7782,8 @@ export class BrowserToolsWorkspace {
   }
 
   public destroy(): void {
+    this.readerRenderSeq++;
+    this.readerRenderTask?.cancel();
     if (this.destroyed) return;
     this.destroyed = true;
     this.clearProgressTimer();

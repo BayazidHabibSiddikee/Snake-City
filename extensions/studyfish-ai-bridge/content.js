@@ -77,6 +77,9 @@
     return false;
   };
 
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type === 'study-material-updated' && isAssistant) void loadPendingMaterial();
+  });
   window.addEventListener('message', receiveFromSnakeCity);
   if (isAssistant) {
     void loadPendingMaterial();

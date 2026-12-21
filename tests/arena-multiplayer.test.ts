@@ -497,6 +497,55 @@ describe('Multiplayer Battle Arena — WebSocket Server (/ws/arena, up to 8 Play
     }
   });
 
+  it('keeps room game choices hidden until both players choose and permits only the host to reset', async () => {
+    const httpServer = http.createServer();
+    const arenaHandle = attachArenaWebSocketServer(httpServer);
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = httpServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const sockets = [new WebSocket(`ws://127.0.0.1:${addr.port}/ws/arena`), new WebSocket(`ws://127.0.0.1:${addr.port}/ws/arena`)];
+    const queues = sockets.map(createMessageQueue);
+    try {
+      await Promise.all(queues.map((q) => q.nextWhere((m) => m.type === 'welcome')));
+      sockets[0].send(JSON.stringify({ type: 'create_room', name: 'Host', faction: 'human', mapId: 'crimson_graveyard' }));
+      const joined = await queues[0].nextWhere((m) => m.type === 'room_joined');
+      assert.equal(joined.type, 'room_joined');
+      sockets[1].send(JSON.stringify({ type: 'join_room', roomCode: joined.room.roomCode, name: 'Friend', faction: 'soul_hall' }));
+      await queues[1].nextWhere((m) => m.type === 'room_joined');
+      sockets[0].send(JSON.stringify({ type: 'room_rps_choose', choice: 'rock' }));
+      const waiting = await queues[1].nextWhere((m) => m.type === 'room_state' && m.room.rockPaperScissors.submittedPlayerIds.length === 1);
+      assert.equal(waiting.type, 'room_state');
+      assert.equal(waiting.room.rockPaperScissors.revealed, null);
+      // A guest cannot reset the host's pending selection.
+      sockets[1].send(JSON.stringify({ type: 'room_rps_reset' }));
+      sockets[1].send(JSON.stringify({ type: 'room_rps_choose', choice: 'scissors' }));
+      const finished = await queues[1].nextWhere((m) => m.type === 'room_state' && m.room.rockPaperScissors.revealed !== null);
+      assert.equal(finished.type, 'room_state');
+      assert.equal(finished.room.rockPaperScissors.winnerId, joined.room.hostId);
+      assert.deepEqual(finished.room.rockPaperScissors.revealed?.map((entry) => entry.choice), ['rock', 'scissors']);
+      sockets[0].send(JSON.stringify({ type: 'room_rps_reset' }));
+      const reset = await queues[1].nextWhere((m) => m.type === 'room_state' && m.room.rockPaperScissors.submittedPlayerIds.length === 0);
+      assert.equal(reset.type, 'room_state');
+      assert.equal(reset.room.rockPaperScissors.revealed, null);
+      sockets[0].send(JSON.stringify({ type: 'room_ttt_move', index: 0 }));
+      await queues[1].nextWhere((m) => m.type === 'room_ttt_state' && m.state.board[0] === 'X');
+      sockets[1].send(JSON.stringify({ type: 'room_ttt_move', index: 1 }));
+      await queues[0].nextWhere((m) => m.type === 'room_ttt_state' && m.state.board[1] === 'O');
+      sockets[0].send(JSON.stringify({ type: 'room_rps_choose', choice: 'paper' }));
+      await queues[1].nextWhere((m) => m.type === 'room_state' && m.room.rockPaperScissors.submittedPlayerIds.length === 1);
+      sockets[1].send(JSON.stringify({ type: 'leave_room' }));
+      const afterLeave = await queues[0].nextWhere((m) => m.type === 'room_state' && m.room.players.length === 1);
+      assert.equal(afterLeave.type, 'room_state');
+      assert.equal(afterLeave.room.rockPaperScissors.submittedPlayerIds.length, 0);
+      assert.ok(afterLeave.room.ticTacToe.board.every((cell) => cell === null));
+      assert.equal(afterLeave.room.ticTacToe.nextPlayerId, joined.room.hostId);
+    } finally {
+      sockets.forEach((socket) => socket.close());
+      arenaHandle.close();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+
   it('moderates room chat, targets pokes, and rejects oversized file transfers', async () => {
     const httpServer = http.createServer();
     const arenaHandle = attachArenaWebSocketServer(httpServer, { blockedChatTerms: ['spoiler'] });

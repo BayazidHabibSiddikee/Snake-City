@@ -346,6 +346,15 @@ export interface ArenaRoomSnapshot {
   ankiPeerCount: number;
   chatMessages: ArenaRoomChatMessage[];
   ticTacToe: ArenaTicTacToeState;
+  rockPaperScissors: ArenaRpsState;
+}
+
+export type ArenaRpsChoice = 'rock' | 'paper' | 'scissors';
+export interface ArenaRpsState {
+  submittedPlayerIds: string[];
+  revealed: Array<{ playerId: string; choice: ArenaRpsChoice }> | null;
+  winnerId: string | null;
+  draw: boolean;
 }
 
 export interface ArenaTicTacToeState {
@@ -455,6 +464,8 @@ export type ArenaClientMessage =
   | { type: 'room_file_chunk'; transferId: string; index: number; data: string }
   | { type: 'room_ttt_move'; index: number }
   | { type: 'room_ttt_reset' }
+  | { type: 'room_rps_choose'; choice: ArenaRpsChoice }
+  | { type: 'room_rps_reset' }
   | { type: 'anki_subscribe'; roomCode: string; name?: string; surface?: 'arena' | 'ocrianano' }
   | { type: 'anki_unsubscribe'; roomCode?: string }
   | {

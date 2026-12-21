@@ -53,6 +53,8 @@ import {
   type ArenaRoomChatMessage,
   type ArenaRoomFileTransfer,
   type ArenaTicTacToeState,
+  type ArenaRpsChoice,
+  type ArenaRpsState,
   type ArenaRoomSnapshot,
   type ArenaServerMessage,
   type SkillSlotIndex,
@@ -100,6 +102,7 @@ interface ArenaRoom {
   eloScored: boolean;
   chatMessages: ArenaRoomChatMessage[];
   ticTacToe: ArenaTicTacToeState;
+  rpsChoices: Map<string, ArenaRpsChoice>;
 }
 
 interface RoomFileTransferState extends ArenaRoomFileTransfer {
@@ -144,6 +147,15 @@ function sanitizePlayerName(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
   const cleaned = raw.replace(/[\r\n\t<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 22);
   return cleaned || fallback;
+}
+
+function serializeRps(choices: Map<string, ArenaRpsChoice>): ArenaRpsState {
+  const entries = [...choices.entries()];
+  if (entries.length < 2) return { submittedPlayerIds: entries.map(([id]) => id), revealed: null, winnerId: null, draw: false };
+  const [[a, first], [b, second]] = entries;
+  const draw = first === second;
+  const firstWins = (first === 'rock' && second === 'scissors') || (first === 'paper' && second === 'rock') || (first === 'scissors' && second === 'paper');
+  return { submittedPlayerIds: [a, b], revealed: [{ playerId: a, choice: first }, { playerId: b, choice: second }], winnerId: draw ? null : firstWins ? a : b, draw };
 }
 
 function freshTicTacToeState(firstPlayerId: string | null = null): ArenaTicTacToeState {
@@ -447,6 +459,7 @@ export function attachArenaWebSocketServer(
       ankiPeerCount: getAnkiAudienceIds(room.roomCode).size,
       chatMessages: room.chatMessages.slice(-80),
       ticTacToe: room.ticTacToe,
+      rockPaperScissors: serializeRps(room.rpsChoices),
     };
   };
 
@@ -691,6 +704,7 @@ export function attachArenaWebSocketServer(
       room.players[slotIdx] = null;
     }
 
+    room.rpsChoices.clear();
     const active = getActivePlayers(room);
     if (active.length === 0) {
       rooms.delete(code);
@@ -710,6 +724,9 @@ export function attachArenaWebSocketServer(
 
     if (room.hostId === client.id) {
       room.hostId = active[0].clientId;
+    }
+    if (room.ticTacToe.xPlayerId === client.id || room.ticTacToe.oPlayerId === client.id) {
+      room.ticTacToe = freshTicTacToeState(room.hostId);
     }
 
     if (room.match && (room.match.phase === 'countdown' || room.match.phase === 'fighting')) {
@@ -956,6 +973,7 @@ export function attachArenaWebSocketServer(
         eloScored: false,
         chatMessages: [],
         ticTacToe: freshTicTacToeState(hostId),
+        rpsChoices: new Map(),
       };
       rooms.set(roomCode, room);
       getOrCreateAnkiChannel(roomCode);
@@ -1117,6 +1135,7 @@ export function attachArenaWebSocketServer(
           eloScored: false,
           chatMessages: [],
           ticTacToe: freshTicTacToeState(client.id),
+          rpsChoices: new Map(),
         };
         rooms.set(roomCode, room);
         getOrCreateAnkiChannel(roomCode);
@@ -1237,6 +1256,22 @@ export function attachArenaWebSocketServer(
         break;
       }
 
+      case 'room_rps_choose': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room || !getActivePlayers(room).some((player) => player.clientId === client.id)) break;
+        if (msg.choice !== 'rock' && msg.choice !== 'paper' && msg.choice !== 'scissors') break;
+        if (room.rpsChoices.has(client.id) || room.rpsChoices.size >= 2) break;
+        room.rpsChoices.set(client.id, msg.choice);
+        broadcastRoomState(room);
+        break;
+      }
+      case 'room_rps_reset': {
+        const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        if (!room || room.hostId !== client.id) break;
+        room.rpsChoices.clear();
+        broadcastRoomState(room);
+        break;
+      }
       case 'room_ttt_reset': {
         const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
         if (!room || room.hostId !== client.id) break;

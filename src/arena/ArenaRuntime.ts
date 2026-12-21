@@ -959,9 +959,9 @@ export function mountArenaRuntime(
         <div class="arena-lobby-card">
           <header class="arena-lobby-header">
             <div>
-              <p class="arena-kicker">Multiplayer Battle Arena · Up to 8 Players · Ranked Elo</p>
-              <h1 class="arena-title">${escapeHtml(currentMap.name)}</h1>
-              <p class="arena-subtitle">${escapeHtml(currentMap.description)}</p>
+              <p class="arena-kicker">SNAKE CITY · PLAY TOGETHER</p>
+              <h1 class="arena-title">Games &amp; rooms</h1>
+              <p class="arena-subtitle">Join friends on the same Wi‑Fi for room games or an arena battle.</p>
             </div>
             <div class="arena-header-actions">
               <div class="arena-elo-summary">
@@ -1106,8 +1106,9 @@ export function mountArenaRuntime(
             </section>
 
             <!-- RIGHT: RANKED MATCHMAKING, BALANCED LOBBY (UP TO 8 PLAYERS) & PRACTICE -->
-            <section class="arena-panel">
-              <h2>3. Ranked Queue &amp; Multiplayer</h2>
+            <section class="arena-panel arena-friends-panel">
+              <h2>Play with friends</h2>
+              <p class="arena-empty-note">1. Connect to your host’s server. 2. Create a room or enter its code. 3. Choose a room game together.</p>
 
               <div class="arena-server-connect">
                 <div class="arena-control-label">Battle server</div>
@@ -1198,6 +1199,7 @@ export function mountArenaRuntime(
                       <div class="arena-anki-lobby-box" id="arenaLobbyAnkiBox">
                         ${buildRoomAnkiBoxMarkup()}
                       </div>
+                      ${buildRoomMiniGameMarkup()}
                       ${buildRoomChatBoxMarkup()}
                     </div>
                   `
@@ -1229,11 +1231,12 @@ export function mountArenaRuntime(
                         }
                       </div>
 
+                      <label class="arena-public-choice"><input type="checkbox" id="arenaPublicRoom" /> List my room publicly on this server</label>
                       <button type="button" class="arena-btn-secondary" id="arenaCreateRoomBtn" ${wsStatus !== 'connected' || rankedQueueStatus?.queued ? 'disabled' : ''}>
-                        Create Custom ${selectedMaxPlayers}P Room
+                        Create room · up to ${selectedMaxPlayers} players
                       </button>
                       <div class="arena-join-row">
-                        <input type="text" id="arenaJoinCodeInput" class="arena-input" maxlength="8" placeholder="Room Code" value="${escapeHtml(joinCodeInput)}" />
+                        <input type="text" id="arenaJoinCodeInput" class="arena-input" maxlength="8" placeholder="Enter room code" aria-label="Room code" value="${escapeHtml(joinCodeInput)}" />
                         <button type="button" class="arena-btn-secondary" id="arenaJoinRoomBtn" ${wsStatus !== 'connected' || rankedQueueStatus?.queued ? 'disabled' : ''}>Join</button>
                       </div>
 
@@ -1437,7 +1440,7 @@ export function mountArenaRuntime(
         name: playerName || 'Cultivator',
         faction: selectedFaction,
         mapId: selectedMapId,
-        isPublic: true,
+        isPublic: hudLayer.querySelector<HTMLInputElement>('#arenaPublicRoom')?.checked ?? false,
         maxPlayers: selectedMaxPlayers,
         matchMode: selectedMatchMode,
         elo: rankedProfile.elo,
@@ -1620,7 +1623,6 @@ export function mountArenaRuntime(
     const messages = roomChatMessages.slice(-8);
     return `
       <div class="arena-room-chat-box">
-        ${buildRoomMiniGameMarkup()}
         <div class="arena-anki-head"><span class="arena-anki-title">Room Chat &amp; Sharing</span><span class="arena-anki-badge">${activeRoom?.players.length ?? 0} nearby</span></div>
         <div class="arena-room-chat-log">${messages.length === 0 ? '<p class="arena-empty-note">Say hello, poke a mate, or share a large file offer.</p>' : messages.map((m) => `<div class="arena-room-chat-message"><strong>${escapeHtml(m.senderName)}</strong><span>${escapeHtml(m.text)}</span></div>`).join('')}</div>
         <form id="arenaRoomChatForm" class="arena-room-chat-form"><input id="arenaRoomChatInput" class="arena-input" maxlength="600" placeholder="Message the room…"/><button type="submit" class="arena-mini-btn">Send</button><button type="button" class="arena-mini-btn" id="arenaRoomPokeBtn">Poke</button><button type="button" class="arena-mini-btn" id="arenaRoomFileBtn">Share File</button></form>
@@ -1629,9 +1631,15 @@ export function mountArenaRuntime(
   }
 
   function buildRoomMiniGameMarkup(): string {
-    const board = ticTacToe.board.map((mark, index) => `<button type="button" class="arena-ttt-cell" data-ttt-index="${index}" ${mark || ticTacToe.winnerId || ticTacToe.draw ? 'disabled' : ''}>${mark ?? ''}</button>`).join('');
+    const canClaimO = !ticTacToe.oPlayerId && ticTacToe.nextPlayerId === null && ticTacToe.xPlayerId !== myClientId;
+    const canMove = ticTacToe.nextPlayerId === myClientId || canClaimO;
+    const board = ticTacToe.board.map((mark, index) => `<button type="button" class="arena-ttt-cell" data-ttt-index="${index}" aria-label="Row ${Math.floor(index / 3) + 1}, column ${index % 3 + 1}${mark ? `, ${mark}` : ', empty'}" ${mark || ticTacToe.winnerId || ticTacToe.draw || !canMove ? 'disabled' : ''}>${mark ?? ''}</button>`).join('');
     const status = ticTacToe.winnerId ? `Winner: ${ticTacToe.winnerId === myClientId ? 'you' : 'room mate'}` : ticTacToe.draw ? 'Draw game' : ticTacToe.nextPlayerId === myClientId ? 'Your turn' : 'Waiting for a room mate';
-    return `<div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Break Game · Tic-Tac-Toe</span><span class="arena-anki-badge">${status}</span></div><div class="arena-ttt-board">${board}</div><button type="button" class="arena-mini-btn" id="arenaTttResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>Reset game</button></div>`;
+    const rps = activeRoom?.rockPaperScissors;
+    const result = rps?.revealed ? (rps.draw ? 'Draw' : rps.winnerId === myClientId ? 'You win' : 'Round complete') : rps?.submittedPlayerIds.includes(myClientId) ? 'Choice locked · waiting for a friend' : 'Choose secretly · first two players';
+    const reveal = rps?.revealed?.map((entry) => `${entry.playerId === myClientId ? 'You' : escapeHtml(activeRoom?.players.find((player) => player.id === entry.playerId)?.name ?? 'Friend')}: ${entry.choice}`).join(' · ') ?? '';
+    const disabled = Boolean(rps?.revealed || rps?.submittedPlayerIds.includes(myClientId) || (rps?.submittedPlayerIds.length ?? 0) >= 2);
+    return `<section class="arena-games-hub" aria-label="Room games"><h3>Games with friends</h3><p class="arena-empty-note">Play in this room over your connected server. Two players per game.</p><div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Tic-Tac-Toe</span><span class="arena-anki-badge">${status}</span></div><div class="arena-ttt-board">${board}</div><button type="button" class="arena-mini-btn" id="arenaTttResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>Reset game</button></div><div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Rock Paper Scissors</span><span class="arena-anki-badge">${result}</span></div><p class="arena-empty-note">${reveal}</p><div class="arena-anki-controls">${(['rock', 'paper', 'scissors'] as const).map((choice) => `<button type="button" class="arena-mini-btn" data-rps-choice="${choice}" ${disabled ? 'disabled' : ''}>${choice}</button>`).join('')}</div><button type="button" class="arena-mini-btn" id="arenaRpsResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>New round</button></div></section>`;
   }
 
   function bindRoomMiniGameEvents(container: Element | null): void {
@@ -1642,6 +1650,13 @@ export function mountArenaRuntime(
         if (Number.isInteger(index)) sendWs({ type: 'room_ttt_move', index });
       });
     });
+    container.querySelectorAll<HTMLButtonElement>('[data-rps-choice]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const choice = button.dataset.rpsChoice;
+        if (choice === 'rock' || choice === 'paper' || choice === 'scissors') sendWs({ type: 'room_rps_choose', choice });
+      });
+    });
+    container.querySelector('#arenaRpsResetBtn')?.addEventListener('click', () => sendWs({ type: 'room_rps_reset' }));
     container.querySelector('#arenaTttResetBtn')?.addEventListener('click', () => sendWs({ type: 'room_ttt_reset' }));
   }
 

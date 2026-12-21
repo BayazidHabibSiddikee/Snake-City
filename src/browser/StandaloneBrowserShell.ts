@@ -1,4 +1,5 @@
 import { PortalChromiumManager } from '../browser';
+import { ASSISTANT_URLS } from './assistantHandoff';
 import { getToolsRouteForId, parseToolsRoute } from '../browserTools';
 import { PortalOfflineCacheController, extractBookmarkCacheableUrls } from '../offlineCache';
 import { isAllowedDuringStudyMode } from './studyMode';
@@ -41,6 +42,7 @@ export class StandaloneBrowserShell {
     onReturnToMainMenu?: () => void,
     initialRoute = 'chrome://newtab',
     initialStudyMode = false,
+    private readonly onOpenGames?: () => void,
   ) {
     this.studyMode = initialStudyMode;
     this.root = root;
@@ -73,7 +75,10 @@ export class StandaloneBrowserShell {
         </div>
         <div class="sbs-top-actions">
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
+          <button type="button" class="sbs-btn" id="sbsReaderBtn" title="Open the PDF reader">PDF reader</button>
+          ${this.onOpenGames ? '<button type="button" class="sbs-btn" id="sbsGamesBtn" title="Open local multiplayer games">Games</button>' : ''}
           <button type="button" class="sbs-btn" id="sbsStudyModeBtn" title="Block general browsing while studying">Study: OFF</button>
+          <button type="button" class="sbs-btn" id="sbsAssistantBtn" aria-expanded="false" title="Open an AI assistant beside this page">AI sidebar</button>
           <button type="button" class="sbs-btn" id="sbsExtensionsBtn" title="Manage browser extensions">Extensions</button>
           <button type="button" class="sbs-btn" id="sbsVaultBtn" title="Open encrypted local password vault">Vault</button>
           ${onReturnToMainMenu ? '<button type="button" class="sbs-btn" id="sbsMainMenuBtn">Main Menu</button>' : ''}
@@ -132,6 +137,13 @@ export class StandaloneBrowserShell {
           referrerpolicy="no-referrer"
         ></iframe>
         ${this.isNativeDesktop ? '<webview id="sbsNativeViewport" src="about:blank" partition="persist:snakecity-browser" class="sbs-viewport hidden" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>' : ''}
+        ${this.isNativeDesktop ? `<aside class="sbs-assistant-panel hidden" id="sbsAssistantPanel" aria-label="AI assistant">
+          <div class="sbs-assistant-header"><label for="sbsAssistantProvider">AI assistant</label>
+            <select id="sbsAssistantProvider" aria-label="Choose AI assistant"><option>ChatGPT</option><option>Gemini</option><option>Copilot</option></select>
+            <button type="button" class="sbs-btn" id="sbsAssistantClose" aria-label="Close AI sidebar">Close</button></div>
+          <p class="sbs-assistant-note">Use your own account. Provider limits may apply. Material is shared only when you choose to insert and send it.</p>
+          <webview id="sbsAssistantViewport" src="about:blank" partition="persist:snakecity-browser" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>
+        </aside>` : ''}
       </main>
       <footer class="sbs-statusbar">
         <span id="sbsStatusText">Portal Browser Ready · Opaque Sandbox Isolation Active</span>
@@ -235,6 +247,25 @@ export class StandaloneBrowserShell {
   }
 
   private bindEvents(): void {
+    this.container.querySelector('#sbsReaderBtn')?.addEventListener('click', () => {
+      this.browser.openOrFocusUrl('chrome://pdf-reader', 'PDF Reader');
+      this.render(true);
+    });
+    this.container.querySelector('#sbsGamesBtn')?.addEventListener('click', () => this.onOpenGames?.());
+    this.container.querySelector('#sbsAssistantBtn')?.addEventListener('click', () => {
+      const selected = this.container.querySelector<HTMLSelectElement>('#sbsAssistantProvider')?.value ?? 'ChatGPT';
+      this.openAssistant(ASSISTANT_URLS[selected] ?? ASSISTANT_URLS.ChatGPT);
+    });
+    this.container.querySelector('#sbsAssistantClose')?.addEventListener('click', () => {
+      this.container.querySelector('#sbsAssistantPanel')?.classList.add('hidden');
+      this.container.querySelector('.sbs-viewport-wrap')?.classList.remove('has-assistant');
+      this.container.querySelector('#sbsAssistantBtn')?.setAttribute('aria-expanded', 'false');
+      this.toolsWorkspace?.refreshReaderLayout();
+    });
+    this.container.querySelector<HTMLSelectElement>('#sbsAssistantProvider')?.addEventListener('change', (event) => {
+      const provider = (event.currentTarget as HTMLSelectElement).value;
+      if (ASSISTANT_URLS[provider]) this.openAssistant(ASSISTANT_URLS[provider]);
+    });
     this.container.querySelector('#sbsNewTabBtn')?.addEventListener('click', () => {
       if (this.studyMode) return;
       this.browser.createTab('chrome://newtab');
@@ -623,6 +654,27 @@ export class StandaloneBrowserShell {
       });
   }
 
+  private openAssistant(url: string): void {
+    const provider = Object.entries(ASSISTANT_URLS).find(([, candidate]) => candidate === url)?.[0];
+    if (!provider) return;
+    if (!this.isNativeDesktop) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      this.statusEl.textContent = 'If your browser blocked the assistant, allow pop-ups and try again. Sign in if required.';
+      return;
+    }
+    const panel = this.container.querySelector<HTMLElement>('#sbsAssistantPanel');
+    const view = this.container.querySelector<HTMLElement>('#sbsAssistantViewport');
+    const select = this.container.querySelector<HTMLSelectElement>('#sbsAssistantProvider');
+    if (!panel || !view || !select) return;
+    select.value = provider;
+    panel.classList.remove('hidden');
+    this.container.querySelector('.sbs-viewport-wrap')?.classList.add('has-assistant');
+    this.container.querySelector('#sbsAssistantBtn')?.setAttribute('aria-expanded', 'true');
+    this.toolsWorkspace?.refreshReaderLayout();
+    // The guest uses the same restricted Chromium session and navigation policy as the browser.
+    if (view.getAttribute('src') !== url) view.setAttribute('src', url);
+  }
+
   private async ensureToolsWorkspace(toolsRoute: Parameters<BrowserToolsWorkspace['setActiveTool']>[0]): Promise<void> {
     if (this.toolsWorkspace) {
       this.toolsWorkspace.setActiveTool(toolsRoute, false);
@@ -633,10 +685,7 @@ export class StandaloneBrowserShell {
       const { BrowserToolsWorkspace } = await import('./BrowserToolsWorkspace');
       if (this.destroyed) return;
       this.toolsWorkspace = new BrowserToolsWorkspace(this.toolsPanelEl, {
-        onOpenAssistant: (url) => {
-          this.browser.createTab(url);
-          this.render(true);
-        },
+        onOpenAssistant: (url) => this.openAssistant(url),
         onStatus: (msg) => {
           this.statusEl.textContent = msg;
         },
