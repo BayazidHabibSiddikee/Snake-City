@@ -19131,3 +19131,19 @@ button:active {
 
 
 
+
+/* Desktop study assistant shares the screen with the browser or reader. */
+.sbs-viewport-wrap.has-assistant > .sbs-viewport { width: calc(100% - min(420px, 38%)); }
+.sbs-viewport-wrap.has-assistant > .sbs-tools-panel { right: min(420px, 38%); }
+.sbs-assistant-panel { position: absolute; z-index: 14; top: 0; right: 0; bottom: 0; width: min(420px, 38%); display: flex; flex-direction: column; min-width: 0; background: #0b1714; border-left: 1px solid #345044; }
+.sbs-assistant-panel.hidden { display: none; }
+.sbs-assistant-header { display: flex; align-items: center; gap: 8px; padding: 9px; color: #e5f5ea; font-size: 13px; }
+.sbs-assistant-header select { flex: 1; min-width: 0; background: #142c25; color: #fff; padding: 7px; border: 1px solid #496b59; border-radius: 6px; }
+.sbs-assistant-note { color: #b5cbbd; font-size: 11px; line-height: 1.4; margin: 0; padding: 0 9px 8px; }
+.sbs-assistant-panel webview { flex: 1; min-height: 0; width: 100%; }
+.bt-reader-filename { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e2e8f0; font-size: 12px; }
+@media (max-width: 720px) {
+  .sbs-viewport-wrap.has-assistant > .sbs-viewport { width: 100%; height: 50%; }
+  .sbs-viewport-wrap.has-assistant > .sbs-tools-panel { right: 0; bottom: 50%; }
+  .sbs-assistant-panel { width: 100%; height: 50%; top: auto; border-left: 0; border-top: 1px solid #345044; }
+}

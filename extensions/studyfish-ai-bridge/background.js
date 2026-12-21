@@ -18,7 +18,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       // Chrome can preserve this across worker suspension. Electron uses memory
       // only; losing a suspended worker requires an explicit retry from the reader.
       if (sessionStore) await sessionStore.set({ snakeCityPendingMaterial: pending });
-      return respond({ ok: true });
+      respond({ ok: true });
+      // Refresh already-open assistant tabs too. The assistant content script
+      // requests the material through the same host/expiry checks as on load.
+      if (chrome.tabs?.query && chrome.tabs?.sendMessage) {
+        const hosts = assistantHosts[pending.assistant];
+        const tabs = await chrome.tabs.query({ url: hosts.map((host) => `https://${host}/*`) });
+        await Promise.allSettled(tabs.filter((tab) => Number.isInteger(tab.id)).map((tab) =>
+          chrome.tabs.sendMessage(tab.id, { type: 'study-material-updated' })));
+      }
+      return;
     }
     if (message?.type === 'get-study-material') {
       if (!pending && sessionStore) pending = (await sessionStore.get('snakeCityPendingMaterial')).snakeCityPendingMaterial;

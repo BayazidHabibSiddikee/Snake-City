@@ -1631,7 +1631,11 @@ export function mountArenaRuntime(
   function buildRoomMiniGameMarkup(): string {
     const board = ticTacToe.board.map((mark, index) => `<button type="button" class="arena-ttt-cell" data-ttt-index="${index}" ${mark || ticTacToe.winnerId || ticTacToe.draw ? 'disabled' : ''}>${mark ?? ''}</button>`).join('');
     const status = ticTacToe.winnerId ? `Winner: ${ticTacToe.winnerId === myClientId ? 'you' : 'room mate'}` : ticTacToe.draw ? 'Draw game' : ticTacToe.nextPlayerId === myClientId ? 'Your turn' : 'Waiting for a room mate';
-    return `<div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Break Game · Tic-Tac-Toe</span><span class="arena-anki-badge">${status}</span></div><div class="arena-ttt-board">${board}</div><button type="button" class="arena-mini-btn" id="arenaTttResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>Reset game</button></div>`;
+    const rps = activeRoom?.rockPaperScissors;
+    const result = rps?.revealed ? (rps.draw ? 'Draw' : rps.winnerId === myClientId ? 'You win' : 'Round complete') : rps?.submittedPlayerIds.includes(myClientId) ? 'Choice locked · waiting for a friend' : 'Choose secretly · first two players';
+    const reveal = rps?.revealed?.map((entry) => `${entry.playerId === myClientId ? 'You' : 'Friend'}: ${entry.choice}`).join(' · ') ?? '';
+    const disabled = Boolean(rps?.revealed || rps?.submittedPlayerIds.includes(myClientId) || (rps?.submittedPlayerIds.length ?? 0) >= 2);
+    return `<section aria-label="Room games"><h3>Games with friends</h3><p class="arena-empty-note">Play in this room over your connected server. Two players per game.</p><div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Tic-Tac-Toe</span><span class="arena-anki-badge">${status}</span></div><div class="arena-ttt-board">${board}</div><button type="button" class="arena-mini-btn" id="arenaTttResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>Reset game</button></div><div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Rock Paper Scissors</span><span class="arena-anki-badge">${result}</span></div><p class="arena-empty-note">${reveal}</p><div class="arena-anki-controls">${(['rock', 'paper', 'scissors'] as const).map((choice) => `<button type="button" class="arena-mini-btn" data-rps-choice="${choice}" ${disabled ? 'disabled' : ''}>${choice}</button>`).join('')}</div><button type="button" class="arena-mini-btn" id="arenaRpsResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>New round</button></div></section>`;
   }
 
   function bindRoomMiniGameEvents(container: Element | null): void {
@@ -1642,6 +1646,13 @@ export function mountArenaRuntime(
         if (Number.isInteger(index)) sendWs({ type: 'room_ttt_move', index });
       });
     });
+    container.querySelectorAll<HTMLButtonElement>('[data-rps-choice]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const choice = button.dataset.rpsChoice;
+        if (choice === 'rock' || choice === 'paper' || choice === 'scissors') sendWs({ type: 'room_rps_choose', choice });
+      });
+    });
+    container.querySelector('#arenaRpsResetBtn')?.addEventListener('click', () => sendWs({ type: 'room_rps_reset' }));
     container.querySelector('#arenaTttResetBtn')?.addEventListener('click', () => sendWs({ type: 'room_ttt_reset' }));
   }
 

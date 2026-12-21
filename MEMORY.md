@@ -2,6 +2,11 @@
 
 Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 
+## Study browser and local room games (2026-12-21)
+- Desktop browser has a side-by-side external AI assistant panel. PDF handoff shares the current page text after user action and supports repeated handoffs to an already-open supported assistant. Web/PWA opens the provider separately; provider sign-in, free-tier limits, and page compatibility remain outside SnakeCity's control.
+- Arena room UI groups Tic-Tac-Toe and a server-backed Rock Paper Scissors game. Wi-Fi play still requires a reachable host server and room code; there is no automatic discovery.
+- Automated lint, production build, and 285 tests pass. Desktop Electron/extension integration and real multi-device Wi-Fi play still need hands-on verification.
+
 ## Current State (2026-11-25)
 - Extracted project from `wild-jungle-snake-3d-&-xr-blocks-explorer.zip`.
 - Initialized Git (`main` branch, `origin` -> `https://github.com/BayazidHabibSiddikee/Snake-City.git`).

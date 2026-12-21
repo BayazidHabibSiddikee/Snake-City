@@ -5000,18 +5000,19 @@ export class BrowserToolsWorkspace {
     this.stageEl.innerHTML = `
       <div class="bt-reader-shell is-theme-${this.readerTheme}">
         <div class="bt-reader-toolbar">
+          <strong class="bt-reader-filename" title="${this.escapeHtml(this.readerPdfName)}">${this.escapeHtml(this.readerPdfName)}</strong>
           <div class="bt-row-btns">
             <button type="button" class="bt-mini-btn ${this.readerShowThumbs ? 'is-active' : ''}" id="btReaderThumbToggle">Thumbs</button>
             <button type="button" class="bt-mini-btn" id="btReaderPrevBtn" ${this.readerPageNum <= 1 ? 'disabled' : ''}>Prev</button>
             <form class="bt-page-jump" id="btReaderJumpForm">
-              <input type="number" id="btReaderPageInp" class="bt-input bt-input-xs bt-tabular" min="1" max="${this.readerTotalPages}" value="${this.readerPageNum}" />
+              <input type="number" id="btReaderPageInp" aria-label="Page number" class="bt-input bt-input-xs bt-tabular" min="1" max="${this.readerTotalPages}" value="${this.readerPageNum}" />
               <span class="bt-tabular">/ ${this.readerTotalPages}</span>
             </form>
             <button type="button" class="bt-mini-btn" id="btReaderNextBtn" ${this.readerPageNum >= this.readerTotalPages ? 'disabled' : ''}>Next</button>
           </div>
 
           <div class="bt-row-btns">
-            <select id="btReaderZoomSel" class="bt-input bt-input-sm">
+            <select id="btReaderZoomSel" aria-label="PDF zoom" class="bt-input bt-input-sm">
               <option value="fit" ${this.readerZoom === 'fit' ? 'selected' : ''}>Fit Width</option>
               <option value="0.75" ${this.readerZoom === 0.75 ? 'selected' : ''}>75%</option>
               <option value="1" ${this.readerZoom === 1 ? 'selected' : ''}>100%</option>
@@ -5052,10 +5053,10 @@ export class BrowserToolsWorkspace {
             }
             <button type="button" class="bt-mini-btn" id="btReaderCopyTxtBtn" ${!this.readerAllowCopy ? 'disabled title="Text copying is restricted by PDF permissions"' : ''}>Copy Page Text</button>
             <button type="button" class="bt-mini-btn" id="btReaderExportTxtBtn" ${!this.readerAllowCopy ? 'disabled title="Text extraction is restricted by PDF permissions"' : ''}>Export .txt</button>
-            <button type="button" class="bt-mini-btn" data-ai-assistant="ChatGPT">ChatGPT</button>
-            <button type="button" class="bt-mini-btn" data-ai-assistant="Gemini">Gemini</button>
-            <button type="button" class="bt-mini-btn" data-ai-assistant="Copilot">Copilot</button>
-            <button type="button" class="bt-mini-btn" id="btReaderShareSelectionBtn">Share Material</button>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="ChatGPT" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Ask ChatGPT</button>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="Gemini" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Ask Gemini</button>
+            <button type="button" class="bt-mini-btn" data-ai-assistant="Copilot" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Ask Copilot</button>
+            <button type="button" class="bt-mini-btn" id="btReaderShareSelectionBtn" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Copy for AI</button>
             <button type="button" class="bt-mini-btn" id="btReaderToToolkitBtn">PDF Toolkit</button>
           </div>
         </div>
@@ -5207,8 +5208,8 @@ export class BrowserToolsWorkspace {
       }
     });
     this.bindAiHandoffEvents(
-      () => this.extractPageTextCached(this.readerPageNum),
-      this.readerPdfName,
+      () => this.readerAllowCopy ? this.extractPageTextCached(this.readerPageNum) : '',
+      `${this.readerPdfName} · page ${this.readerPageNum}`,
       'pdf',
     );
   }
@@ -5260,6 +5261,13 @@ export class BrowserToolsWorkspace {
     });
   }
 
+  /** Refit the open page after the surrounding browser changes size. */
+  refreshReaderLayout(): void {
+    if (this.activeTool === 'pdf-reader' && this.readerPdfDoc && this.readerZoom === 'fit') {
+      requestAnimationFrame(() => { if (!this.destroyed) void this.renderCurrentPdfPage(); });
+    }
+  }
+
   private async renderCurrentPdfPage(): Promise<void> {
     if (!this.readerPdfDoc) return;
     const seq = ++this.readerRenderSeq;
@@ -5274,8 +5282,8 @@ export class BrowserToolsWorkspace {
       const baseVp = page.getViewport({ scale: 1, rotation: this.readerRotation });
       let scale = typeof this.readerZoom === 'number' ? this.readerZoom : 1;
       if (this.readerZoom === 'fit') {
-        const availW = Math.max(320, viewportEl.clientWidth - 44);
-        scale = Math.max(0.45, Math.min(2.4, availW / baseVp.width));
+        const availW = Math.max(120, viewportEl.clientWidth - 44);
+        scale = Math.max(0.15, Math.min(2.4, availW / baseVp.width));
       }
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);

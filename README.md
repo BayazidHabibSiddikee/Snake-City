@@ -94,6 +94,12 @@ on that device. This is LAN transport, not peer-to-peer discovery: the host
 machine must stay online, and the network must allow client isolation to be
 disabled for the devices that should play together.
 
+## Study sidebar and room games
+
+In the desktop browser, use **AI sidebar** to open ChatGPT, Gemini, or Copilot beside a website or the PDF reader. These are third-party services: use your own account and check each provider's current free-access limits. They can require sign-in or restrict particular features. Clicking an assistant in the PDF reader prepares the current page text; the bridge asks you to insert it and the assistant does not receive a prompt until you send it. The original PDF is not uploaded by this handoff. For scanned pages without extractable text, use an assistant's own file upload if it supports one. In the web/PWA build, assistants open separately because third-party sites may block embedded views or sign-in.
+
+To play room games over Wi-Fi or a hotspot, run the SnakeCity server on a device reachable by everyone, then enter its local address in Arena's server field on each device. Create a room and share its room code; other players join that room. There is no automatic LAN discovery, so the host must stay online and the network must allow devices to communicate. In a room, **Games with friends** includes two-player Tic-Tac-Toe and Rock Paper Scissors alongside Arena. The first two players to choose participate in a Rock Paper Scissors round; choices remain hidden until both have chosen, and the host starts the next round.
+
 ## Chromium browser mode
 
 With the dev server running, launch system Chromium with the real Study Material
