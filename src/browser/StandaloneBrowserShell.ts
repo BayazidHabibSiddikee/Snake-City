@@ -1,6 +1,6 @@
 import { PortalChromiumManager } from '../browser';
 import { ASSISTANT_URLS } from './assistantHandoff';
-import { renderSpatialTabCards, spatialTabCards, spatialViewportKind } from './spatialWorkspace';
+import { renderSpatialFocusDock, renderSpatialTabCards, revealSelectedSpatialScreen, spatialTabCards, spatialViewportKind } from './spatialWorkspace';
 import { getToolsRouteForId, parseToolsRoute } from '../browserTools';
 import { PortalOfflineCacheController, extractBookmarkCacheableUrls } from '../offlineCache';
 import { isAllowedDuringStudyMode } from './studyMode';
@@ -39,6 +39,10 @@ export class StandaloneBrowserShell {
   private spatialEnabled = false;
   private viewportGeneration = 0;
   private assistantGeneration = 0;
+  private readonly onSpatialResize = () => {
+    const dock = this.container.querySelector<HTMLElement>('#sbsSpatialDockList');
+    if (dock && this.spatialEnabled && !this.spatialOverview) revealSelectedSpatialScreen(dock);
+  };
 
   constructor(
     root: HTMLElement,
@@ -140,6 +144,11 @@ export class StandaloneBrowserShell {
         <form id="sbsVaultEntryForm" class="sbs-vault-form hidden"><input id="sbsVaultSite" placeholder="Site" required><input id="sbsVaultUsername" placeholder="Username" required><input id="sbsVaultPassword" type="password" placeholder="Password" required><button type="submit" class="sbs-nav-btn">Save login</button></form>
       </section>
       <main class="sbs-viewport-wrap">
+        <aside class="spatial-focus-dock hidden" id="sbsSpatialDock" aria-label="Spatial screens">
+          <header><span class="spatial-dock-kicker">THE STUDY DECK</span><strong id="sbsSpatialFocusTitle">Your screens</strong><small id="sbsSpatialFocusCount" role="status"></small></header>
+          <div class="spatial-dock-list" id="sbsSpatialDockList" role="group" aria-label="Switch screens"></div>
+          <button type="button" class="spatial-dock-overview" id="sbsSpatialDockOverview">All screens ↗</button>
+        </aside>
         <div id="sbsToolsPanel" class="sbs-tools-panel hidden"></div>
         <section class="spatial-room hidden" id="sbsSpatialRoom" aria-label="Spatial Browser room">
           <div class="spatial-ceiling" aria-hidden="true"></div><div class="spatial-floor" aria-hidden="true"></div>
@@ -179,6 +188,7 @@ export class StandaloneBrowserShell {
     this.statusEl = this.container.querySelector('#sbsStatusText')!;
 
     this.bindEvents();
+    window.addEventListener('resize', this.onSpatialResize);
 
     this.messageHandler = (e: MessageEvent) => {
       if (this.destroyed) return;
@@ -246,6 +256,10 @@ export class StandaloneBrowserShell {
         this.render(false);
         this.container.querySelector<HTMLButtonElement>('#sbsSpatialResume')?.focus();
       }
+    });
+    this.container.querySelector('#sbsSpatialDockOverview')?.addEventListener('click', () => {
+      this.spatialOverview = true; this.closeAssistant(); this.render(false);
+      this.container.querySelector<HTMLButtonElement>('#sbsSpatialResume')?.focus();
     });
     this.container.querySelector('#sbsSpatialResume')?.addEventListener('click', () => this.focusSpatialTab(this.browser.getActiveTab().id));
     this.container.querySelector('#sbsSpatialExit')?.addEventListener('click', () => {
@@ -614,6 +628,18 @@ export class StandaloneBrowserShell {
     room.classList.toggle('hidden', !this.spatialOverview);
     this.container.classList.toggle('spatial-enabled', this.spatialEnabled);
     this.container.classList.toggle('spatial-overview', this.spatialOverview);
+    const focusMode = this.spatialEnabled && !this.spatialOverview;
+    this.container.classList.toggle('spatial-focus-mode', focusMode);
+    const dock = this.container.querySelector<HTMLElement>('#sbsSpatialDock')!;
+    const dockWasHidden = dock.classList.contains('hidden');
+    dock.classList.toggle('hidden', !focusMode);
+    if (focusMode) {
+      const cards = spatialTabCards(tabs, active.id, url => !this.studyMode || this.isAllowedDuringStudyMode(url));
+      renderSpatialFocusDock(dock.querySelector('#sbsSpatialDockList')!, cards, id => this.focusSpatialTab(id));
+      if (dockWasHidden) revealSelectedSpatialScreen(dock.querySelector('#sbsSpatialDockList')!);
+      dock.querySelector('#sbsSpatialFocusTitle')!.textContent = active.title;
+      dock.querySelector('#sbsSpatialFocusCount')!.textContent = `${cards.length} screens · ${Math.max(0, cards.length - 1)} sleeping`;
+    }
     try { localStorage.setItem('snakecity.spatial-view.v1', this.spatialOverview ? 'overview' : this.spatialEnabled ? 'focused' : 'standard'); } catch { /* storage unavailable */ }
     const roomButton = this.container.querySelector<HTMLButtonElement>('#sbsSpatialBtn')!;
     roomButton.textContent = this.spatialOverview ? 'Open selected' : this.spatialEnabled ? 'Back to room' : 'Spatial Room';
@@ -662,6 +688,11 @@ export class StandaloneBrowserShell {
       if (frameTarget.srcdoc !== undefined) frame.srcdoc = frameTarget.srcdoc;
       else if (frameTarget.src) frame.src = frameTarget.src;
       this.iframeEl = frame;
+      frame.addEventListener('load', () => {
+        if (this.iframeEl === frame && generation === this.viewportGeneration && !this.destroyed) {
+          this.statusEl.textContent = active.url.startsWith('chrome://') ? 'Selected screen ready' : 'Selected viewport loaded · sites may restrict embedding';
+        }
+      });
       this.container.querySelector('.sbs-viewport-wrap')!.append(frame);
     }
   }
@@ -838,6 +869,7 @@ export class StandaloneBrowserShell {
     this.closeAssistant();
     this.toolsWorkspace?.destroy();
     window.removeEventListener('message', this.messageHandler);
+    window.removeEventListener('resize', this.onSpatialResize);
     this.container.remove();
   }
 }

@@ -18,44 +18,44 @@ export function spatialViewportKind(overview: boolean, tools: boolean, native: b
 }
 
 export function renderSpatialTabCards(container: HTMLElement, cards: readonly SpatialTabCard[], onSelect: (id: string) => void, onClose?: (id: string) => void): void {
-  const fragment = document.createDocumentFragment();
+  const old = new Map([...container.querySelectorAll<HTMLElement>('.spatial-card[data-card-id]')].map(el => [el.dataset.cardId!, el]));
   for (const [index, card] of cards.entries()) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'spatial-screen';
-    button.dataset.spatialTab = card.id;
-    if (card.selected) button.classList.add('selected');
-    button.setAttribute('aria-label', `Open ${card.title}`);
-    const indexLabel = document.createElement('span');
-    indexLabel.className = 'spatial-screen-number';
-    indexLabel.textContent = `PANEL ${String(index + 1).padStart(2, '0')}`;
-    const symbol = document.createElement('span');
-    symbol.className = 'spatial-screen-symbol';
-    symbol.textContent = card.title.trim().slice(0, 1).toUpperCase() || '•';
-    const title = document.createElement('strong');
-    title.textContent = card.title;
-    const address = document.createElement('small');
-    address.textContent = card.address;
-    const status = document.createElement('span');
-    status.className = 'spatial-screen-status';
-    status.textContent = card.selected ? 'Selected · reopen' : 'Sleeping · open';
-    button.append(indexLabel, symbol, title, address, status);
-    button.addEventListener('click', () => onSelect(card.id));
-    const wrapper = document.createElement('div');
-    wrapper.className = 'spatial-card';
-    wrapper.append(button);
-    if (onClose && cards.length > 1) {
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'spatial-close';
-      close.textContent = '×';
-      close.setAttribute('aria-label', `Close ${card.title}`);
-      close.addEventListener('click', () => onClose(card.id));
-      wrapper.append(close);
+    let wrapper = old.get(card.id);
+    if (!wrapper) {
+      wrapper = document.createElement('div');
+      wrapper.className = 'spatial-card';
+      wrapper.dataset.cardId = card.id;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'spatial-screen';
+      button.dataset.spatialTab = card.id;
+      const indexLabel = document.createElement('span'); indexLabel.className = 'spatial-screen-number';
+      const symbol = document.createElement('span'); symbol.className = 'spatial-screen-symbol';
+      const title = document.createElement('strong');
+      const address = document.createElement('small');
+      const status = document.createElement('span'); status.className = 'spatial-screen-status';
+      button.append(indexLabel, symbol, title, address, status);
+      button.addEventListener('click', () => onSelect(card.id));
+      wrapper.append(button);
+      if (onClose) {
+        const close = document.createElement('button'); close.type = 'button'; close.className = 'spatial-close'; close.textContent = '×';
+        close.addEventListener('click', () => onClose(card.id)); wrapper.append(close);
+      }
     }
-    fragment.append(wrapper);
+    old.delete(card.id);
+    const button = wrapper.querySelector<HTMLButtonElement>('.spatial-screen')!;
+    button.classList.toggle('selected', card.selected);
+    button.setAttribute('aria-label', `Open ${card.title}`);
+    button.querySelector('.spatial-screen-number')!.textContent = `PANEL ${String(index + 1).padStart(2, '0')}`;
+    button.querySelector('.spatial-screen-symbol')!.textContent = card.title.trim().slice(0, 1).toUpperCase() || '•';
+    button.querySelector('strong')!.textContent = card.title;
+    button.querySelector('small')!.textContent = card.address;
+    button.querySelector('.spatial-screen-status')!.textContent = card.selected ? 'Selected · reopen' : 'Sleeping · open';
+    const close = wrapper.querySelector<HTMLButtonElement>('.spatial-close');
+    if (close) { close.hidden = cards.length <= 1; close.setAttribute('aria-label', `Close ${card.title}`); }
+    if (container.children[index] !== wrapper) container.insertBefore(wrapper, container.children[index] ?? null);
   }
-  container.replaceChildren(fragment);
+  for (const unused of old.values()) unused.remove();
 }
 
 /** Save a committed HTTP(S) navigation for reload, preserving explicit Back/Forward. */
@@ -76,4 +76,54 @@ export function commitSpatialLocation(tab: ChromiumTab, raw: string, replace: bo
   }
   tab.isLoading = false;
   return true;
+}
+
+/** Compact, accessible screen controls. Keep existing elements when metadata is unchanged. */
+export function renderSpatialFocusDock(container: HTMLElement, cards: readonly SpatialTabCard[], onSelect: (id: string) => void): void {
+  const existing = [...container.querySelectorAll<HTMLButtonElement>('button[data-focus-tab]')];
+  const focusedId = (document.activeElement as HTMLElement | null)?.dataset.focusTab;
+  const previousSelected = existing.find(button => button.getAttribute('aria-current') === 'page')?.dataset.focusTab;
+  const sameOrder = cards.length === existing.length && cards.every((card, index) => existing[index].dataset.focusTab === card.id);
+  const buttons = sameOrder ? existing : cards.map(card => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'spatial-dock-screen';
+    button.dataset.focusTab = card.id;
+    const symbol = document.createElement('span');
+    symbol.className = 'spatial-dock-symbol';
+    const body = document.createElement('span');
+    body.className = 'spatial-dock-copy';
+    body.append(document.createElement('strong'), document.createElement('small'));
+    button.append(symbol, body);
+    button.addEventListener('click', () => onSelect(card.id));
+    return button;
+  });
+  cards.forEach((card, index) => {
+    const button = buttons[index];
+    button.classList.toggle('selected', card.selected);
+    if (card.selected) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+    button.setAttribute('aria-label', `${card.selected ? 'Current screen' : 'Wake screen'}: ${card.title}`);
+    button.title = card.address;
+    button.querySelector('.spatial-dock-symbol')!.textContent = card.title.trim().slice(0, 1).toUpperCase() || '•';
+    button.querySelector('strong')!.textContent = card.title;
+    button.querySelector('small')!.textContent = card.selected ? 'Selected' : 'Sleeping';
+  });
+  if (!sameOrder) {
+    const top = container.scrollTop, left = container.scrollLeft;
+    container.replaceChildren(...buttons);
+    container.scrollTop = top; container.scrollLeft = left;
+    buttons.find(button => button.dataset.focusTab === focusedId)?.focus({ preventScroll: true });
+  }
+  if (previousSelected !== cards.find(card => card.selected)?.id || !sameOrder) revealSelectedSpatialScreen(container);
+}
+
+export function revealSelectedSpatialScreen(container: HTMLElement): void {
+  const selected = container.querySelector<HTMLElement>('[aria-current="page"]');
+  if (!selected || container.clientWidth === 0 || container.clientHeight === 0) return;
+  const rail = container.getBoundingClientRect();
+  const panel = selected.getBoundingClientRect();
+  const dx = panel.left < rail.left ? panel.left - rail.left : panel.right > rail.right ? panel.right - rail.right : 0;
+  const dy = panel.top < rail.top ? panel.top - rail.top : panel.bottom > rail.bottom ? panel.bottom - rail.bottom : 0;
+  container.scrollLeft += dx; container.scrollTop += dy;
 }

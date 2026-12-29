@@ -13,3 +13,24 @@ Every page switch removes the preceding iframe or native guest instead of just h
 To reproduce with a clean test profile, build the source, serve `dist` at localhost:4197 (browser) or :4198 (Electron), add a temporary `dist/spatial-fixture.html` containing `<h1>Native fixture</h1>`, and start Chromium/Electron with remote debugging port 9228/9229. Run `node scripts/verify-spatial-browser.mjs` or `node scripts/verify-spatial-native.mjs` respectively. Both only use local fixture navigation and can accept `SPATIAL_CDP_URL` and `SPATIAL_TEST_URL`. For Electron use the actual `desktop/main.cjs` with `SNAKECITY_URL=http://127.0.0.1:4198/?mode=browser`. Remove the fixture after testing.
 
 Remaining release gates: whole-process RAM and latency across realistic browsing loads, physical Android/desktop testing, real third-party provider sign-in where permitted, and PDF/LAN flows. No production deployment or paid provider required.
+
+## Stage 2 — the focus deck and actual process memory
+
+The selected page remains interactive inside a bordered work surface. Desktop uses a scrollable side rail; phones use a bottom horizontal dock that keeps the selected screen visible. Selecting another screen replaces the old guest. The overview updates existing keyed shell elements rather than rebuilding them; off-screen cards use content visibility and only the hovered/focused screen transitions. Perspective is supplied by the room instead of creating one transformed layer for every tab.
+
+A clean, headless Chromium process was profiled with `SystemInfo.getProcessInfo` and Linux `/proc/<pid>/smaps_rollup`. The table is the median of three samples per step from one sequential controlled run. All fixtures were local (700 study cards, canvas plot, 8 MiB typed data buffer); the 4 comparison tabs loaded ordinary independent copies of that fixture. No external pages or video playback were used.
+
+| Workload | Browser processes | Total PSS (MiB) | Summed RSS (MiB) |
+|---|---:|---:|---:|
+| 1 sleeping record | 4 | 221.4 | 397.2 |
+| 4 sleeping records | 4 | 222.4 | 398.4 |
+| 12 sleeping records | 4 | 229.7 | 408.8 |
+| 24 sleeping records | 4 | 241.5 | 423.6 |
+| 24 records + one live rich fixture | 4 | 277.3 | 467.5 |
+| Overview immediately before control tabs | 4 | 278.6 | 473.7 |
+| Same overview + four ordinary live local tabs | 8 | 429.3 | 978.2 |
+| Overview after closing control tabs | 4 | 276.8 | 472.5 |
+
+Before keyed rendering/content-visibility/no per-card transform, a separate run measured 322.5 MiB for the 24-record overview. The final sample measured 241.5 MiB, about 25% less, with the caveat that allocator/cache state and machine load vary. In the immediate control comparison four additional live local browser tabs added 150.7 MiB PSS and four processes; closing them recovered nearly all the measured difference. PSS apportions shared pages; summed RSS counts shared pages more than once. These are Linux headless fixture observations, not physical device measurements or a claim that 24 tabs use the same RAM as all real websites. The page-mount observation (676 ms) is not full page load latency.
+
+For the benchmark, copy `tests/fixtures/spatial-memory-fixture.html` into built `dist` only for the test. Start a clean local Chromium using the stage-1 CDP setup, then run `node scripts/verify-spatial-focus.mjs`. It validates native browser frame count, switched/detached context, selected dock visibility, and 390px mobile viewport bounds, then reports the process memory samples. Delete the temporary fixture from `dist` afterward. The fixture is a deliberately synthetic controlled document, not a bundled service.
