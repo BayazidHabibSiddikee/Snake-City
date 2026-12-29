@@ -50,7 +50,7 @@ export function renderSpatialTabCards(container: HTMLElement, cards: readonly Sp
     button.querySelector('.spatial-screen-symbol')!.textContent = card.title.trim().slice(0, 1).toUpperCase() || '•';
     button.querySelector('strong')!.textContent = card.title;
     button.querySelector('small')!.textContent = card.address;
-    button.querySelector('.spatial-screen-status')!.textContent = card.selected ? 'Selected · reopen' : 'Sleeping · open';
+    button.querySelector('.spatial-screen-status')!.textContent = card.selected ? 'Selected · reloads' : 'Sleeping · reloads' ;
     const close = wrapper.querySelector<HTMLButtonElement>('.spatial-close');
     if (close) { close.hidden = cards.length <= 1; close.setAttribute('aria-label', `Close ${card.title}`); }
     if (container.children[index] !== wrapper) container.insertBefore(wrapper, container.children[index] ?? null);
@@ -107,7 +107,7 @@ export function renderSpatialFocusDock(container: HTMLElement, cards: readonly S
     button.title = card.address;
     button.querySelector('.spatial-dock-symbol')!.textContent = card.title.trim().slice(0, 1).toUpperCase() || '•';
     button.querySelector('strong')!.textContent = card.title;
-    button.querySelector('small')!.textContent = card.selected ? 'Selected' : 'Sleeping';
+    button.querySelector('small')!.textContent = card.selected ? 'Selected' : 'Reloads page';
   });
   if (!sameOrder) {
     const top = container.scrollTop, left = container.scrollLeft;

@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+// Start a clean local Chromium with remote debugging and serve the production dist.
+const endpoint = process.env.SPATIAL_CDP_URL || 'http://127.0.0.1:9229';
+const base = process.env.SPATIAL_TEST_URL || 'http://127.0.0.1:4198';
+const tabs = await (await fetch(endpoint + '/json/list')).json();
+const page = tabs.find(t=>t.type==='page' && t.url.startsWith(base+'/?mode=browser'));
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
+let id=0; const calls=new Map();
+ws.onmessage=event=>{const msg=JSON.parse(event.data); if(msg.id){const req=calls.get(msg.id);if(req){calls.delete(msg.id);msg.error?req.reject(Error(JSON.stringify(msg.error))):req.resolve(msg.result);}}};
+const cdp=(method,params={})=>new Promise((resolve,reject)=>{calls.set(++id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+const evaluate=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true}); if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails)); return r.result.value;};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const wait=async (expression,timeout=10000)=>{const end=Date.now()+timeout;while(Date.now()<end){if(await evaluate(expression))return;await sleep(100);}throw Error('timeout '+expression);};
+const click=selector=>evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+await cdp('Page.enable'); await cdp('Runtime.enable');
+await wait(`!!document.querySelector('#sbsSpatialBtn') && window.snakeCityDesktop?.nativeWebview===true`);
+const runGuest = expression => evaluate(`document.querySelector('#sbsNativeViewport').executeJavaScript(${JSON.stringify(expression)})`);
+const route = base+'/spatial-continuity-fixture.html?section=practice#step2';
+const start = base+'/spatial-continuity-fixture.html';
+const navigate = url => evaluate(`{const o=document.querySelector('#sbsOmnibox');o.value=${JSON.stringify(url)};document.querySelector('#sbsOmniForm').requestSubmit();}`);
+await click('#sbsSpatialBtn');await click('#sbsSpatialResume');await navigate(start);
+await wait(`document.querySelector('#sbsNativeViewport')?.getURL?.()===${JSON.stringify(start)}`,15000);
+await wait(`document.querySelector('#sbsStatusText')?.textContent==='Native Chromium page ready'`,15000);
+await runGuest(`document.querySelector('#saved').value='saved by site';document.querySelector('#save').click();document.querySelector('#unsaved').value='ephemeral answer';document.querySelector('#route').click();window.scrollTo(0,500)`);
+await wait(`document.querySelector('#sbsOmnibox').value===${JSON.stringify(route)}`);
+const before = await evaluate(`document.querySelector('#sbsNativeViewport').getWebContentsId()`);
+await click('#sbsKeepAwake');assert.equal(await evaluate(`document.querySelector('#sbsKeepAwake').getAttribute('aria-pressed')`),'true');
+for(const selector of ['#sbsSpatialDockOverview','#sbsNewTabBtn','#sbsReaderBtn','#sbsReloadBtn']){
+ await click(selector);assert.equal(await evaluate(`document.querySelector('#sbsNativeViewport').getWebContentsId()`),before);
+ assert.match(await evaluate(`document.querySelector('#sbsStatusText').textContent`),/Allow sleep/);
+}
+await evaluate(`Array.from(document.querySelectorAll('#sbsSpatialDockList button')).find(b=>!b.hasAttribute('aria-current')).click()`);
+assert.equal(await evaluate(`document.querySelector('#sbsNativeViewport').getWebContentsId()`),before);
+assert.equal(await runGuest(`document.querySelector('#unsaved').value`),'ephemeral answer');assert(await runGuest('scrollY')>100);
+await click('#sbsKeepAwake');await click('#sbsSpatialDockOverview');assert.equal(await evaluate(`document.querySelectorAll('iframe,webview').length`),0);
+await click('#sbsSpatialResume');await wait(`document.querySelector('#sbsNativeViewport')?.getURL?.()===${JSON.stringify(route)}`,15000);await wait(`document.querySelector('#sbsStatusText')?.textContent==='Native Chromium page ready'`,15000);
+assert.notEqual(await evaluate(`document.querySelector('#sbsNativeViewport').getWebContentsId()`),before);
+assert.equal(await runGuest(`document.querySelector('#saved').value`),'saved by site');
+assert.equal(await runGuest(`document.querySelector('#unsaved').value`),'');assert(await runGuest('scrollY')<100);
+await click('#sbsBackBtn');await wait(`document.querySelector('#sbsNativeViewport')?.getURL?.()===${JSON.stringify(start)}`,15000);
+await click('#sbsFwdBtn');await wait(`document.querySelector('#sbsNativeViewport')?.getURL?.()===${JSON.stringify(route)}`,15000);
+await wait(`document.querySelector('#sbsStatusText')?.textContent==='Native Chromium page ready'`,15000);
+const selectedId=await evaluate(`document.querySelector('#sbsSpatialDockList [aria-current=page]').dataset.focusTab`);
+await evaluate(`{const dock=document.querySelector('#sbsSpatialDockList');Array.from(dock.querySelectorAll('button')).find(b=>b.dataset.focusTab!==${JSON.stringify(selectedId)}).click();Array.from(dock.querySelectorAll('button')).find(b=>b.dataset.focusTab===${JSON.stringify(selectedId)}).click();}`);
+await wait(`document.querySelector('#sbsNativeViewport')?.getURL?.()===${JSON.stringify(route)}`,15000);
+assert.equal(await evaluate(`document.querySelectorAll('iframe,webview').length`),1);
+console.log(JSON.stringify({lockPreservedExistingGuestAndUnsavedAnswer:true,lockPreservedScroll:true,spaRouteRestored:true,siteSavedAnswerRestored:true,unsavedAnswerAndScrollResetAfterSleep:true,backForwardAndRapidSwitchPassed:true}));ws.close();

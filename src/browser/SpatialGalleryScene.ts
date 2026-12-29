@@ -72,7 +72,7 @@ export class SpatialGalleryScene {
       ctx.font='bold 20px sans-serif';ctx.fillText(`SCREEN ${String(number).padStart(2,'0')}`,22,43);
       ctx.fillStyle='#effcf5';ctx.font='bold 35px sans-serif';ctx.fillText(card.title.slice(0,52),22,135,468);
       ctx.font='19px sans-serif';ctx.fillStyle='#bbdecf';let address=card.address;try{const url=new URL(address);address=url.hostname||url.protocol+url.pathname;}catch{}ctx.fillText(address.slice(0,60),22,181,468);
-      ctx.fillStyle=card.selected?'#caffde':'#88b7a4';ctx.font='bold 17px sans-serif';ctx.fillText(card.selected?'SELECTED — OPEN':'SLEEPING — OPEN',22,248);
+      ctx.fillStyle=card.selected?'#caffde':'#88b7a4';ctx.font='bold 17px sans-serif';ctx.fillText(card.selected?'SELECTED — RELOADS':'SLEEPING — RELOADS',22,248);
     }
     const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;return texture;
   }

@@ -46,6 +46,7 @@ export class StandaloneBrowserShell {
   private galleryGeneration = 0;
   private galleryScene: SpatialGalleryScene | null = null;
   private galleryLoading = false;
+  private protectedTabId: string | null = null;
   private readonly onSpatialResize = () => {
     const dock = this.container.querySelector<HTMLElement>('#sbsSpatialDockList');
     if (dock && this.spatialEnabled && !this.spatialOverview) revealSelectedSpatialScreen(dock);
@@ -97,6 +98,7 @@ export class StandaloneBrowserShell {
         </div>
         <div class="sbs-top-actions">
           <button type="button" class="sbs-btn spatial-entry" id="sbsSpatialBtn" aria-pressed="false">Spatial Room</button>
+          <button type="button" class="sbs-btn spatial-keep-awake" id="sbsKeepAwake" aria-pressed="false" title="Prevent Snake City from sleeping or reloading the selected screen">Keep awake</button>
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
           <button type="button" class="sbs-btn" id="sbsReaderBtn" title="Open the PDF reader">PDF reader</button>
           ${this.onOpenGames ? '<button type="button" class="sbs-btn" id="sbsGamesBtn" title="Open local multiplayer games">Games</button>' : ''}
@@ -152,7 +154,7 @@ export class StandaloneBrowserShell {
       </section>
       <main class="sbs-viewport-wrap">
         <aside class="spatial-focus-dock hidden" id="sbsSpatialDock" aria-label="Spatial screens">
-          <header><span class="spatial-dock-kicker">THE STUDY DECK</span><strong id="sbsSpatialFocusTitle">Your screens</strong><small id="sbsSpatialFocusCount" role="status"></small></header>
+          <header><span class="spatial-dock-kicker">THE STUDY DECK</span><strong id="sbsSpatialFocusTitle">Your screens</strong><small id="sbsSpatialFocusCount" role="status"></small><small class="spatial-sleep-hint">Sleeping screens reload the page. Save work first.</small></header>
           <div class="spatial-dock-list" id="sbsSpatialDockList" role="group" aria-label="Switch screens"></div>
           <button type="button" class="spatial-dock-overview" id="sbsSpatialDockOverview">All screens ↗</button>
         </aside>
@@ -225,6 +227,7 @@ export class StandaloneBrowserShell {
         const mediaStatus = this.container.querySelector('#sbsMediaStatus');
         if (mediaStatus) mediaStatus.textContent = data.mediaKind ? `${data.mediaKind} · ${data.playing ? 'Playing' : 'Paused'}` : 'No media detected';
       } else if (data.type === 'SERPENT_MEDIA_DOWNLOAD' && typeof data.mediaUrl === 'string') {
+        if (!this.canSleepActiveScreen()) return;
         this.statusEl.textContent = 'Downloading media through the safe proxy…';
         this.browser.createTab(`/api/browser/media-download?url=${encodeURIComponent(data.mediaUrl)}`);
         this.render(true);
@@ -258,6 +261,17 @@ export class StandaloneBrowserShell {
   }
 
   private bindEvents(): void {
+    this.container.querySelector('#sbsKeepAwake')?.addEventListener('click', () => {
+      const id = this.browser.getActiveTab().id;
+      if (this.protectedTabId === id) {
+        this.protectedTabId = null;
+        this.statusEl.textContent = 'Sleep allowed. Save any unsaved website work before switching.';
+      } else if (this.spatialEnabled && !this.spatialOverview && /^https?:\/\//i.test(this.browser.getActiveTab().url)) {
+        this.protectedTabId = id;
+        this.statusEl.textContent = 'Screen kept awake. Unlock before switching or reloading through Snake City.';
+      }
+      this.render(false);
+    });
     this.container.querySelector('#sbsSpatialGalleryToggle')?.addEventListener('click', () => {
       this.galleryEnabled = !this.galleryEnabled;
       if (this.galleryEnabled) this.galleryIndex = selectedGalleryWing(this.visibleSpatialCards());
@@ -271,6 +285,7 @@ export class StandaloneBrowserShell {
     this.container.querySelector('#sbsSpatialBtn')?.addEventListener('click', () => {
       if (this.spatialOverview) this.focusSpatialTab(this.browser.getActiveTab().id);
       else {
+        if (!this.canSleepActiveScreen()) return;
         this.spatialEnabled = true;
         this.spatialOverview = true;
         this.closeAssistant();
@@ -279,6 +294,7 @@ export class StandaloneBrowserShell {
       }
     });
     this.container.querySelector('#sbsSpatialDockOverview')?.addEventListener('click', () => {
+      if (!this.canSleepActiveScreen()) return;
       this.spatialOverview = true; this.closeAssistant(); this.render(false);
       this.container.querySelector<HTMLButtonElement>('#sbsSpatialResume')?.focus();
     });
@@ -289,11 +305,12 @@ export class StandaloneBrowserShell {
       this.render(false);
     });
     this.container.querySelector('#sbsReaderBtn')?.addEventListener('click', () => {
+      if (!this.canSleepActiveScreen()) return;
       this.spatialOverview = false;
       this.browser.openOrFocusUrl('chrome://pdf-reader', 'PDF Reader');
       this.render(true);
     });
-    this.container.querySelector('#sbsGamesBtn')?.addEventListener('click', () => this.onOpenGames?.());
+    this.container.querySelector('#sbsGamesBtn')?.addEventListener('click', () => { if (this.canSleepActiveScreen()) this.onOpenGames?.(); });
     this.container.querySelector('#sbsAssistantBtn')?.addEventListener('click', () => {
       const selected = this.container.querySelector<HTMLSelectElement>('#sbsAssistantProvider')?.value ?? 'ChatGPT';
       this.openAssistant(ASSISTANT_URLS[selected] ?? ASSISTANT_URLS.ChatGPT);
@@ -306,14 +323,14 @@ export class StandaloneBrowserShell {
       if (ASSISTANT_URLS[provider]) this.openAssistant(ASSISTANT_URLS[provider]);
     });
     this.container.querySelector('#sbsNewTabBtn')?.addEventListener('click', () => {
-      if (this.studyMode) return;
+      if (this.studyMode || !this.canSleepActiveScreen()) return;
       this.browser.createTab('chrome://newtab');
       this.render(true);
     });
 
     this.container.querySelectorAll<HTMLButtonElement>('[data-study-route]').forEach((button) => {
       button.addEventListener('click', () => {
-        if (!this.studyMode) return;
+        if (!this.studyMode || !this.canSleepActiveScreen()) return;
         const route = button.dataset.studyRoute;
         if (!route || !this.isAllowedDuringStudyMode(route)) return;
         const title = button.textContent?.trim() || 'Study workspace';
@@ -324,6 +341,7 @@ export class StandaloneBrowserShell {
     });
 
     this.container.querySelector('#sbsStudyModeBtn')?.addEventListener('click', () => {
+      if (!this.studyMode && !isAllowedDuringStudyMode(this.browser.getActiveTab().url) && !this.canSleepActiveScreen()) return;
       this.studyMode = !this.studyMode;
       this.syncNativeStudyMode();
       if (this.studyMode && !isAllowedDuringStudyMode(this.browser.getActiveTab().url)) {
@@ -347,22 +365,25 @@ export class StandaloneBrowserShell {
     });
 
     this.container.querySelector('#sbsMainMenuBtn')?.addEventListener('click', () => {
-      if (!this.onReturnToMainMenu) return;
+      if (!this.onReturnToMainMenu || !this.canSleepActiveScreen()) return;
       this.destroy();
       this.onReturnToMainMenu();
     });
 
     this.container.querySelector('#sbsBackBtn')?.addEventListener('click', () => {
+      if (!this.canSleepActiveScreen()) return;
       this.browser.goBack();
       this.render(true);
     });
 
     this.container.querySelector('#sbsFwdBtn')?.addEventListener('click', () => {
+      if (!this.canSleepActiveScreen()) return;
       this.browser.goForward();
       this.render(true);
     });
 
     this.container.querySelector('#sbsReloadBtn')?.addEventListener('click', () => {
+      if (!this.canSleepActiveScreen()) return;
       this.render(true);
     });
 
@@ -382,6 +403,7 @@ export class StandaloneBrowserShell {
     });
 
     this.toolsBtnEl.addEventListener('click', () => {
+      if (!this.canSleepActiveScreen()) return;
       this.closeUtilityPanels();
       const active = this.browser.getActiveTab();
       if (parseToolsRoute(active.url) !== null) {
@@ -397,6 +419,7 @@ export class StandaloneBrowserShell {
     });
 
     this.proxyBtnEl.addEventListener('click', () => {
+      if (!this.canSleepActiveScreen()) return;
       this.browser.toggleProxyMode();
       this.render(true);
     });
@@ -568,6 +591,7 @@ export class StandaloneBrowserShell {
   }
 
   private navigate(raw: string): void {
+    if (!this.canSleepActiveScreen()) return;
     if (this.studyMode && !this.isAllowedDuringStudyMode(raw)) {
       this.statusEl.textContent = 'Study Mode blocked this navigation. Open a document or use an approved study assistant.';
       return;
@@ -627,6 +651,7 @@ export class StandaloneBrowserShell {
         e.stopPropagation();
         const id = btn.dataset.closeId;
         if (id) {
+          if (id === this.browser.getActiveTab().id && !this.canSleepActiveScreen()) return;
           this.browser.closeTab(id);
           this.render(false);
         }
@@ -651,6 +676,12 @@ export class StandaloneBrowserShell {
     this.container.classList.toggle('spatial-overview', this.spatialOverview);
     const focusMode = this.spatialEnabled && !this.spatialOverview;
     this.container.classList.toggle('spatial-focus-mode', focusMode);
+    const keepAwake = this.container.querySelector<HTMLButtonElement>('#sbsKeepAwake')!;
+    keepAwake.hidden = !focusMode || !/^https?:\/\//i.test(active.url);
+    const locked = this.protectedTabId === active.id;
+    keepAwake.textContent = locked ? 'Allow sleep' : 'Keep awake';
+    keepAwake.setAttribute('aria-pressed', String(locked));
+    keepAwake.classList.toggle('is-active', locked);
     const dock = this.container.querySelector<HTMLElement>('#sbsSpatialDock')!;
     const dockWasHidden = dock.classList.contains('hidden');
     dock.classList.toggle('hidden', !focusMode);
@@ -763,7 +794,15 @@ export class StandaloneBrowserShell {
     }).catch(fail);
   }
 
+  private canSleepActiveScreen(): boolean {
+    if (this.protectedTabId !== this.browser.getActiveTab().id) return true;
+    this.statusEl.textContent = 'Screen kept awake. Save your work, then choose Allow sleep.';
+    this.container.querySelector<HTMLButtonElement>('#sbsKeepAwake')?.focus();
+    return false;
+  }
+
   private focusSpatialTab(id: string): void {
+    if (id !== this.browser.getActiveTab().id && !this.canSleepActiveScreen()) return;
     const tab = this.browser.getTabs().find(candidate => candidate.id === id);
     if (!tab || (this.studyMode && !this.isAllowedDuringStudyMode(tab.url))) return;
     this.spatialOverview = false;
@@ -924,6 +963,7 @@ export class StandaloneBrowserShell {
   }
 
   private transitionToGameWorld(): void {
+    if (!this.canSleepActiveScreen()) return;
     this.destroy();
     this.onEnterGameWorld();
   }

@@ -88,3 +88,6 @@ Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 ## Spatial Browser stage 3
 - Opt-in `feature/spatial-browser-3d-gallery` provides actual Three.js rendered screen stations in eight-record wings, viewpoint left/center/right, raycast interaction and accessible equivalent screen buttons. The gallery has no webpage guests, no continuously running animation, and unloads its GPU resources when a screen opens. Metadata grid remains default/fallback. 293 tests passed in serial; parallel eight-player arena test intermittently timed out, requiring independent investigation.
 - Real Chromium software WebGL rehearsal passed genuine projected raycast-to-selected-tab, mobile viewport, canvas teardown, wing switching and explicit no-WebGL fallback. No remote website content or physical GPU performance claim.
+
+## Spatial Browser stage 4
+- `feature/spatial-browser-safe-sleep` adds honest reload cues and optional per-selected-screen Keep awake / Allow sleep protection; no additional live guests, form scraping, or site-state claims. Actual native local fixture preserved guest/unsaved answer/scroll when locked; after sleep URL/hash and site-saved answer returned, ephemeral text and scroll reset as expected. Back/forward and rapid switching passed.

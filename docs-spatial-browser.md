@@ -44,3 +44,15 @@ The gallery module is a separate lazy bundle using the existing Three.js depende
 The regular parallel suite intermittently times out in the pre-existing eight-player WebSocket test (unrelated files unchanged); all 293 tests pass when run with `node --test --test-concurrency=1 firestore.rules.test.ts tests/*.test.mjs tests/*.test.ts`. Type-check and build pass. The intermittent game test is a production reliability issue, not a reason to claim the arena is ready.
 
 Final real Chromium integration (`scripts/verify-spatial-gallery.mjs`) verified three wings of 8 screens, viewpoint controls, an actual projected pointer/raycast selecting the intended tab, one focused iframe after the gallery canvas was removed, return to 3D, 390px responsive layout, and restoration of all 24 metadata cards. A second run with WebGL explicitly disabled confirmed fallback to the metadata room. Static local rehearsal served the shell only; external website content was not tested. No frame-rate claim.
+
+## Stage 4 — protect a student's current screen before sleep
+
+Sleeping cards and dock entries explicitly say **reloads**. The focus deck offers an opt-in **Keep awake** switch for the selected HTTP(S) page. It prevents Snake City's own tab-switch, new tab, overview, reader, games/menu, back/forward, reload, URL entry, proxy change and active-tab close paths from unloading that guest until the user chooses **Allow sleep**. It does not add a hidden guest, collect or store third-party form values, override website navigation/authentication, or prevent operating system/app crashes. The lock is session-only. The current page can remain live while the user looks at the existing deck or explicitly opens the native study assistant. Deliberately sleeping a page still reloads it, so users should save their work first.
+
+Real native Electron continuity rehearsal (`scripts/verify-spatial-continuity.mjs` with `tests/fixtures/spatial-continuity-fixture.html` served from built `dist`):
+- In a local fixture, typed an ephemeral answer and a site-saved answer, navigated by `history.pushState` to a practice URL/hash, and scrolled.
+- With Keep awake on, room navigation, new tab, reader, reload, and another dock screen all retained the exact guest ID, unsaved answer and scroll position.
+- After allowing sleep, the overview had zero iframe/webview guests. Reopening restored the practice URL/hash and the site's explicit localStorage-saved answer. It did **not** restore unsaved answer or scroll position, as disclosed by the UI.
+- Back/forward and rapid alternate-screen switching restored the correct current route with one guest, not a late load from the old one.
+
+This local fixture exercises site-owned saving, not access to or preservation of real user content. Cross-site app session behavior, device-specific browser quirks, and real learning flows remain release gates. To reproduce, copy the fixture to `dist/spatial-continuity-fixture.html`, run native desktop with the same local CDP setup from Stage 1, then `node scripts/verify-spatial-continuity.mjs`; remove the fixture afterward.

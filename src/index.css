@@ -19313,3 +19313,6 @@ button:active {
 .spatial-gallery-list { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px; }
 .spatial-gallery-list .spatial-dock-screen { width:100%; }
 @media(max-width:740px){.spatial-gallery{padding:8px}.spatial-gallery-host{height:270px}.spatial-gallery-list{grid-template-columns:repeat(2,minmax(0,1fr))}.spatial-gallery-spacer{display:none}}
+.spatial-keep-awake[hidden] { display:none !important; }
+.spatial-keep-awake[aria-pressed=true] { background:#375e3f;border-color:#a6e3b4;color:#f1ffef; }
+.spatial-sleep-hint { line-height:1.4; opacity:.86; }
