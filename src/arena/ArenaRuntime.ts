@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import {arenaCameraSightBlocked,arenaCameraTarget} from './arenaCamera';
+import {arenaGraphicsBudget,resolveArenaGraphicsProfile,parseArenaGraphicsPreference,ARENA_GRAPHICS_STORAGE_KEY,type ArenaGraphicsPreference,type ArenaGraphicsProfile} from './arenaGraphics';
 import { advanceArenaClock, arenaInputDue, ARENA_SIM_STEP_MS } from './arenaFramePacing';
 import './roomChat.css';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -122,35 +124,58 @@ export function mountArenaRuntime(
   let renderer: THREE.WebGLRenderer | null = null;
   let envTarget: THREE.WebGLRenderTarget | null = null;
   let isSoftwareGl = false;
+  let graphicsPreference: ArenaGraphicsPreference = 'auto';
+  try { graphicsPreference = parseArenaGraphicsPreference(localStorage.getItem(ARENA_GRAPHICS_STORAGE_KEY)); } catch {}
+  let graphicsProfile: ArenaGraphicsProfile | null = null;
+  let loadedGraphicsProfile: ArenaGraphicsProfile | null = null;
   let arenaPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   const scene = new THREE.Scene();
 
-  const ensureBattleRenderer = (): boolean => {
-    if(renderer) return true;
-    let created: THREE.WebGLRenderer | null = null;
-    try {
-      created = new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance',preserveDrawingBuffer:false});
-      isSoftwareGl=detectSoftwareGl(created);
-      arenaPixelRatio=isSoftwareGl?1:Math.min(window.devicePixelRatio||1,2);
-      created.setPixelRatio(arenaPixelRatio);
-      created.setSize(window.innerWidth,window.innerHeight);
-      created.toneMapping=THREE.ACESFilmicToneMapping;
-      created.toneMappingExposure=1.08;
-      created.shadowMap.enabled=!isSoftwareGl;
-      created.shadowMap.type=THREE.PCFSoftShadowMap;
+  const coarsePointer = window.matchMedia('(pointer:coarse)');
+  const currentGraphicsProfile = () => resolveArenaGraphicsProfile(graphicsPreference,isSoftwareGl,coarsePointer.matches);
+  function applyGraphicsProfile(created: THREE.WebGLRenderer, profile: ArenaGraphicsProfile): void {
+    const budget=arenaGraphicsBudget(profile,isSoftwareGl,window.innerWidth,window.innerHeight,window.devicePixelRatio||1);
+    arenaPixelRatio=budget.pixelRatio;
+    created.setPixelRatio(arenaPixelRatio);
+    created.setSize(window.innerWidth,window.innerHeight);
+    created.shadowMap.enabled=budget.shadows;
+    keyLight.castShadow=budget.shadows;
+    if(budget.environment&&!envTarget){
       const pmrem=new THREE.PMREMGenerator(created);
       const roomEnv=new RoomEnvironment();
       try{envTarget=pmrem.fromScene(roomEnv,0.04);scene.environment=envTarget.texture;}
       finally{roomEnv.dispose();pmrem.dispose();}
-      keyLight.castShadow=!isSoftwareGl;
-      arenaBursts.setPixelRatio(arenaPixelRatio);
-      canvasHost.appendChild(created.domElement);
+    }else if(!budget.environment&&envTarget){
+      scene.environment=null;envTarget.dispose();envTarget=null;
+    }
+    arenaBursts.setPixelRatio(arenaPixelRatio);
+    for(const rig of fighterRigs)rig.qiAura.setPixelRatio(arenaPixelRatio);
+    graphicsProfile=profile;
+    canvasHost.dataset.graphicsProfile=profile;
+    canvasHost.dataset.renderPixelRatio=String(arenaPixelRatio);
+    canvasHost.dataset.renderPixelCount=String(created.domElement.width*created.domElement.height);
+    canvasHost.dataset.terrainSegments=String(budget.terrainSegments);
+    canvasHost.dataset.shadowEnabled=String(budget.shadows);
+    canvasHost.dataset.environmentEnabled=String(budget.environment);
+  }
+  const ensureBattleRenderer = (): boolean => {
+    let created: THREE.WebGLRenderer | null = renderer;
+    try {
+      if(!created){
+        created=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance',preserveDrawingBuffer:false});
+        isSoftwareGl=detectSoftwareGl(created);
+        created.toneMapping=THREE.ACESFilmicToneMapping;
+        created.toneMappingExposure=1.08;
+        created.shadowMap.type=THREE.PCFSoftShadowMap;
+        canvasHost.appendChild(created.domElement);
+      }
+      const profile=currentGraphicsProfile();
+      if(!renderer||graphicsProfile!==profile)applyGraphicsProfile(created,profile);
       renderer=created;
       return true;
     } catch {
       envTarget?.dispose();envTarget=null;scene.environment=null;
-      created?.dispose();
-      created?.domElement.remove();
+      created?.dispose();created?.domElement.remove();renderer=null;graphicsProfile=null;
       return false;
     }
   };
@@ -190,6 +215,19 @@ export function mountArenaRuntime(
   const vfxMeshes = new Map<number, THREE.Mesh>();
   const spawnedVfxBurstIds = new Set<number>();
   const spawnedProjCastIds = new Set<number>();
+  let lastVisualPhase: ArenaMatchState['phase'] | null = null;
+  const clearRoundEffects = () => {
+    for(const mesh of projectileMeshes.values()){
+      projectilesGroup.remove(mesh);(mesh.material as THREE.Material).dispose();
+    }
+    for(const mesh of vfxMeshes.values()){
+      vfxGroup.remove(mesh);(mesh.material as THREE.Material).dispose();
+    }
+    projectileMeshes.clear();vfxMeshes.clear();
+    spawnedVfxBurstIds.clear();spawnedProjCastIds.clear();
+    arenaBursts.clear();
+    lastVisualPhase=null;
+  };
 
   const fighterRigs: ArenaDuelistRig[] = [];
 
@@ -237,7 +275,7 @@ export function mountArenaRuntime(
 
   const loadArenaMapVisuals = (mapId: ArenaMapId) => {
     if (!renderer || mode === 'lobby') return;
-    if (loadedMapId === mapId && currentMapHandle) return;
+    if (loadedMapId === mapId && currentMapHandle && loadedGraphicsProfile===graphicsProfile) return;
     if (currentMapHandle) {
       scene.remove(currentMapHandle.group);
       currentMapHandle.dispose();
@@ -250,7 +288,8 @@ export function mountArenaRuntime(
     keyLight.color.setHex(def.keyLightHex);
     rimLight.color.setHex(def.rimLightHex);
 
-    const handle=buildArenaMapScene(mapId);
+    const handle=buildArenaMapScene(mapId,graphicsProfile??'cinematic');
+    loadedGraphicsProfile=graphicsProfile;
     currentMapHandle=handle;
     scene.add(handle.group);
     loadedMapId=mapId;
@@ -985,6 +1024,7 @@ export function mountArenaRuntime(
     }
 
     clearMovement();
+    clearRoundEffects();
     hasPointerAim = false;
     mySlot = 0;
     activeRoom = null;
@@ -1005,6 +1045,7 @@ export function mountArenaRuntime(
 
     if (mode === 'lobby') {
       clearMovement();
+      clearRoundEffects();
       hasPointerAim = false;
       renderLobbyOverlay();
       return;
@@ -1341,6 +1382,13 @@ export function mountArenaRuntime(
             <!-- CENTER: SELECTABLE BATTLE MAPS -->
             <section class="arena-panel">
               <h2>Choose an arena</h2>
+              <label class="arena-graphics-label" for="arenaGraphicsPreference">Graphics quality</label>
+              <select id="arenaGraphicsPreference" class="arena-graphics-select">
+                <option value="auto" ${graphicsPreference==='auto'?'selected':''}>Auto (recommended)</option>
+                <option value="smooth" ${graphicsPreference==='smooth'?'selected':''}>Smooth</option>
+                <option value="cinematic" ${graphicsPreference==='cinematic'?'selected':''}>Cinematic</option>
+              </select>
+              <p class="arena-map-desc">Smooth reduces render resolution, terrain detail and effects. Both modes use PBR textures.</p>
               <div class="arena-map-list">
                 ${ARENA_MAP_ORDER.map((mid) => {
                   const m = ARENA_MAPS[mid];
@@ -1370,6 +1418,10 @@ export function mountArenaRuntime(
       const game=button.dataset.roomGame;
       if(game==='ttt'||game==='rps'||game==='battle'){roomGame=game;renderHud();}
     }));
+    hudLayer.querySelector<HTMLSelectElement>('#arenaGraphicsPreference')?.addEventListener('change',event=>{
+      graphicsPreference=parseArenaGraphicsPreference((event.currentTarget as HTMLSelectElement).value);
+      try{localStorage.setItem(ARENA_GRAPHICS_STORAGE_KEY,graphicsPreference);}catch{}
+    });
     hudLayer.querySelector<HTMLInputElement>('#arenaPublicRoom')?.addEventListener('change',event=>{publicRoomDraft=(event.currentTarget as HTMLInputElement).checked;});
     hudLayer.querySelector<HTMLInputElement>('#arenaServerUrlInput')?.addEventListener('input',event=>{serverAddressDraft=(event.currentTarget as HTMLInputElement).value;});
     hudLayer.querySelector<HTMLInputElement>('#arenaRoomChatInput')?.addEventListener('input',event=>{chatDraft=(event.currentTarget as HTMLInputElement).value;});
@@ -2366,14 +2418,7 @@ export function mountArenaRuntime(
     if (disposed) return;
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
-    renderer?.setSize(window.innerWidth, window.innerHeight);
-    const nextDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-    renderer?.setPixelRatio(nextDpr);
-    arenaPixelRatio=nextDpr;
-    arenaBursts.setPixelRatio(nextDpr);
-    for (const rig of fighterRigs) {
-      rig.qiAura.setPixelRatio(nextDpr);
-    }
+    if(renderer&&graphicsProfile)applyGraphicsProfile(renderer,graphicsProfile);
   };
 
   const onVisibility = () => { if (document.hidden) clearMovement(); };
@@ -2392,6 +2437,8 @@ export function mountArenaRuntime(
   sharedRingGeo.rotateX(-Math.PI / 2);
 
   function syncMatchVisuals(match: ArenaMatchState, dt: number, timeSec: number): void {
+    if(match.phase==='countdown'&&lastVisualPhase!=='countdown')clearRoundEffects();
+    lastVisualPhase=match.phase;
     loadArenaMapVisuals(match.mapId);
     ensureFighterRigCount(match.fighters.length);
     for (let i = 0; i < match.fighters.length; i += 1) {
@@ -2537,6 +2584,7 @@ export function mountArenaRuntime(
   let rafId = 0;
   const camTargetVec = new THREE.Vector3();
   const camPosVec = new THREE.Vector3();
+  let lastCameraFocusId = '';
   const nameplateProjVec = new THREE.Vector3();
 
   function updateOverheadNameplates(match: ArenaMatchState): void {
@@ -2584,7 +2632,7 @@ export function mountArenaRuntime(
 
     const elapsedMs = Math.max(0, nowMs - lastFrameMs);
     lastFrameMs = nowMs;
-    if(mode==='lobby') { practiceClockMatch=null; return; }
+    if(mode==='lobby') { practiceClockMatch=null; lastCameraFocusId=''; return; }
     if(!ensureBattleRenderer()||!renderer){
       if(activeRoom)sendWs({type:'leave_room'});
       activeRoom=null;localMatch=null;mode='lobby';writeStoredActiveArenaRoom(null);
@@ -2593,6 +2641,7 @@ export function mountArenaRuntime(
       return;
     }
     const timeSec = nowMs / 1000;
+    if(localMatch)loadArenaMapVisuals(localMatch.mapId);
 
     // Input and offline simulation run even on frames skipped by the GPU budget.
     if (localMatch) {
@@ -2685,8 +2734,19 @@ export function mountArenaRuntime(
       const camLookOpp = camFocus.alive ? findNearestHostile(localMatch, camFocus) : null;
       const lookMixX = camLookOpp ? camFocus.x * 0.82 + camLookOpp.x * 0.18 : camFocus.x;
       const lookMixZ = camLookOpp ? camFocus.z * 0.82 + camLookOpp.z * 0.18 : camFocus.z;
-      camPosVec.set(camFocus.x, camFocus.y + 16.5, camFocus.z + 21.5);
-      camera.position.lerp(camPosVec, 1 - Math.exp(-8 * frameDelta));
+      const preferred = arenaCameraTarget(localMatch.mapId,camFocus);
+      camPosVec.set(preferred.x,preferred.y,preferred.z);
+      const sightFocus={x:camFocus.x,y:camFocus.y+1.15,z:camFocus.z};
+      const focusKey=localMatch.mapId+'/'+camFocus.id;
+      if(lastCameraFocusId!==focusKey){
+        camera.position.copy(camPosVec);
+        lastCameraFocusId=focusKey;
+      }else{
+        camera.position.lerp(camPosVec,1-Math.exp(-8*frameDelta));
+        if(arenaCameraSightBlocked(localMatch.mapId,sightFocus,camera.position)) camera.position.copy(camPosVec);
+      }
+      const sightClear=String(!arenaCameraSightBlocked(localMatch.mapId,sightFocus,camera.position));
+      if(canvasHost.dataset.cameraSightClear!==sightClear)canvasHost.dataset.cameraSightClear=sightClear;
       camTargetVec.set(lookMixX, camFocus.y + 1.6, lookMixZ);
       camera.lookAt(camTargetVec);
       camera.updateMatrixWorld();
@@ -2711,6 +2771,7 @@ export function mountArenaRuntime(
       canvasHost.dataset.renderedPbrMap=loadedMapId??'';
       canvasHost.dataset.renderDrawCalls=String(renderer.info.render.calls);
       canvasHost.dataset.renderTriangles=String(renderer.info.render.triangles);
+      canvasHost.dataset.initialSpellBursts=String(arenaBursts.slots.filter(slot=>slot.active).length);
     }
   };
 

@@ -4,6 +4,7 @@ import { applyVfxConfigToAuraParams, getActiveVfxConfig } from '../vfxConfig.ts'
 import { ARENA_MAPS, arenaTerrainHeightAt, type ArenaObstacleDef } from './arenaMaps.ts';
 import { applyArenaSurface, batchArenaObstacles } from './arenaMaterials.ts';
 import type { ArenaFactionId, ArenaFighterState, ArenaMapId } from './arenaTypes.ts';
+import {arenaGraphicsBudget, type ArenaGraphicsProfile} from './arenaGraphics.ts';
 
 const ZERO_LOCAL_ANCHOR = [new THREE.Vector3(0, 0.08, 0)] as const;
 
@@ -634,7 +635,8 @@ function createObstacleMesh(
  * instanced skeleton graveyards (skulls, ribcages, crossed femurs), tombstones,
  * perimeter crypt markers, and atmospheric motes.
  */
-export function buildArenaMapScene(mapId: ArenaMapId): ArenaMapSceneHandle {
+export function buildArenaMapScene(mapId: ArenaMapId, profile: ArenaGraphicsProfile = 'cinematic'): ArenaMapSceneHandle {
+  const budget=arenaGraphicsBudget(profile,false,1,1,1);
   const map = ARENA_MAPS[mapId];
   const group = new THREE.Group();
   const textures: THREE.Texture[] = [];
@@ -643,7 +645,7 @@ export function buildArenaMapScene(mapId: ArenaMapId): ArenaMapSceneHandle {
   // 1. Displaced Arena Terrain Field
   let disposed=false;
   const terrainSize = map.arenaRadius * 2.55;
-  const segs = 112;
+  const segs = budget.terrainSegments;
   const terrainGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, segs, segs);
   terrainGeo.rotateX(-Math.PI / 2);
 
@@ -817,8 +819,9 @@ export function buildArenaMapScene(mapId: ArenaMapId): ArenaMapSceneHandle {
 
   // 6. Floating Atmospheric Embers / Soul Wisps
   const pRand = seededRand(55129);
-  const pPositions = new Float32Array(map.particleCount * 3);
-  for (let i = 0; i < map.particleCount; i += 1) {
+  const particleCount = Math.ceil(map.particleCount * budget.particleFraction);
+  const pPositions = new Float32Array(particleCount * 3);
+  for (let i = 0; i < particleCount; i += 1) {
     const a = pRand() * Math.PI * 2;
     const rad = Math.sqrt(pRand()) * map.arenaRadius;
     pPositions[i * 3] = Math.cos(a) * rad;

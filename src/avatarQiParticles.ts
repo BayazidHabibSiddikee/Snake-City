@@ -315,7 +315,7 @@ export class QiAuraParticleSystem {
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
-        uPixelRatio: { value: Math.max(1, Math.min(2, pixelRatio)) },
+        uPixelRatio: { value: Math.max(0.1, Math.min(2, pixelRatio)) },
         uTrailPoints: { value: this.trailUniformArray },
         uTrailCount: { value: 1 },
         uHumanBlend: { value: 0 },
@@ -345,7 +345,7 @@ export class QiAuraParticleSystem {
   }
 
   public setPixelRatio(pixelRatio: number): void {
-    this.material.uniforms.uPixelRatio.value = Math.max(1, Math.min(2, pixelRatio));
+    this.material.uniforms.uPixelRatio.value = Math.max(0.1, Math.min(2, pixelRatio));
   }
 
   public update(params: QiAuraUpdateParams): void {
@@ -544,7 +544,7 @@ export class ElementalSpellBurstSystem {
   constructor(pixelRatio = 1, poolSize = 10, particlesPerBurst = 144) {
     this.group = new THREE.Group();
     this.group.name = 'elementalSpellBurstGroup';
-    this.pixelRatio = Math.max(1, Math.min(2, pixelRatio));
+    this.pixelRatio = Math.max(0.1, Math.min(2, pixelRatio));
     this.particlesPerBurst = particlesPerBurst;
     this.slots = [];
 
@@ -600,7 +600,7 @@ export class ElementalSpellBurstSystem {
   }
 
   public setPixelRatio(pixelRatio: number): void {
-    this.pixelRatio = Math.max(1, Math.min(2, pixelRatio));
+    this.pixelRatio = Math.max(0.1, Math.min(2, pixelRatio));
     for (const slot of this.slots) {
       slot.material.uniforms.uPixelRatio.value = this.pixelRatio;
     }
@@ -709,6 +709,16 @@ export class ElementalSpellBurstSystem {
         continue;
       }
       slot.material.uniforms.uTime.value = slot.age;
+    }
+  }
+
+  /** Recycle active effects without reallocating the GPU pool between rounds. */
+  public clear(): void {
+    for (const slot of this.slots) {
+      slot.active = false;
+      slot.age = 0;
+      slot.points.visible = false;
+      slot.material.uniforms.uTime.value = 0;
     }
   }
 

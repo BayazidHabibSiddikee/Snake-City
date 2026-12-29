@@ -123,6 +123,13 @@ describe('Dynamic Avatar Qi Aura & Elemental Spell Burst GPU Systems', () => {
     }
     assert.equal(bursts.slots.every((s) => !s.active && !s.points.visible), true);
 
+    bursts.spawn({x:1,y:1,z:1,style:'flame_lotus'});
+    bursts.setPixelRatio(.75);
+    assert.equal(bursts.slots[0].material.uniforms.uPixelRatio.value,.75);
+    bursts.clear();
+    assert.ok(bursts.slots.every(slot=>!slot.active&&!slot.points.visible));
+    bursts.spawn({x:2,y:2,z:2,style:'jade_qi'});
+    assert.ok(bursts.slots[0].active,'pool is reusable after clearing');
     bursts.dispose();
   });
 

@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+const endpoint=process.env.SPATIAL_CDP_URL||'http://127.0.0.1:9228';
+const base=process.env.SPATIAL_TEST_URL||'http://127.0.0.1:4197';
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const target=(await(await fetch(endpoint+'/json/list')).json()).find(t=>t.type==='page');assert(target);
+const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
+let id=0;const calls=new Map();ws.onmessage=event=>{const m=JSON.parse(event.data);if(m.id){const c=calls.get(m.id);if(c){calls.delete(m.id);m.error?c.reject(Error(JSON.stringify(m.error))):c.resolve(m.result);}}};
+const call=(method,params={})=>new Promise((resolve,reject)=>{calls.set(++id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+const wait=async(expression,timeout=45000)=>{const end=Date.now()+timeout;while(Date.now()<end){if(await evaluate(expression))return;await sleep(100);}throw Error('timeout '+expression+'; '+await evaluate('document.body.innerText.slice(-1200)'));};
+const click=s=>evaluate(`document.querySelector(${JSON.stringify(s)}).click()`);
+const metrics=[];
+try{
+ await call('Page.enable');
+ await call('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
+ await call('Page.navigate',{url:base+'/?mode=arena'});
+ await wait('!!document.querySelector("#arenaSoloPracticeBtn")');
+ assert.equal(await evaluate('document.querySelectorAll(".arena-webgl-host canvas").length'),0);
+ for(const [map,quality] of [['crimson_graveyard','smooth'],['soul_foundry','smooth'],['frost_grave_ridge','smooth'],['bloodstone_ruins','smooth'],['crimson_graveyard','cinematic']]){
+  if(!await evaluate('document.querySelector("[data-lobby-section=fighters]").open'))await click('[data-lobby-section="fighters"] summary');
+  await evaluate(`(()=>{const e=document.querySelector('#arenaGraphicsPreference');e.value=${JSON.stringify(quality)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await click('[data-map-pick="'+map+'"]');
+  const opened=Date.now();
+  await click('#arenaSoloPracticeBtn');
+  await wait(`document.querySelector('.arena-webgl-host').dataset.renderedPbrMap===${JSON.stringify(map)}`);
+  const diagnostic=await evaluate(`(()=>{const d=document.querySelector('.arena-webgl-host').dataset;return {map:d.arenaMap,pbr:d.pbrStatus,before:+d.staticMeshesBefore,after:+d.staticMeshesAfter,drawCalls:+d.renderDrawCalls,triangles:+d.renderTriangles, quality:d.graphicsProfile, pixels:+d.renderPixelCount, terrain:+d.terrainSegments, environment:d.environmentEnabled,clear:d.cameraSightClear,initialSpellBursts:+d.initialSpellBursts}})()`);
+  diagnostic.readyMs=Date.now()-opened;
+  assert.equal(diagnostic.quality,quality);
+  assert.equal(diagnostic.clear,'true');
+  assert.equal(diagnostic.initialSpellBursts,0,'old rounds may not leak particles into a new map');
+  assert.equal(diagnostic.terrain,quality==='smooth'?56:112);
+  assert.equal(diagnostic.environment,quality==='smooth'?'false':'true');
+  assert.equal(diagnostic.pbr,'ready');assert.equal(diagnostic.map,map);
+  assert.ok(diagnostic.before>diagnostic.after&&diagnostic.after<=5);
+  assert.ok(diagnostic.drawCalls>0&&diagnostic.triangles>0);
+  const requests=await evaluate(`performance.getEntriesByType('resource').filter(e=>e.name.includes('/assets/arena-pbr/')).map(e=>e.name)`);
+  assert.ok(requests.some(url=>url.includes(map+'-normal.png')));
+  metrics.push(diagnostic);
+  const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile('/tmp/snake-camera-'+map+'-'+quality+'.png',Buffer.from(shot.data,'base64'));
+  await click('#arenaLeaveCombatBtn');await wait('!!document.querySelector("#arenaSoloPracticeBtn")');
+ }
+ const low=metrics[0],high=metrics.at(-1);
+ assert.ok(low.pixels < high.pixels && low.triangles < high.triangles);
+ await call('Page.navigate',{url:base+'/?mode=arena'});
+ await wait('!!document.querySelector("#arenaGraphicsPreference")');
+ assert.equal(await evaluate('document.querySelector("#arenaGraphicsPreference").value'),'cinematic');
+ await evaluate("localStorage.setItem('snakecity.arena.graphics.v1','auto')");
+ console.log(JSON.stringify({metrics,notes:'Actual local Chromium software WebGL, all four maps in Smooth and Crimson in Cinematic. GPU surface pixels and triangle counts are actual rendering workloads; wall-clock readiness depends on shader caches and is not a device FPS benchmark.'},null,2));
+}finally{ws.close();}
