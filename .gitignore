@@ -7,3 +7,6 @@ coverage/
 *.zip
 .env*
 !.env.example
+
+# Generated from pinned npm OCR dependencies at build/dev time
+/public/assets/ocr/v7/

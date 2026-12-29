@@ -26,11 +26,15 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "test": "node --test firestore.rules.test.ts tests/*.test.mjs tests/*.test.ts"
+    "test": "node --test firestore.rules.test.ts tests/*.test.mjs tests/*.test.ts",
+    "predev": "node scripts/prepare-ocr-assets.mjs",
+    "prebuild": "node scripts/prepare-ocr-assets.mjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^3.6.1",
+    "@tesseract.js-data/ben": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "@types/express": "^5.0.6",
     "@types/sql.js": "^1.16.1",
     "@types/ws": "^8.18.2",
@@ -46,6 +50,7 @@
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "sql.js": "^1.17.0",
+    "tesseract.js": "7.0.0",
     "three": "~0.186.0",
     "tsx": "^4.23.16",
     "undici": "^7.30.5",

@@ -19538,3 +19538,9 @@ button:active {
   .bt-reader-toolbar .bt-reader-options { flex:1 1 100%; }
 }
 .bt-reader-study > * { flex-shrink:0; }
+.bt-study-ocr { display:flex; flex-direction:column; gap:7px; }
+.bt-study-ocr label { font-size:12px; color:#52675c; }
+.bt-study-ocr textarea { min-height:100px; }
+.bt-study-ocr .bt-row-btns { flex-wrap:wrap; }
+.bt-study-ocr > p { font-size:12px; line-height:1.4; margin:0; color:#52675c; }
+.bt-study-ocr .bt-row-btns select { flex:1 1 95px; max-width:100%; }

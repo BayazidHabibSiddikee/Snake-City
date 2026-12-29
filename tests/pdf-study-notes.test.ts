@@ -38,6 +38,7 @@ test('local passage search handles Unicode and only returns actual source excerp
   assert.equal(rankPdfPagePassages(1,page,'photosynthesis').length,0);
   assert.equal(rankPdfPagePassages(1,page,'ত্বরণ')[0].page,1);
   assert.deepEqual(passageQueryTerms('what is the'),[]);
+  assert.deepEqual(passageQueryTerms('বাংলা ভাষা'),['বাংলা','ভাষা']);
   assert.deepEqual(pdfPassagePageRange(100,120,'page'),[100]);
   assert.equal(pdfPassagePageRange(100,120,'nearby').length,50);
   assert.equal(pdfPassagePageRange(100,120,'nearby').at(-1),120);

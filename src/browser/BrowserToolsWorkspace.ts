@@ -1,6 +1,7 @@
 import { ASSISTANT_URLS, requestAssistantHandoff } from './assistantHandoff';
 import { readerRasterScale, readerThumbnailPages, ReaderTextCache, PDF_THUMB_MAX_PIXELS, PDF_THUMB_MAX_EDGE } from './pdfReaderBudget';
 import { buildPdfAssistantExcerpt } from './pdfAssistantText';
+import {PdfOcrSessionCache,pdfOcrLanguage,pdfOcrRasterScale,recognizePdfPage,type PdfOcrLanguage} from './pdfOcr';
 import {emptyPdfStudyRecord,pdfStudyStorageKey,parsePdfStudyRecord,updatePdfStudyNote,togglePdfStudyBookmark,exportPdfStudyNotes,pdfPassagePageRange,rankPdfPagePassages,passageQueryTerms,MAX_NOTE_LENGTH,type PdfStudyRecord,type PdfPassage} from './pdfStudyNotes';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -289,6 +290,12 @@ export class BrowserToolsWorkspace {
   private readerStudyTimer:number|null=null;
   private readonly flushPdfStudyOnHide=()=>this.flushPdfStudy();
   private readerStudyStatus='Notes stay on this device.';
+  private readerOcrCache=new PdfOcrSessionCache();
+  private readerOcrLanguage:PdfOcrLanguage='eng';
+  private readerOcrJob:{controller:AbortController;page:number;doc:PDFDocumentProxy}|null=null;
+  private readerOcrStatus='';
+  private readerOcrStatusPage=0;
+  private readerOcrRenderTask:RenderTask|null=null;
   private readerPassageSeq=0;
   private readerPassageQuery='';
   private readerPassageScope:'page'|'nearby'='page';
@@ -770,7 +777,7 @@ export class BrowserToolsWorkspace {
     ];
 
     this.flushPdfStudy();
-    if(this.activeTool!=='pdf-reader'){this.readerPassageSeq++;}
+    if(this.activeTool!=='pdf-reader'){this.readerPassageSeq++;this.cancelReaderOcr();}
     this.cancelReaderPaint();
     this.host.querySelector('#btWorkspaceRoot')?.classList.toggle('is-reading', this.activeTool === 'pdf-reader');
     const primaryTools = ['overview','pdf-reader','doc-reader','ocrianano'];
@@ -4823,6 +4830,9 @@ export class BrowserToolsWorkspace {
 
   private async loadPdfIntoReader(name: string, bytes: Uint8Array, password?: string): Promise<void> {
     this.flushPdfStudy();
+    this.cancelReaderOcr();
+    this.readerOcrCache.clear();
+    this.readerOcrStatus='';this.readerOcrStatusPage=0;
     this.readerStudy=emptyPdfStudyRecord();
     this.readerStudyKey=null;
     this.readerStudyStatus='Notes stay in this session.';
@@ -4977,6 +4987,7 @@ export class BrowserToolsWorkspace {
           ? '0 matches'
           : '';
 
+    if(this.readerOcrJob&&this.readerOcrJob.page!==this.readerPageNum)this.cancelReaderOcr();
     if(this.readerStudy.lastPage!==this.readerPageNum){
       this.readerStudy.lastPage=this.readerPageNum;
       this.readerStudyDirty=true;
@@ -5058,7 +5069,7 @@ export class BrowserToolsWorkspace {
             <button type="button" class="bt-mini-btn" data-ai-assistant="Gemini" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Ask Gemini</button>
             <button type="button" class="bt-mini-btn" data-ai-assistant="Copilot" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Ask Copilot</button>
             <button type="button" class="bt-mini-btn" id="btReaderShareSelectionBtn" ${!this.readerAllowCopy ? 'disabled title="Text sharing is restricted by PDF permissions"' : ''}>Copy for AI</button>
-            <details class="bt-ai-help"><summary>How AI sharing works</summary><p>Choose the current page or document text. Ask prepares that text for the bridge or copies it. Long documents are truncated; scanned images may not have readable text. Open your assistant, insert or paste the text, then review and send. Sign-in and free-tier limits depend on the provider.</p><p><a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT</a> · <a href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Open Gemini</a> · <a href="https://copilot.microsoft.com/" target="_blank" rel="noopener noreferrer">Open Copilot</a></p></details>
+            <details class="bt-ai-help"><summary>How AI sharing works</summary><p>Choose the current page or document text. Ask prepares that text for the bridge or copies it. Long documents are truncated; recognize scanned pages in Study before sharing. Open your assistant, insert or paste the text, then review and send. Sign-in and free-tier limits depend on the provider.</p><p><a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT</a> · <a href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Open Gemini</a> · <a href="https://copilot.microsoft.com/" target="_blank" rel="noopener noreferrer">Open Copilot</a></p></details>
           </div>
 </section>
         </div>
@@ -5089,6 +5100,8 @@ export class BrowserToolsWorkspace {
             <small id="btStudyStatus" role="status">${this.escapeHtml(this.readerStudyStatus)}</small>
             <div class="bt-study-bookmarks" id="btStudyBookmarks">${this.renderPdfStudyBookmarks()}</div>
             <button type="button" class="bt-mini-btn" id="btStudyExport">Export notes (.txt)</button>
+            <hr>
+            <section id="btStudyOcr" class="bt-study-ocr">${this.renderPdfOcrMarkup()}</section>
             <hr>
             <strong>Find relevant passages</strong>
             <p class="bt-muted-copy">Local text matching, not an AI-generated answer. No document is uploaded.</p>
@@ -5151,6 +5164,83 @@ export class BrowserToolsWorkspace {
     }
   }
 
+  private renderPdfOcrMarkup():string{
+    if(!this.readerAllowCopy)return '<strong>Scanned page OCR</strong><p>Text extraction is restricted by this PDF.</p>';
+    const result=this.readerOcrCache.get(this.readerPageNum);
+    const busy=this.readerOcrJob!==null;
+    const status=this.readerOcrStatusPage===this.readerPageNum?this.readerOcrStatus:'Recognize printed text from this page on your device.';
+    return `<strong>Scanned page OCR</strong><p>Printed English / বাংলা · runs on your device. Review results; handwriting and formula OCR are not supported.</p>
+      <div class="bt-row-btns"><select id="btOcrLanguage" aria-label="OCR language" ${busy?'disabled':''}>
+      <option value="eng" ${this.readerOcrLanguage==='eng'?'selected':''}>English</option>
+      <option value="ben" ${this.readerOcrLanguage==='ben'?'selected':''}>বাংলা</option>
+      <option value="eng+ben" ${this.readerOcrLanguage==='eng+ben'?'selected':''}>English + বাংলা</option></select>
+      <button type="button" class="bt-mini-btn" data-ocr-action="recognize" ${busy?'disabled':''}>Recognize page</button>
+      ${busy?'<button type="button" class="bt-mini-btn" data-ocr-action="cancel">Cancel</button>':''}</div>
+      <small id="btOcrStatus" role="status">${this.escapeHtml(status)}</small>
+      ${result?`<label for="btOcrText">Recognized text · engine confidence ${Math.round(result.confidence)}%</label><textarea id="btOcrText" maxlength="100000" aria-label="Review recognized text">${this.escapeHtml(result.text)}</textarea><button type="button" class="bt-mini-btn" data-ocr-action="apply" ${busy?'disabled':''}>Use reviewed text</button>`:''}`;
+  }
+
+  private refreshReaderOcr():void{
+    const region=this.stageEl.querySelector('#btStudyOcr');
+    if(region)region.innerHTML=this.renderPdfOcrMarkup();
+  }
+
+  private cancelReaderOcr():void{
+    const job=this.readerOcrJob;
+    if(!job)return;
+    this.readerOcrJob=null;job.controller.abort();
+    this.readerOcrRenderTask?.cancel();this.readerOcrRenderTask=null;
+    this.readerOcrStatusPage=job.page;this.readerOcrStatus='Recognition canceled.';
+    if(!this.destroyed)this.refreshReaderOcr();
+  }
+
+  private async runReaderOcr():Promise<void>{
+    const doc=this.readerPdfDoc;
+    if(!doc||!this.readerAllowCopy||this.readerOcrJob)return;
+    const pageNum=this.readerPageNum,rotation=this.readerRotation,language=this.readerOcrLanguage;
+    const controller=new AbortController();
+    const job={doc,page:pageNum,controller};
+    this.readerOcrJob=job;
+    this.readerOcrStatusPage=pageNum;this.readerOcrStatus='Preparing page image…';this.refreshReaderOcr();
+    const valid=()=>!this.destroyed&&this.readerOcrJob===job&&this.readerPdfDoc===doc&&this.readerPageNum===pageNum&&!controller.signal.aborted&&this.readerAllowCopy;
+    let canvas:HTMLCanvasElement|null=null;
+    try{
+      const page=await doc.getPage(pageNum);
+      if(!valid())return;
+      const rotate=(page.rotate+rotation)%360;
+      const base=page.getViewport({scale:1,rotation:rotate});
+      const vp=page.getViewport({scale:pdfOcrRasterScale(base.width,base.height),rotation:rotate});
+      canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.floor(vp.width));canvas.height=Math.max(1,Math.floor(vp.height));
+      const ctx=canvas.getContext('2d');if(!ctx)throw Error('PDF raster unavailable');
+      const task=page.render({canvas,canvasContext:ctx,viewport:vp,background:'#ffffff'});
+      this.readerOcrRenderTask=task;
+      try{await task.promise;}finally{if(this.readerOcrRenderTask===task)this.readerOcrRenderTask=null;}
+      if(!valid())return;
+      const blob=await new Promise<Blob|null>(resolve=>canvas!.toBlob(resolve,'image/png'));
+      if(!valid())return;
+      if(!blob)throw Error('Could not prepare page image');
+      canvas.width=canvas.height=1;canvas=null;
+      const bytes=await blob.arrayBuffer();
+      if(!valid())return;
+      const result=await recognizePdfPage(bytes,language,controller.signal,(status,progress)=>{
+        if(!valid())return;
+        const value=Number.isFinite(progress)?` ${Math.round(Math.max(0,Math.min(1,progress))*100)}%`:'';
+        this.readerOcrStatus=`${status}${value}`;
+        const el=this.stageEl.querySelector('#btOcrStatus');if(el)el.textContent=this.readerOcrStatus;
+      });
+      if(!valid())return;
+      if(result.text.trim()){
+        this.readerOcrCache.set(pageNum,{...result,text:result.text.trim()});
+        this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Recognized page is ready. Find relevant passages now.';
+        this.readerOcrStatus='Recognition complete. Review the text before using it.';
+      }else this.readerOcrStatus='No readable printed text recognized. Try the correct language or a clearer scan.';
+    }catch(error){if(valid())this.readerOcrStatus=error instanceof Error?error.message:'Local recognition failed.';}
+    finally{
+      if(canvas)canvas.width=canvas.height=1;
+      if(this.readerOcrJob===job){this.readerOcrJob=null;this.refreshReaderOcr();this.refreshPdfStudyResults();}
+    }
+  }
+
   private flushPdfStudy():void{
     if(this.readerStudyTimer!==null){window.clearTimeout(this.readerStudyTimer);this.readerStudyTimer=null;}
     if(!this.readerStudyDirty)return;
@@ -5175,7 +5265,7 @@ export class BrowserToolsWorkspace {
 
   private renderPdfPassages():string{
     if(!this.readerAllowCopy)return '<small>Text extraction is restricted by this PDF.</small>';
-    return `<small>${this.escapeHtml(this.readerPassageStatus)}</small>`+this.readerPassageResults.map(r=>`<button type="button" class="bt-study-passage" data-study-page="${r.page}"><strong>Page ${r.page}</strong><span>${this.escapeHtml(r.text)}</span></button>`).join('');
+    return `<small>${this.escapeHtml(this.readerPassageStatus)}</small>`+this.readerPassageResults.map(r=>`<button type="button" class="bt-study-passage" data-study-page="${r.page}"><strong>Page ${r.page}${this.readerOcrCache.get(r.page)?' · OCR':''}</strong><span>${this.escapeHtml(r.text)}</span></button>`).join('');
   }
 
   private refreshPdfStudyResults():void{
@@ -5215,10 +5305,22 @@ export class BrowserToolsWorkspace {
       this.triggerDownload(`${stripFileExtension(this.readerPdfName)}-notes.txt`,new TextEncoder().encode(exportPdfStudyNotes(this.readerPdfName,this.readerStudy)),'text/plain;charset=utf-8');
     });
     this.stageEl.querySelector('.bt-reader-study')?.addEventListener('click',e=>{
+      const action=(e.target as HTMLElement).closest<HTMLElement>('[data-ocr-action]')?.dataset.ocrAction;
+      if(action==='recognize'){void this.runReaderOcr();return;}
+      if(action==='cancel'){this.cancelReaderOcr();return;}
+      if(action==='apply'){
+        const text=this.stageEl.querySelector<HTMLTextAreaElement>('#btOcrText')?.value??'';
+        const result=this.readerOcrCache.get(this.readerPageNum);
+        if(result){this.readerOcrCache.set(this.readerPageNum,{...result,text});this.readerOcrStatus='Reviewed text is ready for local search and copy.';this.readerOcrStatusPage=this.readerPageNum;this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Press Find to search updated text.';this.refreshPdfStudyResults();this.refreshReaderOcr();}
+        return;
+      }
       const target=(e.target as HTMLElement).closest<HTMLButtonElement>('[data-study-page]');
       if(!target)return;
       const page=Number(target.dataset.studyPage);
       if(Number.isSafeInteger(page)&&page>=1&&page<=this.readerTotalPages){this.readerPageNum=page;this.render();}
+    });
+    this.stageEl.querySelector('.bt-reader-study')?.addEventListener('change',e=>{
+      if((e.target as HTMLElement)?.id==='btOcrLanguage')this.readerOcrLanguage=pdfOcrLanguage((e.target as HTMLSelectElement).value);
     });
     const query=this.stageEl.querySelector<HTMLInputElement>('#btStudyQuery');
     query?.addEventListener('input',()=>{this.readerPassageQuery=query.value;this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Press Find to search for passages.';this.refreshPdfStudyResults();});
@@ -5253,7 +5355,7 @@ export class BrowserToolsWorkspace {
     }
     if(!valid())return;
     this.readerPassageResults=results;
-    this.readerPassageStatus=results.length?`Found ${results.length} matching excerpt(s) in pages ${pages[0]}–${pages.at(-1)}. Select one to open its page.`:readable?`No matching terms in pages ${pages[0]}–${pages.at(-1)}. Try a different term.`:'No readable text in the selected pages. Scanned PDF OCR is not available here.';
+    this.readerPassageStatus=results.length?`Found ${results.length} matching excerpt(s) in pages ${pages[0]}–${pages.at(-1)}. Select one to open its page.`:readable?`No matching terms in pages ${pages[0]}–${pages.at(-1)}. Try a different term.`:'No readable text in the selected pages. Recognize a scanned page in Study first.';
     this.refreshPdfStudyResults();
   }
 
@@ -5263,7 +5365,7 @@ export class BrowserToolsWorkspace {
       button.addEventListener('click',()=>{
         const panel=button.dataset.readerPanel as 'search'|'more'|'ai'|'study';
         this.readerPanel=this.readerPanel===panel?null:panel;
-        if(this.readerPanel!=='study'){this.readerPassageSeq++;if(this.readerPassageStatus.startsWith('Searching'))this.readerPassageStatus='Search stopped. Press Find to try again.';this.flushPdfStudy();}
+        if(this.readerPanel!=='study'){this.cancelReaderOcr();this.readerPassageSeq++;if(this.readerPassageStatus.startsWith('Searching'))this.readerPassageStatus='Search stopped. Press Find to try again.';this.flushPdfStudy();}
         this.stageEl.querySelectorAll<HTMLButtonElement>('[data-reader-panel]').forEach(btn=>btn.setAttribute('aria-expanded',String(btn.dataset.readerPanel===this.readerPanel)));
         this.stageEl.querySelectorAll<HTMLElement>('[data-reader-options]').forEach(section=>section.hidden=section.dataset.readerOptions!==this.readerPanel);
         if(this.readerPanel==='search') this.stageEl.querySelector<HTMLInputElement>('#btReaderSearchInp')?.focus();
@@ -5300,6 +5402,7 @@ export class BrowserToolsWorkspace {
       this.render();
     });
     this.stageEl.querySelector('#btReaderRotBtn')?.addEventListener('click', () => {
+      this.cancelReaderOcr();
       this.readerRotation = (this.readerRotation + 90) % 360;
       this.render();
     });
@@ -5367,7 +5470,7 @@ export class BrowserToolsWorkspace {
         try {
           const text = (useSelection ? window.getSelection()?.toString().trim() : '') || await getText();
           if (!text.trim()) {
-            this.setStatus('No readable text found. For a scanned PDF, upload the original file to the assistant.', 'error');
+            this.setStatus('No readable text found. In PDF Study, recognize scanned pages locally first.', 'error');
             return;
           }
           const handedOff = await requestAssistantHandoff({ assistant, documentName, format, text });
@@ -5433,7 +5536,8 @@ export class BrowserToolsWorkspace {
       const page = await this.readerPdfDoc.getPage(this.readerPageNum);
       if (seq !== this.readerRenderSeq || this.destroyed) return;
 
-      const baseVp = page.getViewport({ scale: 1, rotation: this.readerRotation });
+      const rotation=(page.rotate+this.readerRotation)%360;
+      const baseVp = page.getViewport({ scale: 1, rotation });
       let scale = typeof this.readerZoom === 'number' ? this.readerZoom : 1;
       if (this.readerZoom === 'fit') {
         const style=getComputedStyle(viewportEl);
@@ -5441,7 +5545,7 @@ export class BrowserToolsWorkspace {
         scale = Math.min(2.4, availW / baseVp.width);
       }
 
-      const vp = page.getViewport({ scale, rotation: this.readerRotation });
+      const vp = page.getViewport({ scale, rotation });
       const dpr = readerRasterScale(vp.width,vp.height,Math.min(2,window.devicePixelRatio||1));
       canvas.width = Math.max(1, Math.floor(vp.width * dpr));
       canvas.height = Math.max(1, Math.floor(vp.height * dpr));
@@ -5500,12 +5604,14 @@ export class BrowserToolsWorkspace {
       if (this.destroyed || this.readerPdfDoc !== document) throw new Error('Document changed');
       const text = await this.extractPageTextCached(page);
       if (this.destroyed || this.readerPdfDoc !== document) throw new Error('Document changed');
-      return text;
+      return this.readerOcrCache.get(page)?'[OCR approximation: review against original page]\n'+text:text;
     });
   }
 
   private async extractPageTextCached(pageNum: number): Promise<string> {
     if (!this.readerPdfDoc) return '';
+    const ocr=this.readerAllowCopy?this.readerOcrCache.get(pageNum):undefined;
+    if(ocr)return ocr.text;
     const cached = this.readerPageTexts.get(pageNum);
     if (cached !== undefined) return cached;
     const document=this.readerPdfDoc;
@@ -7943,6 +8049,8 @@ export class BrowserToolsWorkspace {
 
   public destroy(): void {
     this.flushPdfStudy();
+    this.cancelReaderOcr();
+    this.readerOcrCache.clear();
     window.removeEventListener('pagehide',this.flushPdfStudyOnHide);
     this.readerPassageSeq++;
     this.readerLoadSeq++;

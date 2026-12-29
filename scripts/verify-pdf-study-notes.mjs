@@ -77,6 +77,7 @@ try{
  await wait('document.querySelector(".bt-reader-filename")?.textContent.includes("protected.pdf")');
  await click('[data-reader-panel="study"]');
  assert.equal(await evaluate('document.querySelector("#btStudyQuery").disabled'),true);
+ assert.equal(await evaluate('!!document.querySelector("[data-ocr-action=recognize]")'),false);
  await setInput('#btStudyNote','Protected session note');await sleep(400);
  assert.equal(await evaluate('Object.keys(localStorage).filter(x=>x.startsWith("snakecity.pdf-study.v1.")).length'),keys);
  assert.ok(await evaluate('document.querySelector("#btStudyStatus").textContent.toLowerCase().includes("session")'));

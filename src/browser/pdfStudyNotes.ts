@@ -51,7 +51,7 @@ export function exportPdfStudyNotes(name:string,record:PdfStudyRecord):string{
 
 export interface PdfPassage {page:number;text:string;score:number}
 const STOP=new Set('a an the of in on at to is are was were what which who when how why does do did can could would should and or for from with about explain tell me this that it i you please'.split(' '));
-function words(text:string):string[]{return (text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]);}
+function words(text:string):string[]{return (text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)??[]);}
 export function passageQueryTerms(query:string):string[]{return [...new Set(words(query.slice(0,240)).filter(t=>!STOP.has(t)))].slice(0,16);}
 export function rankPdfPagePassages(page:number,text:string,query:string):PdfPassage[]{
   const terms=passageQueryTerms(query);if(!terms.length)return [];
