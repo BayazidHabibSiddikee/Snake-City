@@ -19204,3 +19204,48 @@ button:active {
 }
 
 .bt-reader-share-scope { display: inline-flex; align-items: center; gap: 6px; color: #315640; font-size: 12px; font-weight: 700; }
+
+/* Spatial workspace: CSS perspective supplies the room without keeping a second
+   3D renderer or any hidden website alive. The selected screen remains flat for
+   legibility and real Chromium input when opened. */
+.spatial-entry { border-color: #8cd3b9 !important; background: #254c3f !important; color: #ecfff8 !important; }
+.spatial-enabled .sbs-viewport-wrap { min-height: 0; background: #111f1c; }
+.spatial-room { position: absolute; inset: 0; overflow: auto; isolation: isolate; background: radial-gradient(ellipse at 50% 20%, #304f4c 0%, #122b2b 42%, #071513 85%); color: #f1fbf6; }
+.spatial-room.hidden { display: none; }
+.spatial-ceiling, .spatial-floor { position: absolute; inset: 0; pointer-events: none; z-index: -1; }
+.spatial-ceiling { background: repeating-linear-gradient(90deg, transparent 0 12%, #b2f5df10 12% 12.3%), linear-gradient(180deg, #83c9bc1f, transparent 30%); clip-path: polygon(0 0,100% 0,74% 34%,26% 34%); }
+.spatial-floor { background: repeating-linear-gradient(90deg, #63a99b29 0 1px,transparent 1px 11%), repeating-linear-gradient(0deg, #53978c2b 0 1px,transparent 1px 17%); transform: perspective(390px) rotateX(65deg) scale(2.3, 1.4); transform-origin: 50% 100%; top: 62%; opacity: .75; }
+.spatial-room-content { max-width: 1480px; margin: auto; padding: clamp(18px, 4vw, 52px); position: relative; }
+.spatial-room-header { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 20px; padding-bottom: 24px; border-bottom: 1px solid #b4f6db30; }
+.spatial-eyebrow { font-size: 11px; letter-spacing: .19em; font-weight: 800; color: #a7dfcb; margin: 0 0 8px; }
+.spatial-room-header h1 { font-size: clamp(30px, 5vw, 55px); line-height: 1.05; margin: 0; letter-spacing: -.05em; font-weight: 800; }
+.spatial-room-header p:not(.spatial-eyebrow) { color: #b5d1c8; margin: 8px 0 0; font-size: 14px; }
+.spatial-room-actions { display: flex; gap: 9px; flex-wrap: wrap; align-items: center; }
+.spatial-room-actions span { padding: 7px 12px; border: 1px solid #5caa8f77; border-radius: 100px; background: #0e231e; color: #b1f4d5; font-size: 12px; }
+.spatial-wall { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px),1fr)); gap: clamp(12px, 2vw, 22px); padding: 30px 6px 42px; perspective: 1100px; }
+.spatial-screen { min-width: 0; min-height: 174px; display: flex; flex-direction: column; align-items: flex-start; position: relative; overflow: hidden; color: #edf9f4; text-align: left; font: inherit; padding: 15px; cursor: pointer; background: linear-gradient(145deg,#1e3533,#101d1c 75%); border: 1px solid #8bc8b86b; border-radius: 11px; box-shadow: 0 14px 0 -7px #0a1815, 0 17px 26px #0006, inset 0 1px #ffffff15; transform: rotateY(6deg) translateZ(0); transition: transform .16s ease, border .16s, background .16s; }
+.spatial-screen:nth-child(even) { transform: rotateY(-6deg) translateZ(0); }
+.spatial-screen:hover, .spatial-screen:focus-visible { transform: translateZ(15px) rotateY(0); border-color: #b0f6df; outline: 2px solid #b0f6df; outline-offset: 2px; }
+.spatial-screen.selected { border: 2px solid #aff9d9; box-shadow: 0 0 0 3px #89dfbf26, 0 16px 30px #0007; background: linear-gradient(145deg,#326350,#152d25); }
+.spatial-screen-number { font-size: 10px; color: #92b9b0; letter-spacing: .15em; font-weight: 700; }
+.spatial-screen-symbol { display: grid; place-items: center; width: 42px; height: 42px; margin: 14px 0 10px; border-radius: 10px; font-size: 23px; background: linear-gradient(140deg,#568578,#234135); color: #e1fff0; border: 1px solid #89bfad70; }
+.spatial-screen strong, .spatial-screen small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.spatial-screen strong { font-size: 15px; }
+.spatial-screen small { color: #b4c9c4; font-size: 12px; margin-top: 4px; }
+.spatial-screen-status { font-size: 10px; color: #99c2b6; margin-top: auto; padding-top: 12px; }
+.spatial-screen.selected .spatial-screen-status { color: #c3ffdf; }
+.spatial-room-content footer { font-size: 12px; color: #b0c9c1; text-align: center; }
+@media (max-width: 720px) { .spatial-wall { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding: 20px 0 26px; } .spatial-screen { transform: none !important; min-height: 140px; padding: 12px; } .spatial-screen-symbol { margin: 9px 0 7px; width: 31px; height: 31px; font-size: 17px; } .spatial-room-header { align-items: start; } .spatial-room-actions { width: 100%; } .spatial-screen strong { font-size: 13px; } }
+@media (prefers-reduced-motion: reduce) { .spatial-screen { transition: none; transform: none !important; } }
+.spatial-room { overflow-x: hidden; overflow-y: auto; }
+.spatial-card { position: relative; min-width: 0; }
+.spatial-card > .spatial-screen { width: 100%; height: 100%; transform: rotateY(6deg); }
+.spatial-card:nth-child(even) > .spatial-screen { transform: rotateY(-6deg); }
+.spatial-card > .spatial-screen:hover, .spatial-card > .spatial-screen:focus-visible { transform: translateZ(15px) rotateY(0); }
+.spatial-close { position: absolute; z-index: 1; top: 10px; right: 9px; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid #709b8e88; border-radius: 7px; background: #203e35; color: #eefbf5; font: 20px/1 system-ui; cursor: pointer; }
+.spatial-close:hover, .spatial-close:focus-visible { background: #456e5c; outline: 2px solid #afe4d3; }
+.spatial-overview .sbs-tabstrip, .spatial-overview .sbs-navbar, .spatial-overview #sbsExtensionsBtn, .spatial-overview #sbsVaultBtn, .spatial-overview #sbsAssistantBtn { display: none; }
+.spatial-overview .sbs-top-actions { margin-left: auto; }
+.spatial-enabled:not(.spatial-overview) .sbs-viewport-wrap { box-shadow: inset 0 0 0 1px #8cd3b954; }
+@media (max-width:720px) { .spatial-overview .sbs-top-actions { margin-left: 0; } .spatial-card > .spatial-screen { transform: none !important; } }
+@media (prefers-reduced-motion: reduce) { .spatial-card > .spatial-screen { transform: none !important; } }

@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+// Start a clean local Chromium with remote debugging and serve the production dist.
+const endpoint = process.env.SPATIAL_CDP_URL || 'http://127.0.0.1:9229';
+const base = process.env.SPATIAL_TEST_URL || 'http://127.0.0.1:4198';
+const tabs = await (await fetch(endpoint + '/json/list')).json();
+const page = tabs.find(t=>t.type==='page' && t.url.startsWith(base+'/?mode=browser'));
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
+let id=0; const calls=new Map();
+ws.onmessage=event=>{const msg=JSON.parse(event.data); if(msg.id){const req=calls.get(msg.id);if(req){calls.delete(msg.id);msg.error?req.reject(Error(JSON.stringify(msg.error))):req.resolve(msg.result);}}};
+const cdp=(method,params={})=>new Promise((resolve,reject)=>{calls.set(++id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+const evaluate=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true}); if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails)); return r.result.value;};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const wait=async (expression,timeout=10000)=>{const end=Date.now()+timeout;while(Date.now()<end){if(await evaluate(expression))return;await sleep(100);}throw Error('timeout '+expression);};
+const click=selector=>evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+await cdp('Page.enable'); await cdp('Runtime.enable');
+await wait(`!!document.querySelector('#sbsSpatialBtn') && window.snakeCityDesktop?.nativeWebview===true`);
+const navigate = url => evaluate(`{const o=document.querySelector('#sbsOmnibox');o.value=${JSON.stringify(url)};document.querySelector('#sbsOmniForm').requestSubmit();}`);
+const fixture=base+'/spatial-fixture.html?native=1';
+await navigate(fixture);
+await wait(`document.querySelector('#sbsNativeViewport')?.getURL?.()===${JSON.stringify(fixture)}`,15000);
+await wait(`document.querySelector('#sbsStatusText')?.textContent==='Native Chromium page ready'`,15000);
+const result=await evaluate(`document.querySelector('#sbsNativeViewport').executeJavaScript('document.querySelector(\"h1\").textContent')`);assert.equal(result,'Native fixture');
+const targetBefore=(await (await fetch(endpoint+'/json/list')).json()).find(x=>x.url===fixture); assert(targetBefore);
+await click('#sbsSpatialBtn');
+assert.equal(await evaluate(`document.querySelectorAll('iframe,webview').length`),0);
+for(let i=0;i<30;i++){const targets=await (await fetch(endpoint+'/json/list')).json();if(!targets.some(x=>x.id===targetBefore.id))break;await sleep(100);}
+assert(!(await (await fetch(endpoint+'/json/list')).json()).some(x=>x.id===targetBefore.id),'old native guest destroyed');
+await click('#sbsSpatialResume');
+await wait(`document.querySelector('#sbsNativeViewport')?.getURL?.()===${JSON.stringify(fixture)}`,15000);
+await wait(`document.querySelector('#sbsStatusText')?.textContent==='Native Chromium page ready'`,15000);
+const targetAfter=(await (await fetch(endpoint+'/json/list')).json()).find(x=>x.url===fixture);assert(targetAfter);assert.notEqual(targetAfter.id,targetBefore.id);
+await click('#sbsReaderBtn');await wait(`!document.querySelector('#sbsToolsPanel').classList.contains('hidden')`);
+assert.equal(await evaluate(`document.querySelectorAll('#sbsNativeViewport,#sbsViewport').length`),0);
+console.log(JSON.stringify({nativeGuestDestroyed:true,nativePageRestored:true,readerReleasesGuest:true,fixtureContentVerified:true}));ws.close();

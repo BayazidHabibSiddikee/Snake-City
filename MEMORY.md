@@ -78,3 +78,6 @@ Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 2. **Endgame & Replayability**: Add post-Lv-12 loop (New Game+, Boss Rush mode, timed Peak trial runs, or multi-run local leaderboard).
 3. **Modularize Monoliths**: Incrementally decouple `src/game.ts`, `src/world.ts`, and `src/ui.ts` into smaller specialized subsystems (combat, beast AI, builder).
 
+
+## Spatial Browser stage 1
+- Separate `feature/spatial-browser-room` source branch builds on the study-sidebar/LAN draft. CSS perspective metadata gallery, all tabs selectable, zero live guest in overview, one selected browser surface and optional explicit desktop study assistant. Selecting/closing views removes their browsing contexts; reopen reloads rather than pretending to preserve page state. 292 source checks and production build passed; real Chromium 1/4/12/24-tab lifecycle and headless native Electron guest destruction/restoration passed against local fixtures. Actual device RAM, real provider sign-in and physical testing remain release gates.

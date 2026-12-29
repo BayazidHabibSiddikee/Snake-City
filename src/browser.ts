@@ -1,5 +1,6 @@
 import { EVOLUTION_STAGES } from './evolution';
 import { WORLD_LANDMARKS } from './terrain';
+import { commitSpatialLocation } from './browser/spatialWorkspace';
 
 export type PortalVariant = 'A' | 'B';
 
@@ -945,7 +946,10 @@ export class PortalChromiumManager {
   private bookmarkSavedListeners: Array<(url: string) => void> = [];
   private tabClosedListeners: Array<(tab: ChromiumTab) => void> = [];
 
-  constructor() {
+  private readonly preserveSparseTabs: boolean;
+
+  constructor(preserveSparseTabs = false) {
+    this.preserveSparseTabs = preserveSparseTabs;
     this.bridgeToken = this.generateBridgeToken();
     this.loadSettingsFromStorage();
     this.loadFromStorage();
@@ -1605,7 +1609,7 @@ export class PortalChromiumManager {
               }));
             }
           }
-        } else if (Array.isArray(parsed.tabs) && parsed.tabs.length >= 8) {
+        } else if (Array.isArray(parsed.tabs) && parsed.tabs.length >= (this.preserveSparseTabs ? 1 : 8)) {
           this.profileTabs[this.activeProfileId] = parsed.tabs;
         }
         if (
@@ -1618,7 +1622,7 @@ export class PortalChromiumManager {
           this.profileTabs[this.activeProfileId] ||
           createProfileDefaultTabs(this.activeProfileId);
         // Ensure at least 10 Mirror-House tabs so the Hall of Mirrors feels full all around
-        if (this.tabs.length < 10) {
+        if (!this.preserveSparseTabs && this.tabs.length < 10) {
           const defaults = createProfileDefaultTabs(this.activeProfileId);
           for (const d of defaults) {
             if (this.tabs.length >= 12) break;
@@ -1924,6 +1928,10 @@ export class PortalChromiumManager {
       this.recordHistoryVisit(tab.displayUrl, tab.title, tab.portalVariant);
     }
     this.emitChange();
+  }
+
+  public commitActiveBrowserLocation(url: string, replace: boolean, title?: string): void {
+    if (commitSpatialLocation(this.getActiveTab(), url, replace)) this.updateActiveTabMetadata(url, title);
   }
 
   public canGoBack(): boolean {

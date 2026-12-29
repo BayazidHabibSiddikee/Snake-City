@@ -1,5 +1,6 @@
 import { PortalChromiumManager } from '../browser';
 import { ASSISTANT_URLS } from './assistantHandoff';
+import { renderSpatialTabCards, spatialTabCards, spatialViewportKind } from './spatialWorkspace';
 import { getToolsRouteForId, parseToolsRoute } from '../browserTools';
 import { PortalOfflineCacheController, extractBookmarkCacheableUrls } from '../offlineCache';
 import { isAllowedDuringStudyMode } from './studyMode';
@@ -12,7 +13,7 @@ import { hasLocalVault, saveLocalVault, unlockLocalVault, type VaultRecord } fro
  */
 export class StandaloneBrowserShell {
   private readonly root: HTMLElement;
-  private readonly browser = new PortalChromiumManager();
+  private readonly browser = new PortalChromiumManager(true);
   private readonly offlineCache = new PortalOfflineCacheController();
   private readonly onEnterGameWorld: () => void;
   private readonly onReturnToMainMenu?: () => void;
@@ -22,8 +23,8 @@ export class StandaloneBrowserShell {
   private readonly bookmarkBtnEl: HTMLButtonElement;
   private readonly toolsBtnEl: HTMLButtonElement;
   private readonly proxyBtnEl: HTMLButtonElement;
-  private readonly iframeEl: HTMLIFrameElement;
-  private readonly nativeWebviewEl: HTMLElement | null;
+  private iframeEl: HTMLIFrameElement | null = null;
+  private nativeWebviewEl: HTMLElement | null = null;
   private readonly isNativeDesktop: boolean;
   private readonly toolsPanelEl: HTMLDivElement;
   private toolsWorkspace: BrowserToolsWorkspace | null = null;
@@ -34,7 +35,10 @@ export class StandaloneBrowserShell {
   private lastFrameKey = '';
   private destroyed = false;
   private nativePolicyReady: Promise<boolean> = Promise.resolve(true);
-  private nativeViewportReady: Promise<void> = Promise.resolve();
+  private spatialOverview = false;
+  private spatialEnabled = false;
+  private viewportGeneration = 0;
+  private assistantGeneration = 0;
 
   constructor(
     root: HTMLElement,
@@ -45,6 +49,13 @@ export class StandaloneBrowserShell {
     private readonly onOpenGames?: () => void,
   ) {
     this.studyMode = initialStudyMode;
+    if (!initialStudyMode && initialRoute === 'chrome://newtab') {
+      try {
+        const view = localStorage.getItem('snakecity.spatial-view.v1');
+        this.spatialOverview = view === 'overview';
+        this.spatialEnabled = this.spatialOverview || view === 'focused';
+      } catch { /* storage unavailable */ }
+    }
     this.root = root;
     this.onEnterGameWorld = onEnterGameWorld;
     this.onReturnToMainMenu = onReturnToMainMenu;
@@ -74,6 +85,7 @@ export class StandaloneBrowserShell {
             : '<span class="sbs-study-unavailable" title="The isolated web reader blocks third-party cookies required by Khan Academy">Learning videos available in desktop Chromium</span>'}
         </div>
         <div class="sbs-top-actions">
+          <button type="button" class="sbs-btn spatial-entry" id="sbsSpatialBtn" aria-pressed="false">Spatial Room</button>
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
           <button type="button" class="sbs-btn" id="sbsReaderBtn" title="Open the PDF reader">PDF reader</button>
           ${this.onOpenGames ? '<button type="button" class="sbs-btn" id="sbsGamesBtn" title="Open local multiplayer games">Games</button>' : ''}
@@ -129,20 +141,20 @@ export class StandaloneBrowserShell {
       </section>
       <main class="sbs-viewport-wrap">
         <div id="sbsToolsPanel" class="sbs-tools-panel hidden"></div>
-        <iframe
-          id="sbsViewport"
-          class="sbs-viewport"
-          title="Portal Browser Viewport"
-          sandbox="allow-scripts allow-forms allow-popups"
-          referrerpolicy="no-referrer"
-        ></iframe>
-        ${this.isNativeDesktop ? '<webview id="sbsNativeViewport" src="about:blank" partition="persist:snakecity-browser" class="sbs-viewport hidden" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>' : ''}
+        <section class="spatial-room hidden" id="sbsSpatialRoom" aria-label="Spatial Browser room">
+          <div class="spatial-ceiling" aria-hidden="true"></div><div class="spatial-floor" aria-hidden="true"></div>
+          <div class="spatial-room-content">
+            <header class="spatial-room-header"><div><p class="spatial-eyebrow">SNAKE CITY / SPATIAL BROWSER</p><h1>Focus room</h1><p>Choose a screen to wake it. Other tabs remain unloaded.</p></div><div class="spatial-room-actions"><span id="sbsSpatialCount" role="status"></span><button type="button" class="sbs-btn" id="sbsSpatialResume">Resume selected</button><button type="button" class="sbs-btn" id="sbsSpatialExit">Standard browser</button></div></header>
+            <div class="spatial-wall" id="sbsSpatialCards" role="group" aria-label="All browser tabs"></div>
+            <footer>Private previews show only titles and addresses. Reopening reloads the page; unsaved website edits may be lost.</footer>
+          </div>
+        </section>
         ${this.isNativeDesktop ? `<aside class="sbs-assistant-panel hidden" id="sbsAssistantPanel" aria-label="AI assistant">
           <div class="sbs-assistant-header"><label for="sbsAssistantProvider">AI assistant</label>
             <select id="sbsAssistantProvider" aria-label="Choose AI assistant"><option>ChatGPT</option><option>Gemini</option><option>Copilot</option></select>
             <button type="button" class="sbs-btn" id="sbsAssistantClose" aria-label="Close AI sidebar">Close</button></div>
           <p class="sbs-assistant-note">Use your own account. Provider limits may apply. Material is shared only when you choose to insert and send it.</p>
-          <webview id="sbsAssistantViewport" src="about:blank" partition="persist:snakecity-browser" allowpopups webpreferences="contextIsolation=yes, sandbox=yes, nodeIntegration=no"></webview>
+
         </aside>` : ''}
       </main>
       <footer class="sbs-statusbar">
@@ -163,13 +175,6 @@ export class StandaloneBrowserShell {
     this.bookmarkBtnEl = this.container.querySelector('#sbsBookmarkBtn')!;
     this.toolsBtnEl = this.container.querySelector('#sbsToolsBtn')!;
     this.proxyBtnEl = this.container.querySelector('#sbsProxyBtn')!;
-    this.iframeEl = this.container.querySelector('#sbsViewport')!;
-    this.nativeWebviewEl = this.container.querySelector('#sbsNativeViewport');
-    if (this.nativeWebviewEl) {
-      this.nativeViewportReady = new Promise((resolve) => {
-        this.nativeWebviewEl!.addEventListener('dom-ready', () => resolve(), { once: true });
-      });
-    }
     this.toolsPanelEl = this.container.querySelector('#sbsToolsPanel')!;
     this.statusEl = this.container.querySelector('#sbsStatusText')!;
 
@@ -177,7 +182,7 @@ export class StandaloneBrowserShell {
 
     this.messageHandler = (e: MessageEvent) => {
       if (this.destroyed) return;
-      if (e.source !== this.iframeEl.contentWindow) return;
+      if (!this.iframeEl || e.source !== this.iframeEl.contentWindow) return;
       if (e.origin !== 'null' && e.origin !== window.location.origin) return;
       const data = e.data as {
         type?: string;
@@ -203,7 +208,10 @@ export class StandaloneBrowserShell {
         this.browser.createTab(`/api/browser/media-download?url=${encodeURIComponent(data.mediaUrl)}`);
         this.render(true);
       } else if (data.type === 'SERPENT_PORTAL_TAB_LOADED') {
-        this.browser.updateActiveTabMetadata(data.url, data.title);
+        if (data.url && /^https?:\/\//i.test(data.url) && (!this.studyMode || this.isAllowedDuringStudyMode(data.url))) {
+          this.browser.commitActiveBrowserLocation(data.url, true, data.title);
+          this.syncActiveFrameKey();
+        } else this.browser.updateActiveTabMetadata(undefined, data.title);
         this.render(false);
       } else if (data.type === 'SERPENT_PORTAL_ACTION') {
         const activeUrl = this.browser.getActiveTab().url;
@@ -221,24 +229,6 @@ export class StandaloneBrowserShell {
     };
     window.addEventListener('message', this.messageHandler);
 
-    this.nativeWebviewEl?.addEventListener('did-start-loading', () => {
-      this.statusEl.textContent = 'Native Chromium page loading…';
-    });
-    this.nativeWebviewEl?.addEventListener('did-stop-loading', () => {
-      this.statusEl.textContent = 'Native Chromium page ready';
-    });
-    this.nativeWebviewEl?.addEventListener('page-title-updated', (event) => {
-      const title = (event as Event & { title?: string }).title;
-      if (title) this.browser.updateActiveTabMetadata(undefined, title);
-      this.render(false);
-    });
-    this.nativeWebviewEl?.addEventListener('did-navigate', (event) => {
-      const url = (event as Event & { url?: string }).url;
-      if (!url || url === 'about:blank') return;
-      this.browser.updateActiveTabMetadata(url);
-      this.render(false);
-    });
-
     this.render(true);
     if (this.studyMode) {
       this.container.querySelector<HTMLButtonElement>('[data-study-route="chrome://pdf-reader"]')?.focus();
@@ -247,7 +237,24 @@ export class StandaloneBrowserShell {
   }
 
   private bindEvents(): void {
+    this.container.querySelector('#sbsSpatialBtn')?.addEventListener('click', () => {
+      if (this.spatialOverview) this.focusSpatialTab(this.browser.getActiveTab().id);
+      else {
+        this.spatialEnabled = true;
+        this.spatialOverview = true;
+        this.closeAssistant();
+        this.render(false);
+        this.container.querySelector<HTMLButtonElement>('#sbsSpatialResume')?.focus();
+      }
+    });
+    this.container.querySelector('#sbsSpatialResume')?.addEventListener('click', () => this.focusSpatialTab(this.browser.getActiveTab().id));
+    this.container.querySelector('#sbsSpatialExit')?.addEventListener('click', () => {
+      this.spatialEnabled = false;
+      this.spatialOverview = false;
+      this.render(false);
+    });
     this.container.querySelector('#sbsReaderBtn')?.addEventListener('click', () => {
+      this.spatialOverview = false;
       this.browser.openOrFocusUrl('chrome://pdf-reader', 'PDF Reader');
       this.render(true);
     });
@@ -257,10 +264,7 @@ export class StandaloneBrowserShell {
       this.openAssistant(ASSISTANT_URLS[selected] ?? ASSISTANT_URLS.ChatGPT);
     });
     this.container.querySelector('#sbsAssistantClose')?.addEventListener('click', () => {
-      this.container.querySelector('#sbsAssistantPanel')?.classList.add('hidden');
-      this.container.querySelector('.sbs-viewport-wrap')?.classList.remove('has-assistant');
-      this.container.querySelector('#sbsAssistantBtn')?.setAttribute('aria-expanded', 'false');
-      this.toolsWorkspace?.refreshReaderLayout();
+      this.closeAssistant();
     });
     this.container.querySelector<HTMLSelectElement>('#sbsAssistantProvider')?.addEventListener('change', (event) => {
       const provider = (event.currentTarget as HTMLSelectElement).value;
@@ -278,6 +282,7 @@ export class StandaloneBrowserShell {
         const route = button.dataset.studyRoute;
         if (!route || !this.isAllowedDuringStudyMode(route)) return;
         const title = button.textContent?.trim() || 'Study workspace';
+        this.spatialOverview = false;
         this.browser.openOrFocusUrl(route, title);
         this.render(true);
       });
@@ -473,7 +478,7 @@ export class StandaloneBrowserShell {
           const command = JSON.stringify(action);
           void (this.nativeWebviewEl as HTMLElement & { executeJavaScript?: (code: string) => Promise<unknown> }).executeJavaScript?.(`document.querySelectorAll('video,audio').forEach((media) => { if (${command} === 'play') media.play(); else if (${command} === 'pause') media.pause(); else if (${command} === 'mute') media.muted = true; else if (${command} === 'volume-up') media.volume = Math.min(1, media.volume + 0.1); else if (${command} === 'volume-down') media.volume = Math.max(0, media.volume - 0.1); });`);
         } else {
-          this.iframeEl.contentWindow?.postMessage({ type: 'SERPENT_MEDIA_CONTROL', action, bridgeToken: this.browser.getBridgeToken() }, '*');
+          this.iframeEl?.contentWindow?.postMessage({ type: 'SERPENT_MEDIA_CONTROL', action, bridgeToken: this.browser.getBridgeToken() }, '*');
         }
       });
     });
@@ -533,6 +538,7 @@ export class StandaloneBrowserShell {
       return;
     }
     this.statusEl.textContent = this.studyMode ? 'Study Mode · Opening approved study source…' : 'Opening portal…';
+    this.spatialOverview = false;
     this.browser.navigateActiveTab(raw);
     this.render(true);
   }
@@ -560,14 +566,13 @@ export class StandaloneBrowserShell {
 
     this.tabStripEl.innerHTML = tabs
       .filter((tab) => !this.studyMode || isAllowedDuringStudyMode(tab.url))
-      .slice(0, 8)
       .map((t) => {
         const isActive = t.id === active.id;
         const safeTitle = t.title.replace(/[<>&"']/g, '').slice(0, 22);
         return `
-          <div class="sbs-tab ${isActive ? 'active' : ''}" data-tab-id="${t.id}">
+          <div class="sbs-tab ${isActive ? 'active' : ''}" data-tab-id="${this.escapeHtml(t.id)}">
             <span class="sbs-tab-title">${safeTitle || 'Portal Tab'}</span>
-            ${tabs.length > 1 ? `<button type="button" class="sbs-tab-close" data-close-id="${t.id}" aria-label="Close tab">×</button>` : ''}
+            ${tabs.length > 1 ? `<button type="button" class="sbs-tab-close" data-close-id="${this.escapeHtml(t.id)}" aria-label="Close tab">×</button>` : ''}
           </div>
         `;
       })
@@ -577,8 +582,7 @@ export class StandaloneBrowserShell {
       el.addEventListener('click', () => {
         const id = el.dataset.tabId;
         if (id) {
-          this.browser.activateTab(id);
-          this.render(true);
+          this.focusSpatialTab(id);
         }
       });
     });
@@ -589,7 +593,7 @@ export class StandaloneBrowserShell {
         const id = btn.dataset.closeId;
         if (id) {
           this.browser.closeTab(id);
-          this.render(true);
+          this.render(false);
         }
       });
     });
@@ -606,42 +610,131 @@ export class StandaloneBrowserShell {
       studyBtn.classList.toggle('is-active', this.studyMode);
     }
 
-    if (toolsRoute !== null) {
+    const room = this.container.querySelector<HTMLElement>('#sbsSpatialRoom')!;
+    room.classList.toggle('hidden', !this.spatialOverview);
+    this.container.classList.toggle('spatial-enabled', this.spatialEnabled);
+    this.container.classList.toggle('spatial-overview', this.spatialOverview);
+    try { localStorage.setItem('snakecity.spatial-view.v1', this.spatialOverview ? 'overview' : this.spatialEnabled ? 'focused' : 'standard'); } catch { /* storage unavailable */ }
+    const roomButton = this.container.querySelector<HTMLButtonElement>('#sbsSpatialBtn')!;
+    roomButton.textContent = this.spatialOverview ? 'Open selected' : this.spatialEnabled ? 'Back to room' : 'Spatial Room';
+    roomButton.setAttribute('aria-pressed', String(this.spatialOverview));
+    if (this.spatialOverview) {
+      const cards = spatialTabCards(tabs, active.id, url => !this.studyMode || this.isAllowedDuringStudyMode(url));
+      renderSpatialTabCards(this.container.querySelector('#sbsSpatialCards')!, cards, id => this.focusSpatialTab(id), id => {
+        this.browser.closeTab(id);
+        this.render(false);
+        this.container.querySelector<HTMLButtonElement>('#sbsSpatialResume')?.focus();
+      });
+      this.container.querySelector('#sbsSpatialCount')!.textContent = `${cards.length} tab${cards.length === 1 ? '' : 's'} · 0 live pages`;
+      this.toolsPanelEl.classList.add('hidden');
+      this.disposePrimaryViewport();
+      this.statusEl.textContent = 'Spatial overview · all website views unloaded';
+      return;
+    }
+    const kind = spatialViewportKind(false, toolsRoute !== null, this.isNativeDesktop, active.url.startsWith('chrome://'));
+    if (kind === 'none' && toolsRoute !== null) {
+      this.disposePrimaryViewport();
       this.toolsPanelEl.classList.remove('hidden');
-      this.iframeEl.classList.add('hidden');
-      this.nativeWebviewEl?.classList.add('hidden');
       this.statusEl.textContent = `Loading Study Center · ${active.title}`;
       void this.ensureToolsWorkspace(toolsRoute);
       return;
     }
-
     this.toolsPanelEl.classList.add('hidden');
-    const isInternal = active.url.startsWith('chrome://');
-    this.iframeEl.classList.toggle('hidden', this.isNativeDesktop && !isInternal);
-    this.nativeWebviewEl?.classList.toggle('hidden', !this.isNativeDesktop || isInternal);
-
-    const frameTarget = this.browser.getIframeSrcForTab(active);
     const frameKey = `${active.id}|${active.url}|${active.proxyMode ? '1' : '0'}`;
-    if (forceFrameReload || this.lastFrameKey !== frameKey) {
-      this.lastFrameKey = frameKey;
-      if (this.isNativeDesktop && !isInternal && frameTarget.src) {
-        const loadURL = (this.nativeWebviewEl as (HTMLElement & { loadURL?: (url: string) => Promise<void> }) | null)?.loadURL;
-        if (loadURL && this.nativeWebviewEl) {
-          void Promise.all([this.nativePolicyReady, this.nativeViewportReady]).then(([ready]) => {
-            if (!ready || this.destroyed || this.lastFrameKey !== frameKey) return;
-            return loadURL.call(this.nativeWebviewEl, active.url);
-          }).catch(() => {
-            this.statusEl.textContent = 'Native Chromium could not load this page.';
-          });
-        }
-      } else if (frameTarget.srcdoc !== undefined) {
-        this.iframeEl.removeAttribute('src');
-        this.iframeEl.srcdoc = frameTarget.srcdoc;
-      } else if (frameTarget.src) {
-        this.iframeEl.removeAttribute('srcdoc');
-        this.iframeEl.src = frameTarget.src;
-      }
+    if (!forceFrameReload && this.lastFrameKey === frameKey) return;
+    // Removing the preceding element destroys its browsing context instead of merely hiding it.
+    this.disposePrimaryViewport();
+    this.lastFrameKey = frameKey;
+    const generation = this.viewportGeneration;
+    if (kind === 'native') {
+      void this.nativePolicyReady.then(ready => {
+        if (!ready || this.destroyed || generation !== this.viewportGeneration) return;
+        this.mountNativeViewport(active.id, active.url, generation);
+      }).catch(() => { if (generation === this.viewportGeneration) this.statusEl.textContent = 'Native Chromium could not open this page.'; });
+    } else {
+      const frameTarget = this.browser.getIframeSrcForTab(active);
+      const frame = document.createElement('iframe');
+      frame.id = 'sbsViewport';
+      frame.className = 'sbs-viewport';
+      frame.title = 'Portal Browser Viewport';
+      frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups');
+      frame.referrerPolicy = 'no-referrer';
+      if (frameTarget.srcdoc !== undefined) frame.srcdoc = frameTarget.srcdoc;
+      else if (frameTarget.src) frame.src = frameTarget.src;
+      this.iframeEl = frame;
+      this.container.querySelector('.sbs-viewport-wrap')!.append(frame);
     }
+  }
+
+  private focusSpatialTab(id: string): void {
+    const tab = this.browser.getTabs().find(candidate => candidate.id === id);
+    if (!tab || (this.studyMode && !this.isAllowedDuringStudyMode(tab.url))) return;
+    this.spatialOverview = false;
+    this.browser.activateTab(id);
+    this.render(false);
+  }
+
+  private syncActiveFrameKey(): void {
+    const tab = this.browser.getActiveTab();
+    this.lastFrameKey = `${tab.id}|${tab.url}|${tab.proxyMode ? '1' : '0'}`;
+  }
+
+  private disposePrimaryViewport(): void {
+    this.viewportGeneration++;
+    this.lastFrameKey = '';
+    this.iframeEl?.remove();
+    this.iframeEl = null;
+    this.nativeWebviewEl?.remove();
+    this.nativeWebviewEl = null;
+  }
+
+  private createNativeGuest(id: string, url: string, className = ''): HTMLElement {
+    const guest = document.createElement('webview');
+    guest.id = id;
+    guest.className = className;
+    guest.setAttribute('partition', 'persist:snakecity-browser');
+    guest.setAttribute('allowpopups', '');
+    guest.setAttribute('webpreferences', 'contextIsolation=yes, sandbox=yes, nodeIntegration=no');
+    guest.setAttribute('src', url);
+    return guest;
+  }
+
+  private mountNativeViewport(tabId: string, url: string, generation: number): void {
+    const guest = this.createNativeGuest('sbsNativeViewport', url, 'sbs-viewport');
+    const current = () => !this.destroyed && generation === this.viewportGeneration &&
+      this.nativeWebviewEl === guest && this.browser.getActiveTab().id === tabId;
+    guest.addEventListener('did-start-loading', () => { if (current()) this.statusEl.textContent = 'Native Chromium page loading…'; });
+    guest.addEventListener('did-stop-loading', () => { if (current()) this.statusEl.textContent = 'Native Chromium page ready'; });
+    guest.addEventListener('page-title-updated', event => {
+      if (!current()) return;
+      const title = (event as Event & { title?: string }).title;
+      if (title) this.browser.updateActiveTabMetadata(undefined, title);
+      this.render(false);
+    });
+    let firstCommit = true;
+    const onNavigate = (event: Event) => {
+      if (!current()) return;
+      const detail = event as Event & { url?: string; isMainFrame?: boolean };
+      const next = detail.url;
+      if (detail.isMainFrame === false || !next || !/^https?:\/\//i.test(next) || (this.studyMode && !this.isAllowedDuringStudyMode(next))) return;
+      this.browser.commitActiveBrowserLocation(next, firstCommit);
+      firstCommit = false;
+      this.syncActiveFrameKey();
+      this.render(false);
+    };
+    guest.addEventListener('did-navigate', onNavigate);
+    guest.addEventListener('did-navigate-in-page', onNavigate);
+    this.nativeWebviewEl = guest;
+    this.container.querySelector('.sbs-viewport-wrap')!.append(guest);
+  }
+
+  private closeAssistant(): void {
+    this.assistantGeneration++;
+    this.container.querySelector('#sbsAssistantViewport')?.remove();
+    this.container.querySelector('#sbsAssistantPanel')?.classList.add('hidden');
+    this.container.querySelector('.sbs-viewport-wrap')?.classList.remove('has-assistant');
+    this.container.querySelector('#sbsAssistantBtn')?.setAttribute('aria-expanded', 'false');
+    this.toolsWorkspace?.refreshReaderLayout();
   }
 
   private syncNativeStudyMode(): void {
@@ -662,17 +755,23 @@ export class StandaloneBrowserShell {
       this.statusEl.textContent = 'If your browser blocked the assistant, allow pop-ups and try again. Sign in if required.';
       return;
     }
+    if (this.spatialOverview) this.focusSpatialTab(this.browser.getActiveTab().id);
     const panel = this.container.querySelector<HTMLElement>('#sbsAssistantPanel');
-    const view = this.container.querySelector<HTMLElement>('#sbsAssistantViewport');
     const select = this.container.querySelector<HTMLSelectElement>('#sbsAssistantProvider');
-    if (!panel || !view || !select) return;
+    if (!panel || !select) return;
     select.value = provider;
     panel.classList.remove('hidden');
     this.container.querySelector('.sbs-viewport-wrap')?.classList.add('has-assistant');
     this.container.querySelector('#sbsAssistantBtn')?.setAttribute('aria-expanded', 'true');
     this.toolsWorkspace?.refreshReaderLayout();
-    // The guest uses the same restricted Chromium session and navigation policy as the browser.
-    if (view.getAttribute('src') !== url) view.setAttribute('src', url);
+    const existing = panel.querySelector('#sbsAssistantViewport');
+    if (existing?.getAttribute('src') === url) return;
+    existing?.remove();
+    const generation = ++this.assistantGeneration;
+    void this.nativePolicyReady.then(ready => {
+      if (!ready || this.destroyed || this.spatialOverview || generation !== this.assistantGeneration) return;
+      panel.append(this.createNativeGuest('sbsAssistantViewport', url));
+    }).catch(() => { if (generation === this.assistantGeneration) this.statusEl.textContent = 'Assistant could not be opened.'; });
   }
 
   private async ensureToolsWorkspace(toolsRoute: Parameters<BrowserToolsWorkspace['setActiveTool']>[0]): Promise<void> {
@@ -712,7 +811,7 @@ export class StandaloneBrowserShell {
         this.render(false);
       }
       await this.offlineCache.registerAndWarm(this.browser.exportOfflineStateSnapshot());
-      if (this.offlineCache.isOnline()) {
+      if (!this.spatialEnabled && this.offlineCache.isOnline()) {
         const urls = extractBookmarkCacheableUrls(
           this.browser.getCustomBookmarks(),
           this.browser.getHistory().slice(0, 6),
@@ -735,6 +834,8 @@ export class StandaloneBrowserShell {
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.disposePrimaryViewport();
+    this.closeAssistant();
     this.toolsWorkspace?.destroy();
     window.removeEventListener('message', this.messageHandler);
     this.container.remove();
