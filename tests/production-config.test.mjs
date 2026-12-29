@@ -77,3 +77,22 @@ test('public config rejects an enabled private browser relay', () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /BROWSER_RELAY_MODE/);
 });
+
+
+test('public preflight rejects invalid arena budgets, proxy hops and non-origin URL paths', () => {
+  const result = run({
+    NODE_ENV:'production',
+    PUBLIC_DOMAIN:'play.snakecity.example',
+    TLS_CONTACT_EMAIL:'ops@snakecity.example',
+    ARENA_ALLOWED_ORIGINS:'https://play.snakecity.example,https://other.example/path',
+    ARENA_REQUIRE_ORIGIN:'true',
+    BROWSER_RELAY_MODE:'disabled',
+    ARENA_MAX_CONNECTIONS:'9999',
+    ARENA_MAX_ROOMS:'1.5',
+    ARENA_MAX_FILE_BYTES:'-1',
+    TRUST_PROXY_HOPS:'5',
+    VITE_SERVER_CHECKOUT_ENABLED:'false',
+  });
+  assert.equal(result.status,1);
+  for(const name of ['ARENA_ALLOWED_ORIGINS','ARENA_MAX_CONNECTIONS','ARENA_MAX_ROOMS','ARENA_MAX_FILE_BYTES','TRUST_PROXY_HOPS'])assert.match(result.stderr,new RegExp(name));
+});

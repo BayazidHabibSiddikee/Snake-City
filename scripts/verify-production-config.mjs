@@ -47,11 +47,30 @@ if (domain && !allowedOrigins.includes(`https://${domain}`)) {
   errors.push('ARENA_ALLOWED_ORIGINS must include the public HTTPS origin.');
 }
 for (const origin of allowedOrigins) {
-  if (!isHttpsUrl(origin)) errors.push(`ARENA_ALLOWED_ORIGINS contains a non-HTTPS origin: ${origin}`);
+  try {
+    const parsed=new URL(origin);
+    if(parsed.protocol!=='https:'||parsed.origin!==origin)throw new Error('not an exact HTTPS origin');
+  } catch {errors.push(`ARENA_ALLOWED_ORIGINS must contain exact HTTPS origins, not paths or credentials: ${origin}`);}
 }
 
 if (env.BROWSER_RELAY_MODE && env.BROWSER_RELAY_MODE !== 'disabled') {
   errors.push('BROWSER_RELAY_MODE must be disabled for a public deployment.');
+}
+
+const budgetLimits = {
+  ARENA_MAX_CONNECTIONS: [1,128],
+  ARENA_MAX_ROOMS: [1,32],
+  ARENA_MAX_ANKI_CHANNELS: [1,64],
+  ARENA_MAX_FILE_BYTES: [1,1073741824],
+  ARENA_MAX_TRANSFERS: [1,32],
+  TRUST_PROXY_HOPS:[0,4],
+};
+for(const [name,[min,max]] of Object.entries(budgetLimits)){
+  if(env[name]===undefined||env[name]==='')continue;
+  const value=Number(env[name]);
+  if(!/^\d+$/.test(env[name])||!Number.isSafeInteger(value)||value<min||value>max){
+    errors.push(`${name} must be an integer between ${min} and ${max}.`);
+  }
 }
 
 const hostedCheckout = String(env.VITE_SUPPORTER_CHECKOUT_URL ?? '').trim();
@@ -82,5 +101,5 @@ if (errors.length > 0) {
   for (const error of errors) console.error(`- ${error}`);
   process.exitCode = 1;
 } else {
-  console.log('SnakeCity production configuration passed: HTTPS, origins, and enabled checkout settings are valid.');
+  console.log('SnakeCity production configuration passed: HTTPS, origins, resource limits, and enabled checkout settings are valid.');
 }

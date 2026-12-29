@@ -13,7 +13,7 @@ This release is the first public-beta readiness milestone for the SnakeCity suit
 - Manual GitHub Actions workflow for secret-backed signed Android AAB builds
 - Electron desktop shell with Linux AppImage/tar.gz packaging scripts and
   tagged-release Windows/macOS packaging workflows
-- Native Chromium webview path for desktop external pages, with sandboxed proxy fallback for PWA
+- Native Chromium webview path for desktop external pages, with supported direct embeds for PWA (public server-side relays disabled by default)
 - Bounded spreadsheet parsing with a 25 MB input and 100,000-row safety ceiling
 
 ## Required deployment configuration
@@ -36,3 +36,23 @@ missing or omitted from the checksum manifest.
 ## Known launch requirements
 
 Use HTTPS/WSS, review `PRIVACY.md` and `TERMS.md` for the deploying legal entity, configure backups and moderation, and test the Android package on physical devices before broad distribution. A signed Android AAB still requires an operator keystore. Windows and macOS desktop artifacts are unsigned until the operator supplies platform certificates and notarization credentials. Spreadsheet conversion currently uses the upstream `xlsx` package; treat untrusted spreadsheet files as potentially unsafe and review the remaining `npm audit` advisory before enabling public uploads.
+
+
+## Current source-candidate preflight
+
+- The browser uses a foreground-only page with sleeping metadata screens, local
+  PDF canvas budgets and explicit sharing; the game lobby does not require
+  WebGL before a battle. Room and proxy resource limits are enforced in Node.
+- Four arena maps have original locally packaged PBR terrain and shared stone
+  surfaces. They are generated offline by C++ and checked in Godot 4, not
+  dependent on a Godot server, paid GPU or runtime native binary.
+- Before a public release, validate actual deployment settings with
+  `npm run verify:production-config`, including exact HTTPS origins, trusted
+  reverse proxy hops, limits, and disabled public browser relay.
+- Verify target-device startup, Android touch and landscape, desktop native
+  webview, signed distribution artifacts, two physical Wi-Fi devices, and a
+  real deployment load rehearsal. The static Cloudflare Pages build alone
+  cannot host the Node WebSocket game server.
+- Confirm the operator's legal/privacy/support identity and moderation/retention
+  settings, and re-audit dependencies and third-party asset licenses. Source
+  passing tests does not by itself establish production readiness.

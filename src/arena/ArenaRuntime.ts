@@ -249,9 +249,18 @@ export function mountArenaRuntime(
     keyLight.color.setHex(def.keyLightHex);
     rimLight.color.setHex(def.rimLightHex);
 
-    currentMapHandle = buildArenaMapScene(mapId);
-    scene.add(currentMapHandle.group);
-    loadedMapId = mapId;
+    const handle=buildArenaMapScene(mapId);
+    currentMapHandle=handle;
+    scene.add(handle.group);
+    loadedMapId=mapId;
+    canvasHost.dataset.arenaMap=mapId;
+    canvasHost.dataset.pbrStatus='loading';
+    delete canvasHost.dataset.renderedPbrMap;
+    canvasHost.dataset.staticMeshesBefore=String(handle.batching.before);
+    canvasHost.dataset.staticMeshesAfter=String(handle.batching.after);
+    void handle.pbrReady.then(ready=>{
+      if(!disposed&&currentMapHandle===handle)canvasHost.dataset.pbrStatus=ready?'ready':'fallback';
+    });
   };
 
   // --- STATE ---
@@ -2597,6 +2606,12 @@ export function mountArenaRuntime(
 
     arenaBursts.update(frameDelta);
     renderer.render(scene, camera);
+    // Record lightweight visual diagnostics only after a newly loaded map has rendered.
+    if(canvasHost.dataset.pbrStatus==='ready'&&canvasHost.dataset.renderedPbrMap!==loadedMapId){
+      canvasHost.dataset.renderedPbrMap=loadedMapId??'';
+      canvasHost.dataset.renderDrawCalls=String(renderer.info.render.calls);
+      canvasHost.dataset.renderTriangles=String(renderer.info.render.triangles);
+    }
   };
 
   rafId = requestAnimationFrame(tick);

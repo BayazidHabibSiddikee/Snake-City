@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { QiAuraParticleSystem } from '../avatarQiParticles.ts';
 import { applyVfxConfigToAuraParams, getActiveVfxConfig } from '../vfxConfig.ts';
 import { ARENA_MAPS, arenaTerrainHeightAt, type ArenaObstacleDef } from './arenaMaps.ts';
+import { applyArenaSurface, batchArenaObstacles } from './arenaMaterials.ts';
 import type { ArenaFactionId, ArenaFighterState, ArenaMapId } from './arenaTypes.ts';
 
 const ZERO_LOCAL_ANCHOR = [new THREE.Vector3(0, 0.08, 0)] as const;
@@ -28,6 +29,8 @@ export interface ArenaMapSceneHandle {
   particles: THREE.Points;
   brazierFlames: THREE.Mesh[];
   textures: THREE.Texture[];
+  pbrReady: Promise<boolean>;
+  batching: {before:number;after:number;batches:number};
   dispose: () => void;
 }
 
@@ -38,58 +41,6 @@ function seededRand(seed: number): () => number {
     s = (s * 16807) % 2147483647;
     return (s - 1) / 2147483646;
   };
-}
-
-export function createArenaGroundTexture(mapId: ArenaMapId): THREE.CanvasTexture {
-  const map = ARENA_MAPS[mapId];
-  const size = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const rand = seededRand(mapId === 'crimson_graveyard' ? 77123 : 33911);
-
-  const primary = new THREE.Color(map.groundPrimaryHex);
-  const secondary = new THREE.Color(map.groundSecondaryHex);
-  const accent = new THREE.Color(map.groundAccentHex);
-
-  ctx.fillStyle = `#${primary.getHexString()}`;
-  ctx.fillRect(0, 0, size, size);
-
-  // Organic soil / buried earth mottling
-  for (let i = 0; i < 650; i += 1) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const r = 6 + rand() * 34;
-    const c = rand() > 0.35 ? secondary : accent;
-    ctx.fillStyle = `rgba(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)}, ${0.08 + rand() * 0.16})`;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Cracked buried mineral / bone flecks for crimson graveyard & other maps
-  for (let i = 0; i < 1400; i += 1) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const w = 1 + rand() * 3.5;
-    const h = 1 + rand() * 2.5;
-    ctx.fillStyle =
-      mapId === 'crimson_graveyard' && rand() > 0.85
-        ? 'rgba(235, 224, 210, 0.22)'
-        : rand() > 0.5
-          ? 'rgba(0, 0, 0, 0.22)'
-          : 'rgba(255, 210, 200, 0.09)';
-    ctx.fillRect(x, y, w, h);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(20, 20);
-  tex.needsUpdate = true;
-  return tex;
 }
 
 /**
@@ -690,8 +641,7 @@ export function buildArenaMapScene(mapId: ArenaMapId): ArenaMapSceneHandle {
   const brazierFlames: THREE.Mesh[] = [];
 
   // 1. Displaced Arena Terrain Field
-  const groundTex = createArenaGroundTexture(mapId);
-  textures.push(groundTex);
+  let disposed=false;
   const terrainSize = map.arenaRadius * 2.55;
   const segs = 112;
   const terrainGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, segs, segs);
@@ -724,11 +674,11 @@ export function buildArenaMapScene(mapId: ArenaMapId): ArenaMapSceneHandle {
   terrainGeo.computeVertexNormals();
 
   const terrainMat = new THREE.MeshStandardMaterial({
-    map: groundTex,
     vertexColors: true,
     roughness: mapId === 'frost_grave_ridge' ? 0.55 : 0.9,
     metalness: 0.06,
   });
+  terrainMat.name='Terrain '+mapId;
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
@@ -774,17 +724,17 @@ export function buildArenaMapScene(mapId: ArenaMapId): ArenaMapSceneHandle {
     roughness: 0.25,
   });
 
-  // 4. Tactical Cover Obstacles (Tombstones, Crypt Pillars, Braziers, Bone Mounds)
-  for (const obs of map.obstacles) {
-    group.add(
-      createObstacleMesh(
-        obs,
-        mapId,
-        { stoneMat, darkStoneMat, boneMat, crimsonDirtMat, accentGlowMat },
-        brazierFlames,
-      ),
-    );
-  }
+  stoneMat.name='Weathered stone';darkStoneMat.name='Dark stone';boneMat.name='Bone';crimsonDirtMat.name='Earth';accentGlowMat.name='Emissive trim';
+  const pbrReady=Promise.all([
+    applyArenaSurface(mapId,20,[terrainMat],.7,()=>disposed,textures),
+    applyArenaSurface(mapId==='frost_grave_ridge'?'frost_grave_ridge':'weathered_stone',1,[stoneMat,darkStoneMat],.6,()=>disposed,textures),
+  ]).then(results=>results.every(Boolean));
+  // 4. Tactical obstacles; batch static material groups, keep flames animated.
+  const obstacleGroups=map.obstacles.map(obs=>{
+    const mesh=createObstacleMesh(obs,mapId,{stoneMat,darkStoneMat,boneMat,crimsonDirtMat,accentGlowMat},brazierFlames);
+    group.add(mesh);return mesh;
+  });
+  const batching=batchArenaObstacles(group,obstacleGroups,new Set(brazierFlames));
 
   // 5. Instanced Skeleton Fields (Skulls, Half-Buried Ribcages, Femur Bones beside & around the graveyard!)
   if (map.skeletons.length > 0) {
@@ -889,21 +839,19 @@ export function buildArenaMapScene(mapId: ArenaMapId): ArenaMapSceneHandle {
   group.add(particles);
 
   const dispose = () => {
-    group.traverse((obj) => {
-      const m = obj as THREE.Mesh;
-      if (m.geometry) m.geometry.dispose();
-      if (m.material) {
-        if (Array.isArray(m.material)) {
-          m.material.forEach((mat) => mat.dispose());
-        } else {
-          m.material.dispose();
-        }
-      }
+    if(disposed)return;
+    disposed=true;
+    const geometries=new Set<THREE.BufferGeometry>(),materials=new Set<THREE.Material>();
+    group.traverse(obj=>{
+      if(obj instanceof THREE.InstancedMesh)obj.dispose();
+      const m=obj as THREE.Mesh;
+      if(m.geometry)geometries.add(m.geometry);
+      if(m.material){if(Array.isArray(m.material))m.material.forEach(mat=>materials.add(mat));else materials.add(m.material);}
     });
-    for (const tex of textures) {
-      tex.dispose();
-    }
+    geometries.forEach(geo=>geo.dispose());
+    materials.forEach(mat=>mat.dispose());
+    textures.forEach(tex=>tex.dispose());
   };
 
-  return { group, particles, brazierFlames, textures, dispose };
+  return { group, particles, brazierFlames, textures, pbrReady, batching, dispose };
 }
