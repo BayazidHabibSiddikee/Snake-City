@@ -278,7 +278,7 @@ export async function readResponseBodyWithLimit(
       if (!value || value.byteLength === 0) continue;
 
       const remaining = maxBytes - totalBytes;
-      if (value.byteLength >= remaining) {
+      if (value.byteLength > remaining) {
         if (remaining > 0) {
           chunks.push(value.subarray(0, remaining));
           totalBytes += remaining;
@@ -324,6 +324,7 @@ export async function fetchWithSafeRedirects(
   let currentUrl = initialUrl;
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    options.signal?.throwIfAborted();
     const validated = validateProxyUrl(currentUrl);
     if (!validated.ok || !validated.url) {
       const err = new Error(validated.reason || 'Blocked destination URL.') as Error & {
@@ -342,6 +343,7 @@ export async function fetchWithSafeRedirects(
       throw err;
     }
 
+    options.signal?.throwIfAborted();
     // Pin the connection lookup to the addresses validated above. Resolving the
     // hostname once and then calling a normal fetch still leaves a DNS-rebinding
     // window between validation and connection establishment.
@@ -357,13 +359,22 @@ export async function fetchWithSafeRedirects(
           },
           keepAliveTimeout: 1_000,
         });
-    const response = await fetchFn(validated.url.toString(), {
-      method: 'GET',
-      redirect: 'manual',
-      signal: options.signal,
-      headers: options.headers,
-      ...(dispatcher ? { dispatcher } : {}),
-    } as RequestInit & { dispatcher?: UndiciAgent });
+    let response: globalThis.Response;
+    try {
+      response = await fetchFn(validated.url.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: options.signal,
+        headers: options.headers,
+        ...(dispatcher ? { dispatcher } : {}),
+      } as RequestInit & { dispatcher?: UndiciAgent });
+    } catch (error) {
+      void dispatcher?.destroy().catch(() => undefined);
+      throw error;
+    }
+    // Close the per-hop connection pool once the response finishes. Do not
+    // await it here: the caller still needs to consume/cancel the body.
+    void dispatcher?.close().catch(() => undefined);
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');

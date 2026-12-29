@@ -64,3 +64,16 @@ test('production config verifier fails closed for missing checkout secrets and u
   assert.match(result.stderr, /STRIPE_SECRET_KEY/);
   assert.match(result.stderr, /ARENA_ALLOWED_ORIGINS/);
 });
+
+test('public config rejects an enabled private browser relay', () => {
+  const result = run({
+    PUBLIC_DOMAIN: 'play.snakecity.example',
+    TLS_CONTACT_EMAIL: 'ops@snakecity.example',
+    ARENA_ALLOWED_ORIGINS: 'https://play.snakecity.example',
+    ARENA_REQUIRE_ORIGIN: 'true',
+    BROWSER_RELAY_MODE: 'private',
+    VITE_SERVER_CHECKOUT_ENABLED: 'false',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /BROWSER_RELAY_MODE/);
+});

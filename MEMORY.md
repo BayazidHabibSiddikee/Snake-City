@@ -95,3 +95,8 @@ Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 ## Arena timing hardening
 - `fix/arena-monotonic-countdown` reproduces the previous 2.6-second countdown stretching under a controlled 2.8-second local event-loop stall (old test timed out). Online countdown uses per-match monotonic deadlines; fixed-step combat/local practice unchanged. Pre-fight input dropped and active start/rematch idempotent; fresh rematch after finish verified. 12 targeted arena checks passed; no public deployment or physical-network claims.
 - Final: 295/295 ordinary tests passed twice, lint/build passed, production server readiness/health and browser shell responded. The original countdown stall was demonstrated, not inferred; actual network/device load testing remains.
+
+### Browser relay deployment guardrails
+- Public production browser/media relays default off; public Compose hard-disables them. Direct standalone desktop Chromium and supported direct embeds are unaffected. Explicit private mode requires a directly connected firewall-protected LAN, literal local/private host, no reverse proxy or cross-site request.
+- Both relays share 8 active / 2 per client and 120 requests/minute; existing per-route limits retained. Cancel disconnected page requests, release all acquired leases in finally, close per-hop HTTP pools, refuse oversize pages and sites with frame restrictions, preserve original CSP, restrict media to direct audio/video. Direct server health reports actual package version.
+- Reproduce: npm run lint; npm test; npm run build; node scripts/verify-browser-relay.mjs. HTTP smoke uses a synthetic upstream preload and local server only, not live third-party websites.

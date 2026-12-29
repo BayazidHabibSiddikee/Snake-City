@@ -50,6 +50,10 @@ for (const origin of allowedOrigins) {
   if (!isHttpsUrl(origin)) errors.push(`ARENA_ALLOWED_ORIGINS contains a non-HTTPS origin: ${origin}`);
 }
 
+if (env.BROWSER_RELAY_MODE && env.BROWSER_RELAY_MODE !== 'disabled') {
+  errors.push('BROWSER_RELAY_MODE must be disabled for a public deployment.');
+}
+
 const hostedCheckout = String(env.VITE_SUPPORTER_CHECKOUT_URL ?? '').trim();
 if (hostedCheckout && !isHttpsUrl(hostedCheckout)) {
   errors.push('VITE_SUPPORTER_CHECKOUT_URL must be HTTPS when configured.');

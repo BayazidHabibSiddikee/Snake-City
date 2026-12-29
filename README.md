@@ -68,6 +68,25 @@ For a reverse-proxy deployment, set `TRUST_PROXY_HOPS` only to the number of
 trusted proxy hops in front of Node; forwarded client-IP headers are ignored by
 default. Set `ARENA_ALLOWED_ORIGINS` to the exact HTTPS origins that may open
 multiplayer WebSockets and keep `ARENA_REQUIRE_ORIGIN=true` in production.
+
+The server-side browser and media relays are **disabled by default in
+production**; the public Caddy profile enforces this. The desktop Chromium
+browser, supported direct embeds and local study tools remain available.
+For a personal server on a firewall-protected Wi-Fi/LAN, run
+`BROWSER_RELAY_MODE=private npm start` and use its literal private IP or
+localhost. Do not port-forward this mode or put it behind a public tunnel,
+reverse proxy, or shared gateway. Development defaults to loopback-only
+relay access. Private relay requests must come directly from a private/loopback
+peer; public hostnames, forwarding headers and cross-site browser requests are
+rejected. Both routes share eight concurrent requests, two per client, and a
+120-request/minute aggregate cap, in addition to their own per-client rate
+limits. The page relay rejects oversized responses and pages that forbid frame
+embedding, and preserves upstream content security policies. The media route
+accepts direct audio/video files only. These are per-process guardrails, not a
+metered public proxy service. Run `node scripts/verify-browser-relay.mjs` after
+building to check the real HTTP routes against synthetic upstream responses.
+
+
 Room chat is rate-limited and can redact deployment-specific terms with the
 comma-separated `ARENA_BLOCKED_TERMS` setting. Room file sharing is peer-relayed
 through bounded WebSocket chunks and caps each transfer at 1 GB; it is not a

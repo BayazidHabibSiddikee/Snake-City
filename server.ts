@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { strToU8, zipSync } from 'fflate';
+import { browserRelayAllowed, BrowserRelayBudget, readBrowserRelayMode } from './server/browserRelay.ts';
 import { attachArenaWebSocketServer } from './server/arenaServer.ts';
 import {
   DailyBudgetTracker,
@@ -50,14 +51,16 @@ function resolveServerPort(): number {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = resolveServerPort();
 const IS_PROD = process.env.NODE_ENV === 'production';
+const APP_VERSION = (JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')) as { version: string }).version;
 
 const COMPLIMENT_MODEL = 'gemini-4-hydrogen';
 
 const aiRateLimiter = new SlidingWindowRateLimiter(15, 60_000);
 const proxyRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
 const mediaRateLimiter = new SlidingWindowRateLimiter(6, 60_000);
-const mediaInFlightByIp = new Map<string, number>();
-let activeMediaDownloads = 0;
+const browserRelayMode = readBrowserRelayMode(process.env.BROWSER_RELAY_MODE, IS_PROD);
+const browserRelayBudget = new BrowserRelayBudget();
+const browserRelayRateLimiter = new SlidingWindowRateLimiter(120, 60_000);
 const billingRateLimiter = new SlidingWindowRateLimiter(5, 10 * 60_000);
 const aiDailyBudget = new DailyBudgetTracker(600);
 const complimentCache = new ShortTtlCache<string>(35_000, 120);
@@ -249,7 +252,7 @@ async function startServer(): Promise<void> {
       status: 'ok',
       service: 'snakecity',
       mode: IS_PROD ? 'production' : 'development',
-      version: process.env.npm_package_version || '0.1.0',
+      version: APP_VERSION,
     });
   });
 
@@ -515,6 +518,27 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Public hosts must not operate as anonymous outbound relays. Gate before
+  // rate-limit allocation, DNS, or any upstream requests.
+  app.use(['/api/browser/proxy', '/api/browser/media-download'], (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!browserRelayAllowed(
+      browserRelayMode, req.socket.remoteAddress, req.get('host'),
+      trustedProxyHops > 0 || Boolean(req.get('forwarded') || req.get('x-forwarded-for') || req.get('x-forwarded-host') || req.get('x-forwarded-proto')),
+      req.get('sec-fetch-site'),
+    )) {
+      res.status(403).type('text/plain').send('Browser relay is unavailable on this server. Use Direct Embed for supported sites, open the site in your browser, or use SnakeCity desktop with native Chromium.');
+      return;
+    }
+    const rate = browserRelayRateLimiter.check('all');
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).type('text/plain').send('Browser relay is busy. Please try again shortly.');
+      return;
+    }
+    next();
+  });
+
   app.get('/api/browser/media-download', async (req: Request, res: Response) => {
     const clientIp = getClientIp(req);
     const mediaRate = mediaRateLimiter.check(`media:${clientIp}`);
@@ -523,23 +547,17 @@ async function startServer(): Promise<void> {
       res.status(429).send('Media download rate limit exceeded. Please wait briefly and try again.');
       return;
     }
-    const activeDownloads = mediaInFlightByIp.get(clientIp) ?? 0;
-    if (activeDownloads >= 2 || activeMediaDownloads >= 32) {
-      res.setHeader('Retry-After', '10');
-      res.status(429).send(
-        activeDownloads >= 2
-          ? 'Two media downloads are already active for this connection.'
-          : 'The media download service is busy. Try again shortly.',
-      );
-      return;
-    }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl) {
       res.status(400).send('Missing media URL.');
       return;
     }
-    mediaInFlightByIp.set(clientIp, activeDownloads + 1);
-    activeMediaDownloads += 1;
+    const release = browserRelayBudget.acquire(clientIp);
+    if (!release) {
+      res.setHeader('Retry-After', '10');
+      res.status(429).send('Browser relay is busy. Try again shortly.');
+      return;
+    }
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30_000);
     const abortIfDisconnected = () => {
@@ -554,6 +572,11 @@ async function startServer(): Promise<void> {
       });
       if (!upstream.body) throw new Error('Media response has no body');
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      if (!/^(audio|video)\//i.test(contentType)) {
+        await upstream.body.cancel();
+        res.status(415).type('text/plain').send('Only direct audio and video files are supported by the media relay.');
+        return;
+      }
       const contentLength = Number(upstream.headers.get('content-length') || 0);
       const maxBytes = 250 * 1024 * 1024;
       if (contentLength > maxBytes) {
@@ -562,7 +585,7 @@ async function startServer(): Promise<void> {
         return;
       }
       const safeName = (new URL(finalUrl).pathname.split('/').pop() || 'snakecity-media').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120);
-      res.status(upstream.status).setHeader('Content-Type', contentType).setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.status(upstream.status).setHeader('X-Content-Type-Options', 'nosniff').setHeader('Content-Type', contentType).setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
       let total = 0;
       const sizeGuard = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
@@ -574,6 +597,7 @@ async function startServer(): Promise<void> {
       await pipeline(Readable.from(upstream.body as unknown as AsyncIterable<Uint8Array>), sizeGuard, res);
     } catch (error) {
       const tooLarge = error instanceof Error && error.message === 'MEDIA_DOWNLOAD_TOO_LARGE';
+      if (res.destroyed) return;
       if (!res.headersSent) {
         res.status(tooLarge ? 413 : 502).send(
           tooLarge ? 'Media download exceeds the 250 MB browser limit.' : 'Media could not be downloaded through the safe proxy.',
@@ -584,10 +608,7 @@ async function startServer(): Promise<void> {
     } finally {
       clearTimeout(timeoutId);
       res.off('close', abortIfDisconnected);
-      activeMediaDownloads = Math.max(0, activeMediaDownloads - 1);
-      const remainingDownloads = Math.max(0, (mediaInFlightByIp.get(clientIp) ?? 1) - 1);
-      if (remainingDownloads === 0) mediaInFlightByIp.delete(clientIp);
-      else mediaInFlightByIp.set(clientIp, remainingDownloads);
+      release();
     }
   });
 
@@ -630,7 +651,15 @@ async function startServer(): Promise<void> {
     );
 
     const controller = new AbortController();
+    const release = browserRelayBudget.acquire(clientIp);
+    if (!release) {
+      res.setHeader('Retry-After', '10');
+      res.status(429).send('Browser relay is busy. Try again shortly.');
+      return;
+    }
     const timeoutId = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
+    const abortIfDisconnected = () => { if (!res.writableEnded) controller.abort(); };
+    res.on('close', abortIfDisconnected);
 
     try {
       const { response: upstream, finalUrl } = await fetchWithSafeRedirects(rawUrl, {
@@ -648,12 +677,22 @@ async function startServer(): Promise<void> {
       const finalParsed = new URL(finalUrl);
       const contentType = upstream.headers.get('content-type') || 'text/html; charset=utf-8';
       const isHtml = contentType.toLowerCase().includes('text/html');
-      const { text: rawText } = await readResponseBodyWithLimit(
+      const { text: rawText, truncated } = await readResponseBodyWithLimit(
         upstream,
         isHtml ? MAX_PROXY_HTML_BYTES : MAX_PROXY_TEXT_BYTES,
       );
 
-      res.removeHeader('X-Frame-Options');
+      if (truncated) {
+        res.status(413).type('text/plain').send('This page exceeds the browser relay size limit. Open it directly instead.');
+        return;
+      }
+
+      const sourcePolicy = upstream.headers.get('content-security-policy');
+      // Respect the site's own frame restrictions instead of re-hosting a blocked page.
+      if (upstream.headers.has('x-frame-options') || /(?:^|[;,])\s*frame-ancestors(?:\s|;|$)/i.test(sourcePolicy ?? '')) {
+        res.status(403).type('text/plain').send('The website restricts embedding. Open it directly in your browser or SnakeCity desktop.');
+        return;
+      }
       res.setHeader('X-Portal-Final-Url', finalUrl);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'no-referrer');
@@ -661,7 +700,7 @@ async function startServer(): Promise<void> {
       // can NEVER access parent localStorage, cookies, Firebase auth, or application DOM.
       res.setHeader(
         'Content-Security-Policy',
-        `sandbox allow-scripts allow-forms allow-popups; ${getStudyPageFrameDirective(finalUrl)} object-src 'none'; base-uri https: http:;`,
+        [`sandbox allow-scripts allow-forms allow-popups; ${getStudyPageFrameDirective(finalUrl)} object-src 'none'; base-uri https: http:;`, ...(sourcePolicy ? [sourcePolicy] : [])],
       );
 
       if (!isHtml) {
@@ -756,10 +795,7 @@ async function startServer(): Promise<void> {
 })();
 </script>`;
 
-      let rewrittenHtml = rawText.replace(
-        /<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi,
-        '',
-      );
+      let rewrittenHtml = rawText;
 
       if (shieldEnabled) {
         rewrittenHtml = rewrittenHtml.replace(
@@ -785,13 +821,17 @@ async function startServer(): Promise<void> {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.status(upstream.status).send(rewrittenHtml);
     } catch (err: unknown) {
+      if (res.destroyed) return;
       const statusCode =
+        err instanceof Error && err.message === 'ERR_UPSTREAM_PAYLOAD_TOO_LARGE' ? 413 :
         typeof err === 'object' && err !== null && 'statusCode' in err && typeof err.statusCode === 'number'
           ? err.statusCode
           : 502;
       const safeReason =
         statusCode === 403
           ? 'Destination blocked by Portal Browser network safety policy.'
+          : statusCode === 413
+            ? 'This page exceeds the browser relay size limit.'
           : statusCode === 400
             ? 'Invalid or unsupported destination URL.'
             : 'The remote site could not be reached via Portal Browser Proxy.';
@@ -824,6 +864,8 @@ async function startServer(): Promise<void> {
 </html>`);
     } finally {
       clearTimeout(timeoutId);
+      res.off('close', abortIfDisconnected);
+      release();
     }
   });
 
