@@ -84,3 +84,7 @@ Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 
 ## Spatial Browser stage 2
 - `feature/spatial-browser-focus` adds persistent side screen stations and a phone bottom dock to the interactive reading pane. Keyed overview rendering, offscreen card culling, and removal of always-on per-card transforms reduce rendered-surface overhead. Selected dock screen stays visible when switching/resizing. Real headless Chromium 24 metadata records: 241.5 MiB proportional process memory; 24 + one rich local fixture: 277.3 MiB; immediate before/after four separate live fixture control tabs: 278.6 → 429.3 → 276.8 MiB. Local test only; actual hardware and remote websites remain unverified. 292 tests/type-check/build passed.
+
+## Spatial Browser stage 3
+- Opt-in `feature/spatial-browser-3d-gallery` provides actual Three.js rendered screen stations in eight-record wings, viewpoint left/center/right, raycast interaction and accessible equivalent screen buttons. The gallery has no webpage guests, no continuously running animation, and unloads its GPU resources when a screen opens. Metadata grid remains default/fallback. 293 tests passed in serial; parallel eight-player arena test intermittently timed out, requiring independent investigation.
+- Real Chromium software WebGL rehearsal passed genuine projected raycast-to-selected-tab, mobile viewport, canvas teardown, wing switching and explicit no-WebGL fallback. No remote website content or physical GPU performance claim.

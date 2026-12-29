@@ -1,5 +1,7 @@
 import { PortalChromiumManager } from '../browser';
 import { ASSISTANT_URLS } from './assistantHandoff';
+import { galleryWing, selectedGalleryWing, GALLERY_WING_SIZE } from './spatialGalleryModel';
+import type { SpatialGalleryScene } from './SpatialGalleryScene';
 import { renderSpatialFocusDock, renderSpatialTabCards, revealSelectedSpatialScreen, spatialTabCards, spatialViewportKind } from './spatialWorkspace';
 import { getToolsRouteForId, parseToolsRoute } from '../browserTools';
 import { PortalOfflineCacheController, extractBookmarkCacheableUrls } from '../offlineCache';
@@ -39,6 +41,11 @@ export class StandaloneBrowserShell {
   private spatialEnabled = false;
   private viewportGeneration = 0;
   private assistantGeneration = 0;
+  private galleryEnabled = false;
+  private galleryIndex = 0;
+  private galleryGeneration = 0;
+  private galleryScene: SpatialGalleryScene | null = null;
+  private galleryLoading = false;
   private readonly onSpatialResize = () => {
     const dock = this.container.querySelector<HTMLElement>('#sbsSpatialDockList');
     if (dock && this.spatialEnabled && !this.spatialOverview) revealSelectedSpatialScreen(dock);
@@ -153,7 +160,11 @@ export class StandaloneBrowserShell {
         <section class="spatial-room hidden" id="sbsSpatialRoom" aria-label="Spatial Browser room">
           <div class="spatial-ceiling" aria-hidden="true"></div><div class="spatial-floor" aria-hidden="true"></div>
           <div class="spatial-room-content">
-            <header class="spatial-room-header"><div><p class="spatial-eyebrow">SNAKE CITY / SPATIAL BROWSER</p><h1>Focus room</h1><p>Choose a screen to wake it. Other tabs remain unloaded.</p></div><div class="spatial-room-actions"><span id="sbsSpatialCount" role="status"></span><button type="button" class="sbs-btn" id="sbsSpatialResume">Resume selected</button><button type="button" class="sbs-btn" id="sbsSpatialExit">Standard browser</button></div></header>
+            <header class="spatial-room-header"><div><p class="spatial-eyebrow">SNAKE CITY / SPATIAL BROWSER</p><h1>Focus room</h1><p>Choose a screen to wake it. Other tabs remain unloaded.</p></div><div class="spatial-room-actions"><span id="sbsSpatialCount" role="status"></span><button type="button" class="sbs-btn" id="sbsSpatialGalleryToggle" aria-pressed="false">3D gallery</button><button type="button" class="sbs-btn" id="sbsSpatialResume">Resume selected</button><button type="button" class="sbs-btn" id="sbsSpatialExit">Standard browser</button></div></header>
+            <section id="sbsSpatialGallery" class="spatial-gallery hidden" aria-label="Interactive 3D screen gallery">
+              <div class="spatial-gallery-controls"><button type="button" class="sbs-btn" id="sbsGalleryPrevious">‹ Previous wing</button><span id="sbsGalleryWing" role="status">Wing 1 / 1</span><button type="button" class="sbs-btn" id="sbsGalleryNext">Next wing ›</button><span class="spatial-gallery-spacer"></span><button type="button" class="sbs-btn" id="sbsGalleryLookLeft" aria-label="Turn viewpoint left">← View</button><button type="button" class="sbs-btn" id="sbsGalleryCenter">Center</button><button type="button" class="sbs-btn" id="sbsGalleryLookRight" aria-label="Turn viewpoint right">View →</button></div>
+              <div id="sbsGalleryCanvasHost" class="spatial-gallery-host"></div><p id="sbsGalleryNotice" class="spatial-gallery-notice">Click a screen to open it, or choose a screen below. No webpages run in the gallery.</p><div id="sbsGalleryScreenList" class="spatial-gallery-list" role="group" aria-label="Open screen"></div>
+            </section>
             <div class="spatial-wall" id="sbsSpatialCards" role="group" aria-label="All browser tabs"></div>
             <footer>Private previews show only titles and addresses. Reopening reloads the page; unsaved website edits may be lost.</footer>
           </div>
@@ -247,6 +258,16 @@ export class StandaloneBrowserShell {
   }
 
   private bindEvents(): void {
+    this.container.querySelector('#sbsSpatialGalleryToggle')?.addEventListener('click', () => {
+      this.galleryEnabled = !this.galleryEnabled;
+      if (this.galleryEnabled) this.galleryIndex = selectedGalleryWing(this.visibleSpatialCards());
+      this.render(false);
+    });
+    this.container.querySelector('#sbsGalleryPrevious')?.addEventListener('click', () => { this.galleryIndex--; this.render(false); });
+    this.container.querySelector('#sbsGalleryNext')?.addEventListener('click', () => { this.galleryIndex++; this.render(false); });
+    this.container.querySelector('#sbsGalleryLookLeft')?.addEventListener('click', () => this.galleryScene?.turn(-.23));
+    this.container.querySelector('#sbsGalleryCenter')?.addEventListener('click', () => this.galleryScene?.center());
+    this.container.querySelector('#sbsGalleryLookRight')?.addEventListener('click', () => this.galleryScene?.turn(.23));
     this.container.querySelector('#sbsSpatialBtn')?.addEventListener('click', () => {
       if (this.spatialOverview) this.focusSpatialTab(this.browser.getActiveTab().id);
       else {
@@ -654,9 +675,11 @@ export class StandaloneBrowserShell {
       this.container.querySelector('#sbsSpatialCount')!.textContent = `${cards.length} tab${cards.length === 1 ? '' : 's'} · 0 live pages`;
       this.toolsPanelEl.classList.add('hidden');
       this.disposePrimaryViewport();
+      this.renderSpatialGallery(cards);
       this.statusEl.textContent = 'Spatial overview · all website views unloaded';
       return;
     }
+    this.disposeSpatialGallery();
     const kind = spatialViewportKind(false, toolsRoute !== null, this.isNativeDesktop, active.url.startsWith('chrome://'));
     if (kind === 'none' && toolsRoute !== null) {
       this.disposePrimaryViewport();
@@ -695,6 +718,49 @@ export class StandaloneBrowserShell {
       });
       this.container.querySelector('.sbs-viewport-wrap')!.append(frame);
     }
+  }
+
+  private visibleSpatialCards() {
+    return spatialTabCards(this.browser.getTabs(), this.browser.getActiveTab().id, url => !this.studyMode || this.isAllowedDuringStudyMode(url));
+  }
+
+  private disposeSpatialGallery(): void {
+    if (this.galleryScene || this.galleryLoading) this.galleryGeneration++;
+    this.galleryLoading = false;
+    this.galleryScene?.dispose(); this.galleryScene = null;
+  }
+
+  private renderSpatialGallery(cards: ReturnType<typeof spatialTabCards>): void {
+    const gallery = this.container.querySelector<HTMLElement>('#sbsSpatialGallery')!;
+    const grid = this.container.querySelector<HTMLElement>('#sbsSpatialCards')!;
+    const toggle = this.container.querySelector<HTMLButtonElement>('#sbsSpatialGalleryToggle')!;
+    gallery.classList.toggle('hidden', !this.galleryEnabled);
+    grid.classList.toggle('hidden', this.galleryEnabled);
+    toggle.textContent = this.galleryEnabled ? 'List view' : '3D gallery';
+    toggle.setAttribute('aria-pressed', String(this.galleryEnabled));
+    if (!this.galleryEnabled) { this.disposeSpatialGallery(); return; }
+    const wing = galleryWing(cards, this.galleryIndex); this.galleryIndex = wing.index;
+    this.container.querySelector('#sbsGalleryWing')!.textContent = `Wing ${wing.index + 1} / ${wing.count}`;
+    this.container.querySelector<HTMLButtonElement>('#sbsGalleryPrevious')!.disabled = wing.index === 0;
+    this.container.querySelector<HTMLButtonElement>('#sbsGalleryNext')!.disabled = wing.index + 1 >= wing.count;
+    const list = this.container.querySelector<HTMLElement>('#sbsGalleryScreenList')!;
+    renderSpatialFocusDock(list, wing.cards, id => this.focusSpatialTab(id));
+    if (this.galleryScene) { this.galleryScene.setCards(wing.cards, wing.index * GALLERY_WING_SIZE); return; }
+    if (this.galleryLoading) return;
+    this.galleryLoading = true;
+    const generation = ++this.galleryGeneration;
+    const fail = () => {
+      if (generation !== this.galleryGeneration || this.destroyed) return;
+      this.galleryEnabled = false; this.disposeSpatialGallery(); this.render(false);
+      this.statusEl.textContent = '3D renderer unavailable. The lightweight room remains available.';
+    };
+    void import('./SpatialGalleryScene').then(({ SpatialGalleryScene }) => {
+      if (this.destroyed || generation !== this.galleryGeneration || !this.spatialOverview || !this.galleryEnabled) return;
+      this.galleryLoading = false;
+      this.galleryScene = new SpatialGalleryScene(this.container.querySelector('#sbsGalleryCanvasHost')!, id => this.focusSpatialTab(id), fail);
+      const current = galleryWing(this.visibleSpatialCards(), this.galleryIndex);
+      this.galleryScene.setCards(current.cards, current.index * GALLERY_WING_SIZE);
+    }).catch(fail);
   }
 
   private focusSpatialTab(id: string): void {
@@ -866,6 +932,7 @@ export class StandaloneBrowserShell {
     if (this.destroyed) return;
     this.destroyed = true;
     this.disposePrimaryViewport();
+    this.disposeSpatialGallery();
     this.closeAssistant();
     this.toolsWorkspace?.destroy();
     window.removeEventListener('message', this.messageHandler);

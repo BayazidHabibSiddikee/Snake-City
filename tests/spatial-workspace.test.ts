@@ -35,3 +35,14 @@ test('Committed location survives sleeping, redirect replaces navigation, back/f
   assert.equal(commitSpatialLocation(tab, 'https://user:password@example.com/', false), false);
   assert.equal(tab.url, 'https://example.com/article');
 });
+
+test('3D wings retain access to every screen while bounding live geometry to eight', async () => {
+  const { galleryWing, galleryScreenPosition, selectedGalleryWing } = await import('../src/browser/spatialGalleryModel.ts');
+  const cards = spatialTabCards(tabs(24), 't23', () => true);
+  assert.equal(selectedGalleryWing(cards), 2);
+  assert.deepEqual([0,1,2].flatMap(index=>galleryWing(cards,index).cards.map(card=>card.id)), cards.map(card=>card.id));
+  assert.equal(galleryWing(cards,100).index,2);
+  assert.equal(galleryWing(cards,-1).index,0);
+  assert.equal(galleryWing([],5).count,1);
+  assert.equal(new Set(Array.from({length:8},(_,i)=>JSON.stringify(galleryScreenPosition(i)))).size,8);
+});
