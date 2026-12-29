@@ -1,6 +1,7 @@
 import { ASSISTANT_URLS, requestAssistantHandoff } from './assistantHandoff';
 import { readerRasterScale, readerThumbnailPages, ReaderTextCache, PDF_THUMB_MAX_PIXELS, PDF_THUMB_MAX_EDGE } from './pdfReaderBudget';
 import { buildPdfAssistantExcerpt } from './pdfAssistantText';
+import {emptyPdfStudyRecord,pdfStudyStorageKey,parsePdfStudyRecord,updatePdfStudyNote,togglePdfStudyBookmark,exportPdfStudyNotes,pdfPassagePageRange,rankPdfPagePassages,passageQueryTerms,MAX_NOTE_LENGTH,type PdfStudyRecord,type PdfPassage} from './pdfStudyNotes';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
@@ -281,7 +282,18 @@ export class BrowserToolsWorkspace {
   private readerRotation = 0;
   private readerTheme: PdfTheme = 'paper';
   private readerShowThumbs = false;
-  private readerPanel: 'search' | 'more' | 'ai' | null = null;
+  private readerPanel: 'search' | 'more' | 'ai' | 'study' | null = null;
+  private readerStudy:PdfStudyRecord=emptyPdfStudyRecord();
+  private readerStudyKey:string|null=null;
+  private readerStudyDirty=false;
+  private readerStudyTimer:number|null=null;
+  private readonly flushPdfStudyOnHide=()=>this.flushPdfStudy();
+  private readerStudyStatus='Notes stay on this device.';
+  private readerPassageSeq=0;
+  private readerPassageQuery='';
+  private readerPassageScope:'page'|'nearby'='page';
+  private readerPassageResults:PdfPassage[]=[];
+  private readerPassageStatus='Find relevant text from this PDF without an AI service.';
   private readerLoadSeq = 0;
   private readerSearchSeq = 0;
   private readerThumbSeq = 0;
@@ -434,6 +446,7 @@ export class BrowserToolsWorkspace {
     this.host = host;
     this.callbacks = callbacks;
     this.mountShell();
+    window.addEventListener('pagehide',this.flushPdfStudyOnHide);
     this.render();
   }
 
@@ -756,6 +769,8 @@ export class BrowserToolsWorkspace {
       },
     ];
 
+    this.flushPdfStudy();
+    if(this.activeTool!=='pdf-reader'){this.readerPassageSeq++;}
     this.cancelReaderPaint();
     this.host.querySelector('#btWorkspaceRoot')?.classList.toggle('is-reading', this.activeTool === 'pdf-reader');
     const primaryTools = ['overview','pdf-reader','doc-reader','ocrianano'];
@@ -4807,6 +4822,15 @@ export class BrowserToolsWorkspace {
   // ==================== 5. PDF READER ====================
 
   private async loadPdfIntoReader(name: string, bytes: Uint8Array, password?: string): Promise<void> {
+    this.flushPdfStudy();
+    this.readerStudy=emptyPdfStudyRecord();
+    this.readerStudyKey=null;
+    this.readerStudyStatus='Notes stay in this session.';
+    this.readerPassageSeq++;
+    this.readerPassageResults=[];
+    this.readerPassageQuery='';
+    this.readerPassageScope='page';
+    this.readerPassageStatus='Find relevant text from this PDF without an AI service.';
     const generation=++this.readerLoadSeq;
     this.readerSearchSeq++;
     this.cancelReaderPaint();
@@ -4848,6 +4872,17 @@ export class BrowserToolsWorkspace {
         this.readerAllowCopy = true;
       }
 
+      // Password-protected or permission-restricted documents remain session-only.
+      const key=(!password&&!this.readerHasRestrictions)?await pdfStudyStorageKey(bytes):null;
+      if(!valid())return;
+      if(key){
+        try {
+          this.readerStudy=parsePdfStudyRecord(localStorage.getItem(key),doc.numPages);
+          this.readerStudyKey=key;
+          this.readerPageNum=this.readerStudy.lastPage;
+          this.readerStudyStatus='Notes and reading position saved on this device.';
+        }catch{this.readerStudyStatus='Saved study data could not be opened. Notes are session-only; export before closing.';}
+      }else this.readerStudyStatus='Session-only notes. Export before closing (protected PDF or local storage unavailable).';
       this.activeTool = 'pdf-reader';
       this.callbacks.onToolRouteChange?.('pdf-reader');
       const permNote = this.readerHasRestrictions
@@ -4942,6 +4977,11 @@ export class BrowserToolsWorkspace {
           ? '0 matches'
           : '';
 
+    if(this.readerStudy.lastPage!==this.readerPageNum){
+      this.readerStudy.lastPage=this.readerPageNum;
+      this.readerStudyDirty=true;
+      this.flushPdfStudy();
+    }
     this.stageEl.innerHTML = `
       <div class="bt-reader-shell is-theme-${this.readerTheme}">
         <div class="bt-reader-toolbar">
@@ -4963,6 +5003,7 @@ export class BrowserToolsWorkspace {
             <div class="bt-row-btns bt-reader-actions">
               <button type="button" class="bt-mini-btn ${this.readerShowThumbs?'is-active':''}" id="btReaderThumbToggle" aria-pressed="${this.readerShowThumbs}">Pages</button>
               <button type="button" class="bt-mini-btn" data-reader-panel="search" aria-expanded="${this.readerPanel==='search'}">Find</button>
+              <button type="button" class="bt-mini-btn" data-reader-panel="study" aria-expanded="${this.readerPanel==='study'}">Study</button>
               <button type="button" class="bt-mini-btn bt-reader-ask" data-reader-panel="ai" aria-expanded="${this.readerPanel==='ai'}">Ask AI</button>
               <button type="button" class="bt-mini-btn" data-reader-panel="more" aria-expanded="${this.readerPanel==='more'}">More</button>
             </div>
@@ -5042,6 +5083,21 @@ export class BrowserToolsWorkspace {
           <div class="bt-reader-viewport" id="btReaderViewport">
             <canvas id="btReaderCanvas" class="bt-reader-canvas"></canvas>
           </div>
+          <aside class="bt-reader-study" data-reader-options="study" ${this.readerPanel==='study'?'':'hidden'} aria-label="PDF study notes">
+            <div class="bt-study-heading"><strong>Page ${this.readerPageNum} notes</strong><button type="button" class="bt-mini-btn" id="btStudyBookmark" aria-pressed="${this.readerStudy.bookmarks.includes(this.readerPageNum)}">${this.readerStudy.bookmarks.includes(this.readerPageNum)?'Bookmarked':'Bookmark'}</button></div>
+            <textarea id="btStudyNote" maxlength="${MAX_NOTE_LENGTH}" placeholder="Write what you learned…" aria-label="Notes for current page">${this.escapeHtml(this.readerStudy.notes.find(n=>n.page===this.readerPageNum)?.text??'')}</textarea>
+            <small id="btStudyStatus" role="status">${this.escapeHtml(this.readerStudyStatus)}</small>
+            <div class="bt-study-bookmarks" id="btStudyBookmarks">${this.renderPdfStudyBookmarks()}</div>
+            <button type="button" class="bt-mini-btn" id="btStudyExport">Export notes (.txt)</button>
+            <hr>
+            <strong>Find relevant passages</strong>
+            <p class="bt-muted-copy">Local text matching, not an AI-generated answer. No document is uploaded.</p>
+            <form id="btStudyPassageForm" class="bt-study-passage-form">
+              <input id="btStudyQuery" type="search" maxlength="240" aria-label="Question or topic" placeholder="Question or topic" value="${this.escapeHtml(this.readerPassageQuery)}" ${!this.readerAllowCopy?'disabled':''}>
+              <div class="bt-row-btns"><select id="btStudyScope" aria-label="Pages to search" ${!this.readerAllowCopy?'disabled':''}><option value="page" ${this.readerPassageScope==='page'?'selected':''}>Current page</option><option value="nearby" ${this.readerPassageScope==='nearby'?'selected':''}>Nearby 50 pages</option></select><button type="submit" class="bt-mini-btn" ${!this.readerAllowCopy?'disabled':''}>Find</button></div>
+            </form>
+            <div id="btStudyPassages" class="bt-study-passages" aria-live="polite">${this.renderPdfPassages()}</div>
+          </aside>
         </div>
       </div>
     `;
@@ -5095,18 +5151,126 @@ export class BrowserToolsWorkspace {
     }
   }
 
+  private flushPdfStudy():void{
+    if(this.readerStudyTimer!==null){window.clearTimeout(this.readerStudyTimer);this.readerStudyTimer=null;}
+    if(!this.readerStudyDirty)return;
+    this.readerStudyDirty=false;
+    if(this.readerStudyKey){
+      try{
+        localStorage.setItem(this.readerStudyKey,JSON.stringify(this.readerStudy));
+        this.readerStudyStatus='Saved on this device.';
+      }catch{
+        this.readerStudyKey=null;
+        this.readerStudyStatus='Local storage is full or blocked. Notes remain in this session; export before closing.';
+      }
+    }
+    const status=this.stageEl.querySelector<HTMLElement>('#btStudyStatus');
+    if(status)status.textContent=this.readerStudyStatus;
+  }
+
+  private renderPdfStudyBookmarks():string{
+    const pages=[...new Set([...this.readerStudy.bookmarks,...this.readerStudy.notes.map(n=>n.page)])].sort((a,b)=>a-b);
+    return pages.length?pages.map(p=>`<button type="button" class="bt-mini-btn" data-study-page="${p}">${this.readerStudy.bookmarks.includes(p)?'★ ':''}Page ${p}${this.readerStudy.notes.some(n=>n.page===p)?' · note':''}</button>`).join(''):'<small>No saved pages yet.</small>';
+  }
+
+  private renderPdfPassages():string{
+    if(!this.readerAllowCopy)return '<small>Text extraction is restricted by this PDF.</small>';
+    return `<small>${this.escapeHtml(this.readerPassageStatus)}</small>`+this.readerPassageResults.map(r=>`<button type="button" class="bt-study-passage" data-study-page="${r.page}"><strong>Page ${r.page}</strong><span>${this.escapeHtml(r.text)}</span></button>`).join('');
+  }
+
+  private refreshPdfStudyResults():void{
+    const b=this.stageEl.querySelector('#btStudyBookmarks');
+    if(b)b.innerHTML=this.renderPdfStudyBookmarks();
+    const p=this.stageEl.querySelector('#btStudyPassages');
+    if(p)p.innerHTML=this.renderPdfPassages();
+  }
+
+  private bindPdfStudyEvents():void{
+    const note=this.stageEl.querySelector<HTMLTextAreaElement>('#btStudyNote');
+    note?.addEventListener('input',()=>{
+      const status=this.stageEl.querySelector<HTMLElement>('#btStudyStatus');
+      if(!updatePdfStudyNote(this.readerStudy,this.readerPageNum,note.value,this.readerTotalPages)){
+        if(status)status.textContent='Note limit reached. Shorten notes or export them; this edit is not saved.';
+        return;
+      }
+      this.readerStudyDirty=true;
+      if(status)status.textContent=this.readerStudyKey?'Saving…':'Notes are session-only. Export before closing.';
+      if(this.readerStudyTimer!==null)window.clearTimeout(this.readerStudyTimer);
+      this.readerStudyTimer=window.setTimeout(()=>this.flushPdfStudy(),300);
+      const bookmarks=this.stageEl.querySelector('#btStudyBookmarks');
+      if(bookmarks)bookmarks.innerHTML=this.renderPdfStudyBookmarks();
+    });
+    this.stageEl.querySelector<HTMLButtonElement>('#btStudyBookmark')?.addEventListener('click',e=>{
+      if(!togglePdfStudyBookmark(this.readerStudy,this.readerPageNum,this.readerTotalPages)){
+        this.setStatus('Bookmark limit reached. Remove a bookmark first.','error');return;
+      }
+      this.readerStudyDirty=true;this.flushPdfStudy();
+      const button=e.currentTarget as HTMLButtonElement;
+      const marked=this.readerStudy.bookmarks.includes(this.readerPageNum);
+      button.setAttribute('aria-pressed',String(marked));button.textContent=marked?'Bookmarked':'Bookmark';
+      this.refreshPdfStudyResults();
+    });
+    this.stageEl.querySelector('#btStudyExport')?.addEventListener('click',()=>{
+      this.flushPdfStudy();
+      this.triggerDownload(`${stripFileExtension(this.readerPdfName)}-notes.txt`,new TextEncoder().encode(exportPdfStudyNotes(this.readerPdfName,this.readerStudy)),'text/plain;charset=utf-8');
+    });
+    this.stageEl.querySelector('.bt-reader-study')?.addEventListener('click',e=>{
+      const target=(e.target as HTMLElement).closest<HTMLButtonElement>('[data-study-page]');
+      if(!target)return;
+      const page=Number(target.dataset.studyPage);
+      if(Number.isSafeInteger(page)&&page>=1&&page<=this.readerTotalPages){this.readerPageNum=page;this.render();}
+    });
+    const query=this.stageEl.querySelector<HTMLInputElement>('#btStudyQuery');
+    query?.addEventListener('input',()=>{this.readerPassageQuery=query.value;this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Press Find to search for passages.';this.refreshPdfStudyResults();});
+    this.stageEl.querySelector<HTMLSelectElement>('#btStudyScope')?.addEventListener('change',e=>{this.readerPassageScope=(e.currentTarget as HTMLSelectElement).value==='nearby'?'nearby':'page';this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Press Find to search for passages.';this.refreshPdfStudyResults();});
+    this.stageEl.querySelector('#btStudyPassageForm')?.addEventListener('submit',e=>{e.preventDefault();void this.findPdfStudyPassages();});
+  }
+
+  private async findPdfStudyPassages():Promise<void>{
+    const doc=this.readerPdfDoc;
+    if(!doc||!this.readerAllowCopy)return;
+    const seq=++this.readerPassageSeq;
+    const query=this.readerPassageQuery.trim();
+    this.readerPassageResults=[];
+    if(!passageQueryTerms(query).length){
+      this.readerPassageStatus='Enter a specific term or question to find readable passages.';
+      this.refreshPdfStudyResults();return;
+    }
+    const pages=pdfPassagePageRange(this.readerPageNum,doc.numPages,this.readerPassageScope);
+    this.readerPassageStatus=`Searching ${pages.length} page(s) locally…`;this.refreshPdfStudyResults();
+    const valid=()=>!this.destroyed&&this.readerPdfDoc===doc&&this.activeTool==='pdf-reader'&&seq===this.readerPassageSeq;
+    const results:PdfPassage[]=[];
+    let readable=0;
+    for(const page of pages){
+      if(!valid())return;
+      let text:string;
+      try{text=await this.extractPageTextCached(page);}catch{if(!valid())return;continue;}
+      if(!valid())return;
+      if(text.trim())readable++;
+      results.push(...rankPdfPagePassages(page,text,query));
+      results.sort((a,b)=>b.score-a.score||a.page-b.page);
+      results.splice(5);
+    }
+    if(!valid())return;
+    this.readerPassageResults=results;
+    this.readerPassageStatus=results.length?`Found ${results.length} matching excerpt(s) in pages ${pages[0]}–${pages.at(-1)}. Select one to open its page.`:readable?`No matching terms in pages ${pages[0]}–${pages.at(-1)}. Try a different term.`:'No readable text in the selected pages. Scanned PDF OCR is not available here.';
+    this.refreshPdfStudyResults();
+  }
+
   private bindPdfReaderEvents(): void {
     this.stageEl.querySelector('#btReaderOpenAnother')?.addEventListener('click',()=>this.triggerFilePickerForActiveTool());
     this.stageEl.querySelectorAll<HTMLButtonElement>('[data-reader-panel]').forEach(button=>{
       button.addEventListener('click',()=>{
-        const panel=button.dataset.readerPanel as 'search'|'more'|'ai';
+        const panel=button.dataset.readerPanel as 'search'|'more'|'ai'|'study';
         this.readerPanel=this.readerPanel===panel?null:panel;
+        if(this.readerPanel!=='study'){this.readerPassageSeq++;if(this.readerPassageStatus.startsWith('Searching'))this.readerPassageStatus='Search stopped. Press Find to try again.';this.flushPdfStudy();}
         this.stageEl.querySelectorAll<HTMLButtonElement>('[data-reader-panel]').forEach(btn=>btn.setAttribute('aria-expanded',String(btn.dataset.readerPanel===this.readerPanel)));
         this.stageEl.querySelectorAll<HTMLElement>('[data-reader-options]').forEach(section=>section.hidden=section.dataset.readerOptions!==this.readerPanel);
         if(this.readerPanel==='search') this.stageEl.querySelector<HTMLInputElement>('#btReaderSearchInp')?.focus();
         this.refreshReaderLayout();
       });
     });
+    this.bindPdfStudyEvents();
     this.stageEl.querySelector('#btReaderThumbToggle')?.addEventListener('click', () => {
       this.readerShowThumbs = !this.readerShowThumbs;
       this.render();
@@ -7778,6 +7942,9 @@ export class BrowserToolsWorkspace {
   }
 
   public destroy(): void {
+    this.flushPdfStudy();
+    window.removeEventListener('pagehide',this.flushPdfStudyOnHide);
+    this.readerPassageSeq++;
     this.readerLoadSeq++;
     this.readerSearchSeq++;
     this.cancelReaderPaint();
