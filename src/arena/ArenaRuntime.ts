@@ -282,6 +282,10 @@ export function mountArenaRuntime(
   let ticTacToe: ArenaTicTacToeState = { board: Array(9).fill(null), nextPlayerId: null, xPlayerId: null, oPlayerId: null, winnerId: null, draw: false };
   const incomingFileTransfers = new Map<string, { name: string; size: number; mime: string; totalChunks: number; chunks: Array<Uint8Array | undefined>; received: number; receivedBytes: number }>();
   const outgoingFileTransfers = new Set<string>();
+  const acceptedFileTransfers = new Set<string>();
+  const completedFileTransfers = new Set<string>();
+  let serverFileLimit = ARENA_FILE_SHARE_MAX_BYTES;
+  let serverFileAdmission = false;
   let ankiCardIdx = 0;
   let ankiDrawerOpen = false;
   let ankiExportBusy = false;
@@ -580,6 +584,9 @@ export function mountArenaRuntime(
         if (disposed || epoch !== connectionEpoch) return;
         incomingFileTransfers.clear();
         outgoingFileTransfers.clear();
+        acceptedFileTransfers.clear();
+        completedFileTransfers.clear();
+        serverFileAdmission = false;
         wsStatus = 'offline';
         rankedQueueStatus = null;
         renderHud();
@@ -641,6 +648,8 @@ export function mountArenaRuntime(
     switch (msg.type) {
       case 'welcome':
         myClientId = msg.clientId;
+        serverFileLimit = Number.isSafeInteger(msg.maxFileBytes) && msg.maxFileBytes! > 0 ? Math.min(msg.maxFileBytes!, ARENA_FILE_SHARE_MAX_BYTES) : ARENA_FILE_SHARE_MAX_BYTES;
+        serverFileAdmission = msg.fileAdmission === true;
         pushProfileRegistrationToServer();
         break;
       case 'room_list':
@@ -805,9 +814,17 @@ export function mountArenaRuntime(
         }
         break;
       }
+      case 'room_file_accepted':
+        if (outgoingFileTransfers.has(msg.transferId)) acceptedFileTransfers.add(msg.transferId);
+        break;
+      case 'room_file_complete':
+        if (outgoingFileTransfers.has(msg.transferId)) completedFileTransfers.add(msg.transferId);
+        break;
       case 'room_file_abort':
         incomingFileTransfers.delete(msg.transferId);
         outgoingFileTransfers.delete(msg.transferId);
+        acceptedFileTransfers.delete(msg.transferId);
+        completedFileTransfers.delete(msg.transferId);
         statusNotice = msg.reason;
         if (mode === 'lobby') renderHud();
         break;
@@ -1540,28 +1557,54 @@ export function mountArenaRuntime(
       renderHud();
       return;
     }
-    if (file.size <= 0 || file.size > ARENA_FILE_SHARE_MAX_BYTES) {
-      statusNotice = 'Room sharing supports files up to 1 GB.';
+    if (file.size <= 0 || file.size > serverFileLimit) {
+      statusNotice = `Room sharing supports files up to ${(serverFileLimit / 1048576).toFixed(serverFileLimit % 1048576 ? 2 : 0)} MB on this server.`;
       renderHud();
       return;
     }
     const chunkSize = ARENA_FILE_CHUNK_BYTES;
     const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
     const transferId = `${myClientId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const admissionRequired = serverFileAdmission;
+    const transferSocket = ws;
+    const stillActive = () => outgoingFileTransfers.has(transferId) && !disposed && ws === transferSocket && ws?.readyState === WebSocket.OPEN;
+    const waitForTransfer = async (set: Set<string>, timeoutMs: number): Promise<boolean> => {
+      const deadline = performance.now() + timeoutMs;
+      while (stillActive() && !set.has(transferId) && performance.now() < deadline) {
+        await new Promise(resolve => window.setTimeout(resolve, 25));
+      }
+      return stillActive() && set.has(transferId);
+    };
     outgoingFileTransfers.add(transferId);
-    sendWs({ type: 'room_file_start', transferId, name: file.name, size: file.size, mime: file.type || 'application/octet-stream', totalChunks });
-    for (let index = 0; index < totalChunks; index += 1) {
-      if (!outgoingFileTransfers.has(transferId) || disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
-      while (ws.bufferedAmount > 2 * 1024 * 1024) await new Promise((resolve) => window.setTimeout(resolve, 25));
-      const bytes = new Uint8Array(await file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize)).arrayBuffer());
-      if (!outgoingFileTransfers.has(transferId)) return;
-      sendWs({ type: 'room_file_chunk', transferId, index, data: encodeBase64(bytes) });
-      statusNotice = `Sharing ${file.name} · ${Math.round(((index + 1) / totalChunks) * 100)}%`;
+    try {
+      sendWs({ type: 'room_file_start', transferId, name: file.name, size: file.size, mime: file.type || 'application/octet-stream', totalChunks });
+      if (admissionRequired && !(await waitForTransfer(acceptedFileTransfers, 5000))) {
+        if (stillActive()) { statusNotice = 'File transfer was not accepted by the server.'; renderHud(); }
+        return;
+      }
+      for (let index = 0; index < totalChunks; index += 1) {
+        if (!stillActive() || !transferSocket) return;
+        while (stillActive() && transferSocket.bufferedAmount > 2 * 1024 * 1024) await new Promise((resolve) => window.setTimeout(resolve, 25));
+        if (!stillActive()) return;
+        const bytes = new Uint8Array(await file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize)).arrayBuffer());
+        if (!stillActive()) return;
+        sendWs({ type: 'room_file_chunk', transferId, index, data: encodeBase64(bytes) });
+        statusNotice = `Sharing ${file.name} · ${Math.round(((index + 1) / totalChunks) * 100)}%`;
+        if (mode === 'lobby') renderHud();
+        // Stay below the server's shared 18-message/second client budget.
+        if (index + 1 < totalChunks) await new Promise(resolve => window.setTimeout(resolve, 90));
+      }
+      if (admissionRequired && !(await waitForTransfer(completedFileTransfers, 10000))) {
+        if (stillActive()) { statusNotice = 'File transfer was not confirmed by the server.'; renderHud(); }
+        return;
+      }
+      statusNotice = admissionRequired ? `Sent ${file.name} through the room server.` : `Sent ${file.name} to the server; delivery unconfirmed.`;
       if (mode === 'lobby') renderHud();
+    } finally {
+      outgoingFileTransfers.delete(transferId);
+      acceptedFileTransfers.delete(transferId);
+      completedFileTransfers.delete(transferId);
     }
-    outgoingFileTransfers.delete(transferId);
-    statusNotice = `Shared ${file.name} with the room.`;
-    if (mode === 'lobby') renderHud();
   }
 
   function encodeBase64(bytes: Uint8Array): string {

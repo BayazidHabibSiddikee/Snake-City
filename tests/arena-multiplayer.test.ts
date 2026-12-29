@@ -653,12 +653,12 @@ describe('Multiplayer Battle Arena — WebSocket Server (/ws/arena, up to 8 Play
       }));
       const fileErr = await queues[0].nextWhere((message) => message.type === 'error');
       assert.equal(fileErr.type, 'error');
-      assert.match(fileErr.message, /1 GB/i);
+      assert.match(fileErr.message, /64 MB/i);
 
       sockets[0].send(JSON.stringify({ type: 'room_file_start', transferId: 'lying-chunk-count', name: 'tiny.bin', size: 1, mime: 'application/octet-stream', totalChunks: 100000 }));
       const metadataErr = await queues[0].nextWhere((message) => message.type === 'error');
       assert.equal(metadataErr.type, 'error');
-      assert.match(metadataErr.message, /1 GB/i);
+      assert.match(metadataErr.message, /64 MB/i);
     } finally {
       for (const ws of sockets) ws.close();
       arenaHandle.close();

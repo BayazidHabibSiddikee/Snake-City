@@ -62,12 +62,25 @@ import {
 } from '../src/arena/arenaTypes.ts';
 
 const MAX_ARENA_FILE_RELAY_BUFFERED_BYTES = 4 * 1024 * 1024;
+const MAX_OUTBOUND_BUFFER_BYTES = 4 * 1024 * 1024;
+const MAX_PENDING_MESSAGES = 32;
+const MAX_PENDING_BYTES = 512 * 1024;
+const MAX_ANKI_SUBSCRIPTIONS_PER_CLIENT = 4;
+const MAX_PROFILE_CACHE = 1024;
+
+function boundedLimit(value: unknown, fallback: number, ceiling: number): number {
+  const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+  return typeof number === 'number' && Number.isSafeInteger(number) && number >= 1 && number <= ceiling ? number : fallback;
+}
 
 interface ConnectedClient {
   id: string;
   profileId: string;
   verifiedUid: string | null;
   messageQueue: Promise<void>;
+  pendingMessages: number;
+  pendingBytes: number;
+  alive: boolean;
   ws: WebSocket;
   roomCode: string | null;
   ankiRooms: Set<string>;
@@ -198,18 +211,10 @@ function sanitizeInputFrame(raw: unknown): ArenaInputFrame {
   return { moveX, moveZ, aimHeading, castSlot, guardPressed };
 }
 
-function parseQueueType(raw: unknown, fallback: ArenaQueueType = 'casual'): ArenaQueueType {
-  return raw === 'ranked' ? 'ranked' : raw === 'casual' ? 'casual' : fallback;
-}
-
-function sanitizeProfileId(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string') return fallback;
-  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96);
-  return cleaned.length >= 2 ? cleaned : fallback;
-}
-
 export interface ArenaWsHandle {
   wss: WebSocketServer;
+  /** Process-local resource counts, deliberately not a public endpoint. */
+  resourceCounts: () => { clients: number; rooms: number; ankiChannels: number; transfers: number; rankedProfiles: number };
   close: () => void;
 }
 
@@ -222,6 +227,11 @@ export interface ArenaWsOptions {
   blockedChatTerms?: string[];
   /** Number of trusted reverse-proxy hops in front of the WebSocket server. */
   trustedProxyHops?: number;
+  maxConnections?: number;
+  maxRooms?: number;
+  maxAnkiChannels?: number;
+  maxFileBytes?: number;
+  maxTransfers?: number;
 }
 
 /** Resolve a WebSocket client address without trusting forwarded headers by default. */
@@ -263,6 +273,12 @@ export function attachArenaWebSocketServer(
     Math.min(4, Number.isFinite(options.trustedProxyHops) ? Math.floor(options.trustedProxyHops!) : 0),
   );
 
+  const maxConnections = boundedLimit(options.maxConnections ?? process.env.ARENA_MAX_CONNECTIONS, 64, 128);
+  const maxRooms = boundedLimit(options.maxRooms ?? process.env.ARENA_MAX_ROOMS, 12, 32);
+  const maxAnkiChannels = boundedLimit(options.maxAnkiChannels ?? process.env.ARENA_MAX_ANKI_CHANNELS, 32, 64);
+  const maxFileBytes = boundedLimit(options.maxFileBytes ?? process.env.ARENA_MAX_FILE_BYTES, 64 * 1024 * 1024, MAX_ARENA_FILE_BYTES);
+  const maxTransfers = boundedLimit(options.maxTransfers ?? process.env.ARENA_MAX_TRANSFERS, 8, 32);
+  let closing = false;
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: 262_144, // 256 KB allows full Ocrianano Anki flashcard decks
@@ -292,7 +308,7 @@ export function attachArenaWebSocketServer(
   const isAllowedOrigin = (request: IncomingMessage): boolean => {
     const origin = request.headers.origin;
     if (!origin) return process.env.ARENA_REQUIRE_ORIGIN !== 'true';
-    if (allowedOrigins.has(origin)) return true;
+    if (allowedOrigins.size > 0) return allowedOrigins.has(origin);
     const host = request.headers.host;
     return host ? origin === `http://${host}` || origin === `https://${host}` : false;
   };
@@ -309,9 +325,13 @@ export function attachArenaWebSocketServer(
     const ip = requestIp(request);
     const rate = connectionRateLimiter.check(`arena-connection:${ip}`);
     const active = connectionCountsByIp.get(ip) ?? 0;
-    if (!isAllowedOrigin(request) || !rate.allowed || active >= 32) {
+    if (!isAllowedOrigin(request)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
+      return;
+    }
+    if (closing || !rate.allowed || active >= 32 || clients.size >= maxConnections) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 10\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
     wss.handleUpgrade(request, socket, head, (ws) => {
@@ -322,9 +342,10 @@ export function attachArenaWebSocketServer(
   const getActivePlayers = (room: ArenaRoom): RoomPlayer[] =>
     room.players.filter((p): p is RoomPlayer => p !== null);
 
-  const getOrCreateAnkiChannel = (roomCode: string): AnkiRoomChannel => {
+  const getOrCreateAnkiChannel = (roomCode: string): AnkiRoomChannel | null => {
     const existing = ankiChannels.get(roomCode);
     if (existing) return existing;
+    if (ankiChannels.size >= maxAnkiChannels) return null;
     const created: AnkiRoomChannel = {
       roomCode,
       deck: null,
@@ -359,17 +380,22 @@ export function attachArenaWebSocketServer(
     }
   };
 
+  const pruneProfiles = () => {
+    if (profilesById.size <= MAX_PROFILE_CACHE) return;
+    const retained = new Set(Array.from(clients.values(), client => client.profileId));
+    for (const room of rooms.values()) {
+      for (const player of room.players) if (player) retained.add(player.profileId);
+    }
+    for (const id of profilesById.keys()) {
+      if (profilesById.size <= MAX_PROFILE_CACHE) break;
+      if (!retained.has(id)) profilesById.delete(id);
+    }
+  };
+
   const resolveOrCreateProfile = (
     client: ConnectedClient,
-    hints?: {
-      profileId?: unknown;
-      elo?: unknown;
-      matchesPlayed?: unknown;
-      wins?: unknown;
-      losses?: unknown;
-    },
   ): ArenaRankedPlayerProfile => {
-    const pid = sanitizeProfileId(hints?.profileId, client.profileId || client.id);
+    const pid = client.verifiedUid ?? client.id;
     client.profileId = pid;
     const existing = profilesById.get(pid);
     if (existing) return existing;
@@ -390,7 +416,7 @@ export function attachArenaWebSocketServer(
       losses,
       rankTier: getArenaRankTier(initialElo).label,
     };
-    profilesById.set(pid, created);
+    if (client.verifiedUid) { profilesById.set(pid, created); pruneProfiles(); }
     return created;
   };
 
@@ -467,10 +493,19 @@ export function attachArenaWebSocketServer(
     };
   };
 
-  const sendToClient = (client: ConnectedClient | undefined, msg: ArenaServerMessage) => {
+  const sendToClient = (client: ConnectedClient | undefined, msg: ArenaServerMessage, encoded?: string) => {
     if (!client || client.ws.readyState !== WebSocket.OPEN) return;
+    if (client.ws.bufferedAmount > MAX_OUTBOUND_BUFFER_BYTES) {
+      client.ws.terminate();
+      return;
+    }
     try {
-      client.ws.send(JSON.stringify(msg));
+      const payload = encoded ?? JSON.stringify(msg);
+      if (client.ws.bufferedAmount + Buffer.byteLength(payload) > MAX_OUTBOUND_BUFFER_BYTES) {
+        client.ws.terminate();
+        return;
+      }
+      client.ws.send(payload);
     } catch {
       // ignore closed socket error
     }
@@ -520,13 +555,23 @@ export function attachArenaWebSocketServer(
 
   const cleanupExpiredFileTransfers = (now = Date.now()) => {
     for (const [transferId, transfer] of fileTransfers.entries()) {
-      if (transfer.expiresAtMs <= now) fileTransfers.delete(transferId);
+      if (transfer.expiresAtMs <= now) {
+        fileTransfers.delete(transferId);
+        const room = rooms.get(transfer.roomCode);
+        const message: ArenaServerMessage = {type:'room_file_abort', transferId, reason:'File transfer expired.'};
+        if (room) broadcastFileMessage(room, transfer.senderId, message);
+        sendToClient(clients.get(transfer.senderId), message);
+      }
     }
   };
 
   const cleanupFileTransfersForSender = (senderId: string) => {
     for (const [transferId, transfer] of fileTransfers.entries()) {
-      if (transfer.senderId === senderId) fileTransfers.delete(transferId);
+      if (transfer.senderId === senderId) {
+        fileTransfers.delete(transferId);
+        const room = rooms.get(transfer.roomCode);
+        if (room) broadcastFileMessage(room, senderId, {type:'room_file_abort',transferId,reason:'File sender left the room.'});
+      }
     }
   };
 
@@ -644,6 +689,7 @@ export function attachArenaWebSocketServer(
     )).catch((error: unknown) => {
       console.error('Failed to persist authoritative Arena rankings.', error);
     });
+    pruneProfiles();
   };
 
   const resolveMatchAfterDisconnect = (room: ArenaRoom, departedName: string, reason: string) => {
@@ -898,7 +944,7 @@ export function attachArenaWebSocketServer(
     const now = Date.now();
     let formedAny = false;
 
-    while (rankedQueue.size >= 2) {
+    while (rankedQueue.size >= 2 && rooms.size < maxRooms) {
       const candidates = Array.from(rankedQueue.values()).map((e) => ({
         id: e.clientId,
         elo: e.elo,
@@ -984,7 +1030,6 @@ export function attachArenaWebSocketServer(
         rpsChoices: new Map(),
       };
       rooms.set(roomCode, room);
-      getOrCreateAnkiChannel(roomCode);
 
       for (const p of getActivePlayers(room)) {
         const cli = clients.get(p.clientId);
@@ -1059,8 +1104,8 @@ export function attachArenaWebSocketServer(
         if (msg.name) {
           client.peerName = sanitizePlayerName(msg.name, client.peerName);
         }
-        if (persistedProfile) profilesById.set(uid, persistedProfile);
-        const profile = resolveOrCreateProfile(client, { profileId: uid });
+        if (persistedProfile) { profilesById.set(uid, persistedProfile); pruneProfiles(); }
+        const profile = resolveOrCreateProfile(client);
         sendToClient(client, { type: 'elo_profile_updated', profile });
         break;
       }
@@ -1079,7 +1124,7 @@ export function attachArenaWebSocketServer(
         const preferredMapId: ArenaMapId = isArenaMapId(msg.preferredMapId)
           ? msg.preferredMapId
           : 'crimson_graveyard';
-        const profile = resolveOrCreateProfile(client, { ...msg, profileId: client.verifiedUid });
+        const profile = resolveOrCreateProfile(client);
 
         rankedQueue.set(client.id, {
           clientId: client.id,
@@ -1102,6 +1147,12 @@ export function attachArenaWebSocketServer(
       }
 
       case 'create_room': {
+        const previous = client.roomCode ? rooms.get(client.roomCode) : undefined;
+        const freesRoom = previous !== undefined && getActivePlayers(previous).length === 1;
+        if (rooms.size >= maxRooms && !freesRoom) {
+          sendArenaError(client, 'Room capacity reached. Join an existing room or try again shortly.');
+          break;
+        }
         removeFromRankedQueue(client, false);
         if (client.roomCode) removeClientFromRoom(client);
         const roomCode = generateRoomCode(rooms);
@@ -1109,10 +1160,10 @@ export function attachArenaWebSocketServer(
         const mapId: ArenaMapId = isArenaMapId(msg.mapId) ? msg.mapId : 'crimson_graveyard';
         const maxPlayers = sanitizeMaxPlayers(msg.maxPlayers, MAX_ARENA_PLAYERS);
         const matchMode = parseMatchMode(msg.matchMode, 'ffa');
-        const queueType = parseQueueType(msg.queueType, 'casual');
+        const queueType: ArenaQueueType = 'casual'; // Ranked rooms are created only by verified matchmaking.
         const name = sanitizePlayerName(msg.name, 'Cultivator');
         client.peerName = name;
-        const profile = resolveOrCreateProfile(client, msg);
+        const profile = resolveOrCreateProfile(client);
 
         const player0: RoomPlayer = {
           slot: 0,
@@ -1146,8 +1197,7 @@ export function attachArenaWebSocketServer(
           rpsChoices: new Map(),
         };
         rooms.set(roomCode, room);
-        getOrCreateAnkiChannel(roomCode);
-        client.roomCode = roomCode;
+          client.roomCode = roomCode;
         sendToClient(client, {
           type: 'room_joined',
           yourSlot: 0,
@@ -1169,6 +1219,15 @@ export function attachArenaWebSocketServer(
             type: 'error',
             message: `Room "${targetCode}" is currently in battle. Wait for the round to finish.`,
           });
+          return;
+        }
+        if (room.queueType === 'ranked' && client.roomCode !== targetCode) {
+          sendArenaError(client, 'Ranked rooms are reserved for their matched players.');
+          return;
+        }
+        if (client.roomCode === targetCode) {
+          const current = room.players.find(p => p?.clientId === client.id);
+          if (current) sendToClient(client, {type:'room_joined', yourSlot: current.slot, room:serializeRoom(room)});
           return;
         }
         let openIdx = -1;
@@ -1194,7 +1253,7 @@ export function attachArenaWebSocketServer(
         const faction = parseFaction(msg.faction, defaultFaction);
         const name = sanitizePlayerName(msg.name, `Challenger ${openIdx + 1}`);
         client.peerName = name;
-        const profile = resolveOrCreateProfile(client, msg);
+        const profile = resolveOrCreateProfile(client);
         room.players[openIdx] = {
           slot: openIdx,
           clientId: client.id,
@@ -1322,8 +1381,8 @@ export function attachArenaWebSocketServer(
         }
         const fileName = sanitizeArenaFileName(msg.name);
         const size = typeof msg.size === 'number' && Number.isFinite(msg.size) ? Math.max(0, Math.min(msg.size, 50 * 1024 * 1024 * 1024)) : 0;
-        if (!fileName || size <= 0 || size > MAX_ARENA_FILE_BYTES) {
-          sendArenaError(client, 'Shared files must be between 1 byte and 1 GB.');
+        if (!fileName || size <= 0 || size > maxFileBytes) {
+          sendArenaError(client, `Shared files must be between 1 byte and ${Math.floor(maxFileBytes / (1024 * 1024))} MB on this server.`);
           break;
         }
         const mime = sanitizeArenaMime(msg.mime);
@@ -1343,16 +1402,20 @@ export function attachArenaWebSocketServer(
         const totalChunks = Number.isInteger(msg.totalChunks) ? Math.max(1, Math.min(msg.totalChunks, MAX_ARENA_FILE_CHUNKS)) : 0;
         const transferId = sanitizeArenaFileName(msg.transferId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
         const expectedChunks = getArenaFileChunkCount(size);
-        if (!room || !name || !transferId || !totalChunks || totalChunks !== expectedChunks || size <= 0 || size > MAX_ARENA_FILE_BYTES) {
-          sendArenaError(client, 'Shared files must be between 1 byte and 1 GB.');
+        const rejectTransfer = (reason: string) => {
+          sendArenaError(client, reason);
+          if (transferId) sendToClient(client, {type:'room_file_abort', transferId, reason});
+        };
+        if (!room || !name || !transferId || !totalChunks || totalChunks !== expectedChunks || size <= 0 || size > maxFileBytes) {
+          rejectTransfer(`Shared files must be between 1 byte and ${maxFileBytes} bytes (up to ${(maxFileBytes / 1048576).toFixed(0)} MB) on this server.`);
           break;
         }
         if (fileTransfers.has(transferId)) {
-          sendArenaError(client, 'That file transfer id is already in use.');
+          rejectTransfer('That file transfer id is already in use.');
           break;
         }
-        if (activeTransfersFor(client.id).length >= MAX_ACTIVE_FILE_TRANSFERS_PER_CLIENT) {
-          sendArenaError(client, 'Finish the current file transfers before starting another.');
+        if (fileTransfers.size >= maxTransfers || activeTransfersFor(client.id).length >= MAX_ACTIVE_FILE_TRANSFERS_PER_CLIENT) {
+          rejectTransfer('Finish the current file transfers before starting another.');
           break;
         }
         const transfer: RoomFileTransferState = {
@@ -1368,6 +1431,7 @@ export function attachArenaWebSocketServer(
           expiresAtMs: Date.now() + 15 * 60_000,
         };
         fileTransfers.set(transferId, transfer);
+        sendToClient(client, { type: 'room_file_accepted', transferId });
         broadcastFileMessage(room, client.id, { type: 'room_file_start', transfer });
         break;
       }
@@ -1379,7 +1443,7 @@ export function attachArenaWebSocketServer(
         if (Date.now() > transfer.expiresAtMs || !Number.isInteger(msg.index) || msg.index < 0 || msg.index >= transfer.totalChunks) return;
         if (!isSafeArenaBase64Chunk(msg.data)) return;
         const expectedBytes = Math.min(ARENA_FILE_CHUNK_BYTES, transfer.size - msg.index * ARENA_FILE_CHUNK_BYTES);
-        if (msg.data.length !== 4 * Math.ceil(expectedBytes / 3)) return;
+        if (msg.data.length !== 4 * Math.ceil(expectedBytes / 3) || msg.data.length / 4 * 3 - (msg.data.endsWith('==') ? 2 : msg.data.endsWith('=') ? 1 : 0) !== expectedBytes) return;
         if (transfer.receivedChunks.has(msg.index)) return;
         const hasSlowRecipient = room.players.some((player) => {
           if (!player || player.clientId === client.id) return false;
@@ -1395,7 +1459,10 @@ export function attachArenaWebSocketServer(
         }
         transfer.receivedChunks.add(msg.index);
         broadcastFileMessage(room, client.id, { type: 'room_file_chunk', transferId: transfer.transferId, index: msg.index, data: msg.data });
-        if (transfer.receivedChunks.size >= transfer.totalChunks) fileTransfers.delete(transfer.transferId);
+        if (transfer.receivedChunks.size >= transfer.totalChunks) {
+          fileTransfers.delete(transfer.transferId);
+          sendToClient(client, {type:'room_file_complete', transferId:transfer.transferId});
+        }
         break;
       }
 
@@ -1506,7 +1573,12 @@ export function attachArenaWebSocketServer(
         if (msg.surface === 'arena' || msg.surface === 'ocrianano') {
           client.surface = msg.surface;
         }
+        if (!client.ankiRooms.has(roomCode) && client.ankiRooms.size >= MAX_ANKI_SUBSCRIPTIONS_PER_CLIENT) {
+          sendArenaError(client, 'Study room subscription limit reached. Leave another study room first.');
+          break;
+        }
         const ch = getOrCreateAnkiChannel(roomCode);
+        if (!ch) { sendArenaError(client, 'Study room capacity reached. Try again shortly.'); break; }
         ch.subscribers.add(client.id);
         client.ankiRooms.add(roomCode);
 
@@ -1541,6 +1613,7 @@ export function attachArenaWebSocketServer(
           return;
         }
         const ch = getOrCreateAnkiChannel(roomCode);
+        if (!ch) { sendArenaError(client, 'Study room capacity reached. Try again shortly.'); break; }
         const actorName = resolveActorName(client, roomCode);
         const sanitized = sanitizeSyncedAnkiDeckInput(
           roomCode,
@@ -1615,6 +1688,9 @@ export function attachArenaWebSocketServer(
       profileId: id,
       verifiedUid: null,
       messageQueue: Promise.resolve(),
+      pendingMessages: 0,
+      pendingBytes: 0,
+      alive: true,
       ws,
       roomCode: null,
       ankiRooms: new Set<string>(),
@@ -1627,8 +1703,12 @@ export function attachArenaWebSocketServer(
       type: 'welcome',
       clientId: client.id,
       serverTimeMs: Date.now(),
+      maxFileBytes,
+      fileAdmission: true,
     });
 
+    ws.on('pong', () => { client.alive = true; });
+    ws.on('error', () => ws.terminate());
     ws.on('message', (rawData) => {
       const messageRate = messageRateLimiter.check(`arena-message:${client.id}`);
       if (!messageRate.allowed) {
@@ -1636,13 +1716,22 @@ export function attachArenaWebSocketServer(
         ws.close(1008, 'Rate limit exceeded');
         return;
       }
+      if (closing || ws.readyState !== WebSocket.OPEN) return;
+      const bytes = Array.isArray(rawData) ? rawData.reduce((sum, buf) => sum + buf.byteLength, 0) : rawData.byteLength;
+      if (client.pendingMessages >= MAX_PENDING_MESSAGES || client.pendingBytes + bytes > MAX_PENDING_BYTES) {
+        ws.close(1008, 'Arena message queue limit exceeded');
+        return;
+      }
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
         const parsed = JSON.parse(text) as ArenaClientMessage;
         if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
+          client.pendingMessages++;
+          client.pendingBytes += bytes;
           client.messageQueue = client.messageQueue
-            .then(() => handleMessage(client, parsed))
-            .catch(() => sendArenaError(client, 'Ranked identity verification failed.'));
+            .then(() => { if (!closing && ws.readyState === WebSocket.OPEN) return handleMessage(client, parsed); })
+            .catch(() => sendArenaError(client, 'Arena message could not be processed.'))
+            .finally(() => { client.pendingMessages--; client.pendingBytes -= bytes; });
         }
       } catch {
         sendToClient(client, { type: 'error', message: 'Malformed arena message payload.' });
@@ -1657,6 +1746,7 @@ export function attachArenaWebSocketServer(
       unsubscribeAnkiRoom(client);
       removeClientFromRoom(client);
       clients.delete(client.id);
+      pruneProfiles();
     });
   });
 
@@ -1666,6 +1756,16 @@ export function attachArenaWebSocketServer(
     }
   }, matchmakingIntervalMs);
 
+  const heartbeatTimer = setInterval(() => {
+    for (const client of clients.values()) {
+      if (!client.alive || client.ws.readyState !== WebSocket.OPEN) {
+        client.ws.terminate();
+      } else {
+        client.alive = false;
+        client.ws.ping();
+      }
+    }
+  }, 30_000);
   const fileCleanupTimer = setInterval(() => cleanupExpiredFileTransfers(), 30_000);
 
   const tickTimer = setInterval(() => {
@@ -1717,8 +1817,9 @@ export function attachArenaWebSocketServer(
         match: room.match,
         serverTimeMs: now,
       };
+      const encoded = JSON.stringify(snapMsg);
       for (const p of active) {
-        sendToClient(clients.get(p.clientId), snapMsg);
+        sendToClient(clients.get(p.clientId), snapMsg, encoded);
       }
 
       if (postStepPhase === 'finished') {
@@ -1729,10 +1830,13 @@ export function attachArenaWebSocketServer(
 
   return {
     wss,
+    resourceCounts: () => ({clients: clients.size, rooms: rooms.size, ankiChannels: ankiChannels.size, transfers: fileTransfers.size, rankedProfiles: profilesById.size}),
     close: () => {
+      closing = true;
       clearInterval(matchmakingTimer);
       clearInterval(tickTimer);
       clearInterval(fileCleanupTimer);
+      clearInterval(heartbeatTimer);
       fileTransfers.clear();
       for (const client of clients.values()) {
         client.ws.close();

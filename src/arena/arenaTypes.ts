@@ -489,7 +489,7 @@ export type ArenaClientMessage =
     };
 
 export type ArenaServerMessage =
-  | { type: 'welcome'; clientId: string; serverTimeMs: number }
+  | { type: 'welcome'; clientId: string; serverTimeMs: number; maxFileBytes?: number; fileAdmission?: boolean }
   | { type: 'room_list'; rooms: ArenaPublicRoomListing[] }
   | { type: 'room_joined'; yourSlot: number; room: ArenaRoomSnapshot }
   | { type: 'room_state'; room: ArenaRoomSnapshot }
@@ -505,6 +505,8 @@ export type ArenaServerMessage =
   | { type: 'room_closed'; reason: string }
   | { type: 'room_chat'; message: ArenaRoomChatMessage }
   | { type: 'room_file_start'; transfer: ArenaRoomFileTransfer }
+  | { type: 'room_file_accepted'; transferId: string }
+  | { type: 'room_file_complete'; transferId: string }
   | { type: 'room_file_chunk'; transferId: string; index: number; data: string }
   | { type: 'room_file_abort'; transferId: string; reason: string }
   | { type: 'room_ttt_state'; state: ArenaTicTacToeState }

@@ -23,47 +23,25 @@ import {
 
 function createMessageQueue(ws: WebSocket) {
   const queue: ArenaServerMessage[] = [];
-  const waiters: Array<(msg: ArenaServerMessage) => void> = [];
-
-  ws.on('message', (raw) => {
-    const msg = JSON.parse(raw.toString('utf8')) as ArenaServerMessage;
-    const waiter = waiters.shift();
-    if (waiter) {
-      waiter(msg);
-    } else {
-      queue.push(msg);
-    }
+  const waiters: Array<{predicate:(msg:ArenaServerMessage)=>boolean; resolve:(msg:ArenaServerMessage)=>void; timer:ReturnType<typeof setTimeout>}> = [];
+  ws.on('message',raw=>{
+    const msg=JSON.parse(raw.toString()) as ArenaServerMessage;
+    const index=waiters.findIndex(w=>w.predicate(msg));
+    if(index>=0){const [w]=waiters.splice(index,1);clearTimeout(w.timer);w.resolve(msg);}
+    else queue.push(msg);
   });
-
-  async function nextWhere(
-    predicate: (msg: ArenaServerMessage) => boolean,
-    timeoutMs = 4000,
-  ): Promise<ArenaServerMessage> {
-    for (let i = 0; i < queue.length; i += 1) {
-      if (predicate(queue[i])) {
-        return queue.splice(i, 1)[0];
-      }
-    }
-
-    return await new Promise<ArenaServerMessage>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error('Timed out waiting for ArenaServerMessage'));
-      }, timeoutMs);
-
-      const pump = (msg: ArenaServerMessage) => {
-        if (predicate(msg)) {
-          clearTimeout(timer);
-          resolve(msg);
-        } else {
-          waiters.push(pump);
-        }
-      };
-
-      waiters.push(pump);
+  async function nextWhere(predicate:(msg:ArenaServerMessage)=>boolean,timeoutMs=4000):Promise<ArenaServerMessage>{
+    const index=queue.findIndex(predicate);
+    if(index>=0)return queue.splice(index,1)[0];
+    return await new Promise((resolve,reject)=>{
+      const waiter={predicate,resolve,timer:setTimeout(()=>{
+        const i=waiters.indexOf(waiter);if(i>=0)waiters.splice(i,1);
+        reject(new Error('Timed out waiting for '+predicate.toString()+'; buffered '+queue.slice(-8).map(m=>m.type==='room_state'?m.type+':'+m.room.balanceSummary.teamEloDiff:m.type).join(', ')));
+      },timeoutMs)};
+      waiters.push(waiter);
     });
   }
-
-  return { nextWhere };
+  return {nextWhere};
 }
 
 describe('Ranked Elo Math, Tiers & Dynamic 8P Lobby Balancing', () => {
@@ -347,7 +325,7 @@ describe('WebSocket /ws/arena — Ranked Matchmaking Queue, Balancing & Elo Payo
       }
       await Promise.all(queues.map((q) => q.nextWhere((m) => m.type === 'elo_profile_updated')));
 
-      // Seed 8 Elos within initial ±150 window that split evenly into Δ0 4v4 squads
+      // Client-supplied Elo hints cannot seed authoritative rankings.
       const elos = [1290, 1270, 1250, 1230, 1210, 1190, 1170, 1150];
       for (let i = 0; i < 8; i += 1) {
         sockets[i].send(
@@ -422,12 +400,19 @@ describe('WebSocket /ws/arena — Ranked Matchmaking Queue, Balancing & Elo Payo
         await queues[i].nextWhere((m) => m.type === 'room_joined');
       }
 
+      // Verified profiles retain the actual ranked result when entering casual
+      // rooms. They no longer become fake fresh profiles via client hints.
+      const rosterMsg = await queues[0].nextWhere(m=>m.type==='room_state' && m.room.roomCode===code && m.room.players.length===4);
+      assert.equal(rosterMsg.type,'room_state');
+      const elosActual = rosterMsg.room.players.map(p=>p.elo);
+      const total = elosActual.reduce((sum,elo)=>sum+elo,0);
+      const optimum = Math.min(...elosActual.flatMap((elo,i)=>elosActual.slice(i+1).map(other=>Math.abs(2*(elo+other)-total)/2)));
       sockets[0].send(JSON.stringify({ type: 'balance_lobby' }));
       const balancedRoomMsg = await queues[0].nextWhere(
-        (m) => m.type === 'room_state' && m.room.players.length === 4 && m.room.balanceSummary.teamEloDiff === 0,
+        (m) => m.type === 'room_state' && m.room.roomCode===code && m.room.players.length === 4 && m.room.balanceSummary.teamEloDiff === optimum,
       );
       assert.equal(balancedRoomMsg.type, 'room_state');
-      assert.equal(balancedRoomMsg.room.balanceSummary.balancePercent, 100);
+      assert.equal(balancedRoomMsg.room.balanceSummary.teamEloDiff, optimum);
     } finally {
       for (const ws of sockets) ws.close();
       arenaHandle.close();

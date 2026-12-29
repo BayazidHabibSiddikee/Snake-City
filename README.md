@@ -87,10 +87,22 @@ metered public proxy service. Run `node scripts/verify-browser-relay.mjs` after
 building to check the real HTTP routes against synthetic upstream responses.
 
 
+When a nonempty allowlist is configured, only those exact origins are accepted.
 Room chat is rate-limited and can redact deployment-specific terms with the
-comma-separated `ARENA_BLOCKED_TERMS` setting. Room file sharing is peer-relayed
-through bounded WebSocket chunks and caps each transfer at 1 GB; it is not a
-persistent cloud file store or malware scanner.
+comma-separated `ARENA_BLOCKED_TERMS` setting.
+
+Default **per-process** multiplayer capacity is 64 connected clients, 12 game
+rooms, 32 active study channels (4 subscriptions per client), 8 concurrent file
+transfers, and 64 MiB per file. Configure these with the `ARENA_MAX_*` values in
+`.env.example`; file size may be raised to 1 GiB on a measured private LAN.
+Over-capacity connections receive HTTP 503 and existing rooms continue.
+Ranked matchmaking waits for a room slot. Heartbeats remove stale sockets;
+inbound and outbound queues are bounded. File senders wait for server admission
+and completion, not a claim that all recipients downloaded the file. Room file
+sharing is peer-relayed, not persistent cloud storage or a malware scanner.
+These settings are safeguards, not a certified hosting capacity. Run
+`node --test tests/arena-capacity.test.ts` for isolated localhost checks and
+a four-room, sixteen-client match test.
 
 Ranked Arena verifies Firebase ID tokens on the server and stores ELO results in
 the `arenaRankings` collection through Firebase Admin. Configure
