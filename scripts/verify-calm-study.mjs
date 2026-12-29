@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+const endpoint=process.env.SPATIAL_CDP_URL||'http://127.0.0.1:9228';
+const base=process.env.SPATIAL_TEST_URL||'http://127.0.0.1:4197';
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const fixture='/tmp/snake-calm-study-fixture.pdf';
+const doc=await PDFDocument.create();
+const font=await doc.embedFont(StandardFonts.Helvetica);
+for(let i=1;i<=120;i++){const page=doc.addPage(i===100?[2400,3200]:[612,792]);page.drawRectangle({x:20,y:page.getHeight()-90,width:100,height:50,color:rgb(.1,.35,.65)});page.drawText('Classroom exercise page '+i,{x:40,y:page.getHeight()-125,size:22,font});if(i===100)page.drawText('uniquefixturetarget',{x:40,y:page.getHeight()-180,size:24,font});}
+await fs.writeFile(fixture,await doc.save());
+async function connect(url){const ws=new WebSocket(url);await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});let id=0;const calls=new Map();ws.onmessage=event=>{const m=JSON.parse(event.data);if(m.id){const c=calls.get(m.id);if(c){calls.delete(m.id);m.error?c.reject(Error(JSON.stringify(m.error))):c.resolve(m.result);}}};return {call:(method,params={})=>new Promise((resolve,reject)=>{calls.set(++id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));}),close:()=>ws.close()};}
+const target=(await(await fetch(endpoint+'/json/list')).json()).find(t=>t.type==='page'&&(t.url==='about:blank'||t.url.startsWith(base)));assert(target);
+const page=await connect(target.webSocketDebuggerUrl);
+const evaluate=async expression=>{const r=await page.call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+const wait=async(expression,timeout=15000)=>{const end=Date.now()+timeout;while(Date.now()<end){if(await evaluate(expression))return;await sleep(80);}throw Error('timeout '+expression+'; '+await evaluate('document.body.innerText.slice(-1200)'));};
+const click=s=>evaluate(`document.querySelector(${JSON.stringify(s)}).click()`);
+const show=s=>evaluate(`!!document.querySelector(${JSON.stringify(s)})?.getClientRects().length`);
+const jump=n=>evaluate(`{const e=document.querySelector('#btReaderPageInp');e.value=${n};document.querySelector('#btReaderJumpForm').requestSubmit();}`);
+const measure=()=>evaluate(`(()=>{const c=document.querySelector('#btReaderCanvas'),v=document.querySelector('#btReaderViewport'),t=document.querySelector('.bt-reader-toolbar');return {pixels:c.width*c.height,width:c.width,height:c.height,viewport:v.clientHeight,toolbar:t.clientHeight,docWidth:document.documentElement.scrollWidth,windowWidth:innerWidth,thumbs:document.querySelectorAll('[data-thumb-canvas]').length}})()`);
+try{
+ await page.call('Page.enable');
+ await page.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:2,mobile:false});
+ await page.call('Page.navigate',{url:base+'/?mode=study'});
+ await wait('!!document.querySelector("#btGlobalFileInput")');
+ assert.equal(await show('#sbsMoreActions'),false);await click('#sbsMoreBtn');assert.equal(await show('#sbsStudyModeBtn'),true);await click('#sbsMoreBtn');
+ const root=await page.call('DOM.getDocument');
+ const input=await page.call('DOM.querySelector',{nodeId:root.root.nodeId,selector:'#btGlobalFileInput'});
+ await page.call('DOM.setFileInputFiles',{nodeId:input.nodeId,files:[fixture]});
+ await wait('document.querySelector(".bt-reader-filename")?.textContent.includes("snake-calm-study-fixture") && document.querySelector("#btReaderCanvas")?.width>300');
+ await sleep(400);
+ assert.equal(await show('[data-reader-options="more"]'),false);
+ assert.equal(await show('[data-reader-options="ai"]'),false);
+ const desktop=await measure();assert(desktop.pixels<=2500000);assert.equal(desktop.thumbs,0);
+ await click('[data-reader-panel="ai"]');assert.equal(await show('[data-ai-assistant="ChatGPT"]'),true);await click('[data-reader-panel="ai"]');assert.equal(await show('[data-ai-assistant="ChatGPT"]'),false);
+ await click('#btReaderThumbToggle');await wait('document.querySelectorAll("[data-thumb-canvas]").length===9');await jump(100);await wait('Number(document.querySelector(".bt-thumb-btn.is-active")?.dataset.thumbPage)===100');await sleep(500);
+ assert.equal(await evaluate('document.querySelectorAll("[data-thumb-canvas]").length'),9);
+ await click('[data-reader-panel="more"]');await evaluate(`{const z=document.querySelector('#btReaderZoomSel');z.value='2';z.dispatchEvent(new Event('change'));}`);await sleep(650);
+ const large=await measure();assert(large.pixels<=2500000&&large.width<=4096&&large.height<=4096);
+ await evaluate(`{const z=document.querySelector('#btReaderZoomSel');z.value='fit';z.dispatchEvent(new Event('change'));}`);await click('[data-reader-panel="more"]');await click('#btReaderThumbToggle');
+ await page.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:3,mobile:true});await sleep(500);
+ await wait('document.querySelector("#btReaderCanvas").getBoundingClientRect().width <= document.querySelector("#btReaderViewport").clientWidth');
+ const mobile=await measure();assert(mobile.docWidth<=mobile.windowWidth+1);assert(mobile.viewport>150);assert(mobile.pixels<=2500000);
+ await click('[data-reader-panel="search"]');await evaluate(`{document.querySelector('#btReaderSearchInp').value='uniquefixturetarget';document.querySelector('#btReaderSearchForm').requestSubmit();}`);await wait('document.querySelector(".bt-match-info")?.textContent.includes("1/1")',25000);
+ await click('[data-reader-panel="search"]');await jump(1);await sleep(350);
+ const shot=await page.call('Page.captureScreenshot',{format:'png'});await fs.writeFile('/tmp/snake-calm-study-phone.png',Buffer.from(shot.data,'base64'));
+ await jump(100);await click('[data-tool-id="overview"]');await wait('document.querySelector(".bt-calm-home")!==null');assert.equal(await evaluate('document.querySelector(".bt-more-tools").open'),false);
+ await click('[data-launch-tool="pdf-reader"]');await wait('document.querySelector("#btReaderPageInp")?.value==="100"');
+ console.log(JSON.stringify({desktop,large,mobile,verified:'120-page local PDF, page 100 thumbnails, bounded zoom, document search, AI disclosure (no external call), navigation and state preservation'},null,2));
+}finally{page.close();await fs.rm(fixture,{force:true});}

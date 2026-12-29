@@ -112,7 +112,7 @@ export class MainMenuShell {
       ? `Stage ${progress.level} of 12 · ${progress.stageLabel} · ${progress.peaksCount}/12 Trial Peaks · Best ${progress.bestScore.toLocaleString()}`
       : 'Stage 1 of 12 · Valley Hatchling · 12 Alpine Trial Peaks Await';
 
-    const primaryCtaLabel = progress.hasProgress ? 'Continue Ascent' : 'Enter Snake City';
+    const primaryCtaLabel = progress.hasProgress ? 'Continue Game' : 'Play Adventure';
 
     this.container.innerHTML = `
       <div class="scm-backdrop" aria-hidden="true">
@@ -128,7 +128,7 @@ export class MainMenuShell {
 
       <div class="scm-page">
         <header class="scm-topbar">
-          <a href="#scmHero" class="scm-brand" id="scmBrandLink">Serpent Peaks</a>
+          <a href="#scmHero" class="scm-brand" id="scmBrandLink">Snake City</a>
           <nav class="scm-nav" aria-label="Primary navigation">
             <button type="button" class="scm-nav-link scm-nav-action" id="scmNavStudyBtn">Study Center</button>
             <button type="button" class="scm-nav-link scm-nav-action" id="scmNavBrowserBtn">Browser</button>
@@ -140,11 +140,10 @@ export class MainMenuShell {
 
         <main class="scm-main">
           <section class="scm-hero" id="scmHero">
-            <p class="scm-kicker">3D Alpine Cultivation · Spatial Portal Ecosystem · Offline Ready</p>
-            <h1 class="scm-title">Ascend the Serpent Peaks</h1>
+            <p class="scm-kicker">LEARN · BROWSE · PLAY</p>
+            <h1 class="scm-title">Your space to learn and play</h1>
             <p class="scm-subtitle">
-              Glide across mist-veiled alpine ridges, duel ancient guardians and Soul Clan spirits,
-              and step through living 3D gateways where your web browser becomes part of the mountain.
+              Open a PDF, explore the web, or play with friends. Everything starts here.
             </p>
 
             <div class="scm-hero-actions">
@@ -155,10 +154,11 @@ export class MainMenuShell {
                 </svg>
               </button>
               <button type="button" class="scm-btn-secondary" id="scmArenaHeroBtn">
-                Battle Arena (2–8P)
+                Games with friends
               </button>
+              <button type="button" class="scm-btn-secondary" id="scmHeroBrowseBtn">Browse the web</button>
               <button type="button" class="scm-btn-secondary" id="scmStudyHeroBtn">
-                Study Center
+                Study center
               </button>
             </div>
 
@@ -368,6 +368,7 @@ export class MainMenuShell {
     this.container.querySelector('#scmNavStudyBtn')?.addEventListener('click', callbacks.onOpenStudyCenter);
     this.container.querySelector('#scmCardStudyBtn')?.addEventListener('click', callbacks.onOpenStudyCenter);
     this.container.querySelector('#scmNavBrowserBtn')?.addEventListener('click', openBrowser);
+    this.container.querySelector('#scmHeroBrowseBtn')?.addEventListener('click', callbacks.onOpenQuickBrowser);
     this.container.querySelector('#scmCardBrowserBtn')?.addEventListener('click', openBrowser);
 
     this.container.querySelector('#scmArenaHeroBtn')?.addEventListener('click', openArena);

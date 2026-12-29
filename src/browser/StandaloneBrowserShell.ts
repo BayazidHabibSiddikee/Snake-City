@@ -50,6 +50,7 @@ export class StandaloneBrowserShell {
   private readonly onSpatialResize = () => {
     const dock = this.container.querySelector<HTMLElement>('#sbsSpatialDockList');
     if (dock && this.spatialEnabled && !this.spatialOverview) revealSelectedSpatialScreen(dock);
+    if (!this.toolsPanelEl?.classList.contains('hidden')) this.toolsWorkspace?.refreshReaderLayout();
   };
 
   constructor(
@@ -86,28 +87,15 @@ export class StandaloneBrowserShell {
           </div>
         </div>
         <div class="sbs-tabstrip" id="sbsTabStrip"></div>
-        <div class="sbs-study-destinations hidden" id="sbsStudyDestinations" role="group" aria-label="Study workspace tabs">
-          <span>STUDY ·</span>
-          <button type="button" class="sbs-btn" data-study-route="chrome://pdf-reader">Reader</button>
-          <button type="button" class="sbs-btn" data-study-route="https://chatgpt.com/">ChatGPT</button>
-          <button type="button" class="sbs-btn" data-study-route="https://gemini.google.com/app">Gemini</button>
-          <button type="button" class="sbs-btn" data-study-route="https://copilot.microsoft.com/">Copilot</button>
-          ${this.isNativeDesktop
-            ? '<button type="button" class="sbs-btn" data-study-route="https://www.khanacademy.org/" title="Open educational lessons and videos on Khan Academy">Khan Academy</button>'
-            : '<span class="sbs-study-unavailable" title="The isolated web reader blocks third-party cookies required by Khan Academy">Learning videos available in desktop Chromium</span>'}
-        </div>
         <div class="sbs-top-actions">
-          <button type="button" class="sbs-btn spatial-entry" id="sbsSpatialBtn" aria-pressed="false">Spatial Room</button>
+          ${onReturnToMainMenu ? '<button type="button" class="sbs-btn" id="sbsMainMenuBtn">Home</button>' : ''}
+          <button type="button" class="sbs-btn spatial-entry" id="sbsSpatialBtn" aria-pressed="false">Room</button>
           <button type="button" class="sbs-btn spatial-keep-awake" id="sbsKeepAwake" aria-pressed="false" title="Prevent Snake City from sleeping or reloading the selected screen">Keep awake</button>
           <button type="button" class="sbs-btn" id="sbsNewTabBtn" title="New Tab">+ Tab</button>
-          <button type="button" class="sbs-btn" id="sbsReaderBtn" title="Open the PDF reader">PDF reader</button>
+          <button type="button" class="sbs-btn" id="sbsReaderBtn" title="Open the PDF reader">Study</button>
           ${this.onOpenGames ? '<button type="button" class="sbs-btn" id="sbsGamesBtn" title="Open local multiplayer games">Games</button>' : ''}
-          <button type="button" class="sbs-btn" id="sbsStudyModeBtn" title="Block general browsing while studying">Study: OFF</button>
-          <button type="button" class="sbs-btn" id="sbsAssistantBtn" aria-expanded="false" title="Open an AI assistant beside this page">AI sidebar</button>
-          <button type="button" class="sbs-btn" id="sbsExtensionsBtn" title="Manage browser extensions">Extensions</button>
-          <button type="button" class="sbs-btn" id="sbsVaultBtn" title="Open encrypted local password vault">Vault</button>
-          ${onReturnToMainMenu ? '<button type="button" class="sbs-btn" id="sbsMainMenuBtn">Main Menu</button>' : ''}
-          <button type="button" class="sbs-btn primary" id="sbsEnterWorldBtn">Enter Snake City</button>
+          <button type="button" class="sbs-btn" id="sbsAssistantBtn" aria-expanded="false" title="Open an AI assistant beside this page">Ask AI</button>
+          <button type="button" class="sbs-btn" id="sbsMoreBtn" aria-expanded="false" aria-controls="sbsMoreActions">More</button>
         </div>
       </header>
       <div class="sbs-navbar">
@@ -119,15 +107,22 @@ export class StandaloneBrowserShell {
             type="text"
             id="sbsOmnibox"
             class="sbs-omnibox"
-            placeholder="Search the web or enter URL (https://..., chrome://newtab, chrome://tools)"
+            placeholder="Search or enter a website" aria-label="Search or enter a website"
             autocomplete="off"
           />
         </form>
         <button type="button" class="sbs-nav-btn" id="sbsBookmarkBtn" title="Bookmark page">☆</button>
-        <button type="button" class="sbs-nav-btn" id="sbsToolsBtn" title="Image, ZIP, PDF &amp; Document Tools (chrome://tools)">Tools</button>
-        <button type="button" class="sbs-nav-btn" id="sbsMediaBtn" title="Control video and audio in the active page">Media</button>
-        <button type="button" class="sbs-nav-btn" id="sbsProxyBtn" title="Toggle privacy shield and ad blocking">Shield: ON</button>
       </div>
+      <div class="sbs-more-actions hidden" id="sbsMoreActions" aria-label="More browser controls"><div class="sbs-study-destinations hidden" id="sbsStudyDestinations" role="group" aria-label="Study workspace tabs">
+          <span>STUDY ·</span>
+          <button type="button" class="sbs-btn" data-study-route="chrome://pdf-reader">Reader</button>
+          <button type="button" class="sbs-btn" data-study-route="https://chatgpt.com/">ChatGPT</button>
+          <button type="button" class="sbs-btn" data-study-route="https://gemini.google.com/app">Gemini</button>
+          <button type="button" class="sbs-btn" data-study-route="https://copilot.microsoft.com/">Copilot</button>
+          ${this.isNativeDesktop
+            ? '<button type="button" class="sbs-btn" data-study-route="https://www.khanacademy.org/" title="Open educational lessons and videos on Khan Academy">Khan Academy</button>'
+            : '<span class="sbs-study-unavailable" title="The isolated web reader blocks third-party cookies required by Khan Academy">Learning videos available in desktop Chromium</span>'}
+        </div><button type="button" class="sbs-btn" id="sbsStudyModeBtn" title="Block general browsing while studying">Study: OFF</button><button type="button" class="sbs-btn" id="sbsExtensionsBtn" title="Manage browser extensions">Extensions</button><button type="button" class="sbs-btn" id="sbsVaultBtn" title="Open encrypted local password vault">Vault</button><button type="button" class="sbs-btn primary" id="sbsEnterWorldBtn">Enter Snake City</button><button type="button" class="sbs-nav-btn" id="sbsToolsBtn" title="Image, ZIP, PDF &amp; Document Tools (chrome://tools)">Tools</button><button type="button" class="sbs-nav-btn" id="sbsMediaBtn" title="Control video and audio in the active page">Media</button><button type="button" class="sbs-nav-btn" id="sbsProxyBtn" title="Toggle privacy shield and ad blocking">Shield: ON</button></div>
       <div class="sbs-media-panel hidden" id="sbsMediaPanel" aria-label="Media controls">
         <strong>Media control</strong>
         <button type="button" class="sbs-nav-btn" data-media-action="play">Play</button>
@@ -201,6 +196,13 @@ export class StandaloneBrowserShell {
     this.statusEl = this.container.querySelector('#sbsStatusText')!;
 
     this.bindEvents();
+    const moreButton=this.container.querySelector<HTMLButtonElement>('#sbsMoreBtn');
+    const moreActions=this.container.querySelector<HTMLElement>('#sbsMoreActions');
+    moreButton?.addEventListener('click',()=>{
+      const open=moreActions?.classList.toggle('hidden')===false;
+      moreButton.setAttribute('aria-expanded',String(open));
+      this.toolsWorkspace?.refreshReaderLayout();
+    });
     window.addEventListener('resize', this.onSpatialResize);
 
     this.messageHandler = (e: MessageEvent) => {
@@ -694,7 +696,7 @@ export class StandaloneBrowserShell {
     }
     try { localStorage.setItem('snakecity.spatial-view.v1', this.spatialOverview ? 'overview' : this.spatialEnabled ? 'focused' : 'standard'); } catch { /* storage unavailable */ }
     const roomButton = this.container.querySelector<HTMLButtonElement>('#sbsSpatialBtn')!;
-    roomButton.textContent = this.spatialOverview ? 'Open selected' : this.spatialEnabled ? 'Back to room' : 'Spatial Room';
+    roomButton.textContent = this.spatialOverview ? 'Open selected' : this.spatialEnabled ? 'Back to room' : 'Room';
     roomButton.setAttribute('aria-pressed', String(this.spatialOverview));
     if (this.spatialOverview) {
       const cards = spatialTabCards(tabs, active.id, url => !this.studyMode || this.isAllowedDuringStudyMode(url));
