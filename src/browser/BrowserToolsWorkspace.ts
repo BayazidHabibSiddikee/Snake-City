@@ -299,6 +299,8 @@ export class BrowserToolsWorkspace {
 
   // Document Reader state
   private docState: LoadedDocumentState | null = null;
+  private docPanel: 'ai'|'export'|null=null;
+  private practiceSharingOpen=false;
 
   // Multi-File Batch Converter state
   private converterQueue: ConverterQueueItem[] = [];
@@ -5593,6 +5595,7 @@ export class BrowserToolsWorkspace {
       }
 
       this.activeTool = 'doc-reader';
+      this.docPanel=null;
       this.callbacks.onToolRouteChange?.('doc-reader');
       this.setStatus(`Opened ${name} in Document Reader (${formatFileSize(bytes.byteLength)}).`, 'ok');
       this.render();
@@ -5609,8 +5612,8 @@ export class BrowserToolsWorkspace {
     if (!this.docState) {
       this.stageEl.innerHTML = `
         <div class="bt-empty-panel">
-          <h3>Document Reader &amp; Format Converter</h3>
-          <p>Drop DOCX, ODT, XLSX, XLS, ODS, CSV, TSV, Markdown, RTF, HTML, JSON, XML, or TXT files to inspect cleanly and convert to PDF, HTML, TXT, CSV, or XLSX.</p>
+          <h3>Open a document</h3>
+          <p>Read Word, spreadsheets and text files locally. Export formats or share selected text with your assistant when needed.</p>
           <button type="button" class="bt-primary-btn" id="btDocPickBtn">Open Document</button>
         </div>
       `;
@@ -5683,8 +5686,8 @@ export class BrowserToolsWorkspace {
     }
 
     this.stageEl.innerHTML = `
-      <div class="bt-doc-shell">
-        <div class="bt-toolbar-card">
+      <div class="bt-doc-shell bt-calm-doc">
+        <div class="bt-toolbar-card bt-doc-primary"><strong class="bt-doc-file" title="${this.escapeHtml(doc.name)}">${this.escapeHtml(doc.name)}</strong>
           <div class="bt-toolbar-left">
             ${
               doc.kind === 'prose'
@@ -5693,11 +5696,11 @@ export class BrowserToolsWorkspace {
                 : ''
             }
           </div>
-          <div class="bt-toolbar-right">
+          <div class="bt-toolbar-right"><button type="button" class="bt-ghost-btn" id="btDocOpenAnother">Open file</button><button type="button" class="bt-primary-btn" data-doc-panel="ai" aria-expanded="${this.docPanel==='ai'}">Ask AI</button><button type="button" class="bt-ghost-btn" data-doc-panel="export" aria-expanded="${this.docPanel==='export'}">Export</button></div></div><div class="bt-reader-options" data-doc-options="ai" ${this.docPanel==='ai'?'':'hidden'}><p>Share text with the assistant you choose. Review before sending.</p><div class="bt-row-btns">
             <button type="button" class="bt-ghost-btn" data-ai-assistant="ChatGPT">ChatGPT</button>
             <button type="button" class="bt-ghost-btn" data-ai-assistant="Gemini">Gemini</button>
             <button type="button" class="bt-ghost-btn" data-ai-assistant="Copilot">Copilot</button>
-            <button type="button" class="bt-ghost-btn" id="btDocShareSelectionBtn">Share Material</button>
+            <button type="button" class="bt-ghost-btn" id="btDocShareSelectionBtn">Copy text</button></div></div><div class="bt-reader-options" data-doc-options="export" ${this.docPanel==='export'?'':'hidden'}><div class="bt-row-btns">
             <button type="button" class="bt-primary-btn" id="btDocExportPdfBtn">Export PDF</button>
             <button type="button" class="bt-ghost-btn" id="btDocExportHtmlBtn">Export HTML</button>
             <button type="button" class="bt-ghost-btn" id="btDocExportTxtBtn">Export TXT</button>
@@ -5717,6 +5720,14 @@ export class BrowserToolsWorkspace {
   }
 
   private bindDocReaderEvents(doc: LoadedDocumentState): void {
+    this.stageEl.querySelector('#btDocOpenAnother')?.addEventListener('click',()=>this.triggerFilePickerForActiveTool());
+    this.stageEl.querySelectorAll<HTMLButtonElement>('[data-doc-panel]').forEach(button=>button.addEventListener('click',()=>{
+      const panel=button.dataset.docPanel as 'ai'|'export';
+      this.docPanel=this.docPanel===panel?null:panel;
+      this.stageEl.querySelectorAll<HTMLButtonElement>('[data-doc-panel]').forEach(btn=>btn.setAttribute('aria-expanded',String(btn.dataset.docPanel===this.docPanel)));
+      this.stageEl.querySelectorAll<HTMLElement>('[data-doc-options]').forEach(section=>section.hidden=section.dataset.docOptions!==this.docPanel);
+    }));
+
     this.stageEl.querySelector('#btDocFormattedBtn')?.addEventListener('click', () => {
       doc.showSource = false;
       this.render();
@@ -7070,7 +7081,6 @@ export class BrowserToolsWorkspace {
     this.ocriDeckId = `deck_${deriveStableCardId(this.ocriName, flashcards[0].q, flashcards.length)}`;
     this.ocriDeckRevision = 0;
     this.persistOcriDeckSnapshot();
-    this.pushOcriDeckToBattleRoom();
 
     const quiz: Array<{ q: string; options: string[]; correctIdx: number; selectedIdx: number | null }> = [];
     if (lines.length >= 2) {
@@ -7137,8 +7147,7 @@ export class BrowserToolsWorkspace {
             this.render();
           }
         } else if (reason === 'initial_sync' && this.ocriFlashcards.length > 0) {
-          // Battle room has no deck yet -> automatically seed it with Ocrianano's active deck
-          this.pushOcriDeckToBattleRoom();
+          this.setStatus('Room has no deck yet. Use Push Deck when you want to share your cards.', 'neutral');
         }
       },
       onCardSynced: (payload) => {
@@ -7165,17 +7174,13 @@ export class BrowserToolsWorkspace {
   }
 
   private initOcriSyncIfNeeded(): void {
-    const client = this.ensureOcriSyncClient();
     const stored = readStoredActiveArenaRoom();
     if (stored && !this.ocriSyncRoomInput) {
       this.ocriSyncRoomInput = stored.roomCode;
       this.ocriSyncPeerName = stored.playerName || this.ocriSyncPeerName;
-      if (!client.getSnapshot().roomCode) {
-        client.connectAndSubscribe(stored.roomCode, this.ocriSyncPeerName);
-        return;
-      }
     }
-    client.requestOpenRooms();
+    // Merely opening a local study tool should not join a room or share cards.
+
   }
 
   private connectOcriSyncRoom(roomCodeRaw: string): void {
@@ -7352,18 +7357,18 @@ export class BrowserToolsWorkspace {
       <div class="bt-ocri-workspace">
         <header class="bt-ocri-header">
           <div class="bt-ocri-title-box">
-            <h2>Ocrianano — AI &amp; Deterministic Study Assistant &amp; OCR</h2>
-            <p>Extracts text from PDFs, DOCX, ODT, and documents, builds smart summaries, interactive flashcards, and syncs decks live across multiplayer battle rooms.</p>
+            <h2>Practice &amp; notes</h2>
+            <p>Open study material to extract readable text and make local practice cards. Scanned images may need OCR; the summaries are rule-based, not AI answers.</p>
           </div>
           <div class="bt-ocri-actions">
             <input type="file" id="ocriFileInput" class="hidden" accept=".pdf,.txt,.md,.docx,.odt,.rtf" />
-            <button type="button" class="bt-primary-btn" id="ocriUploadBtn">📂 Load PDF / Study Doc</button>
-            <button type="button" class="bt-ghost-btn" id="ocriExportPdfBtn" ${!this.ocriText ? 'disabled' : ''}>💾 Export Study PDF</button>
-            <button type="button" class="bt-ghost-btn" id="ocriExportAnkiBtn" ${this.ocriFlashcards.length === 0 || this.ocriBusy ? 'disabled' : ''}>🗂️ Export Anki (.apkg)</button>
+            <button type="button" class="bt-primary-btn" id="ocriUploadBtn">Open study file</button>
+            <button type="button" class="bt-ghost-btn" id="ocriExportPdfBtn" ${!this.ocriText ? 'disabled' : ''}>Export study PDF</button>
+            <button type="button" class="bt-ghost-btn" id="ocriExportAnkiBtn" ${this.ocriFlashcards.length === 0 || this.ocriBusy ? 'disabled' : ''}>Export Anki (.apkg)</button>
           </div>
         </header>
 
-        <section class="bt-ocri-sync-bar" aria-label="Multiplayer Battle Room WebSocket Sync">
+        <details class="bt-practice-share" ${this.practiceSharingOpen||isSynced?'open':''}><summary>Study with friends ${isSynced?'· connected':''}</summary><p>Join a room to receive its shared deck. Use Push Deck to share yours.</p><section class="bt-ocri-sync-bar" aria-label="Room study card sync">
           <div class="bt-ocri-sync-left">
             <span class="bt-ocri-ws-badge is-${syncSnap.status}" id="ocriWsStatusBadge">${
               isSynced
@@ -7418,7 +7423,7 @@ export class BrowserToolsWorkspace {
                 </div>`
               : ''
           }
-        </section>
+        </section></details>
 
         <div class="bt-ocri-meta-bar">
           <span class="bt-ocri-doc-badge">Current: <strong>${this.escapeHtml(this.ocriName)}</strong></span>
@@ -7426,10 +7431,10 @@ export class BrowserToolsWorkspace {
         </div>
 
         <nav class="bt-ocri-tabs">
-          <button type="button" class="bt-tab-btn ${this.ocriActiveTab === 'summary' ? 'is-active' : ''}" data-ocri-tab="summary">✨ Smart Summary</button>
-          <button type="button" class="bt-tab-btn ${this.ocriActiveTab === 'flashcards' ? 'is-active' : ''}" data-ocri-tab="flashcards">🗂️ Flashcards (${this.ocriFlashcards.length})</button>
-          <button type="button" class="bt-tab-btn ${this.ocriActiveTab === 'quiz' ? 'is-active' : ''}" data-ocri-tab="quiz">📝 Practice Quiz (${this.ocriQuiz.length})</button>
-          <button type="button" class="bt-tab-btn ${this.ocriActiveTab === 'text' ? 'is-active' : ''}" data-ocri-tab="text">📜 Extracted Text (OCR)</button>
+          <button type="button" class="bt-tab-btn ${this.ocriActiveTab === 'summary' ? 'is-active' : ''}" data-ocri-tab="summary">Summary</button>
+          <button type="button" class="bt-tab-btn ${this.ocriActiveTab === 'flashcards' ? 'is-active' : ''}" data-ocri-tab="flashcards">Flashcards (${this.ocriFlashcards.length})</button>
+          <button type="button" class="bt-tab-btn ${this.ocriActiveTab === 'quiz' ? 'is-active' : ''}" data-ocri-tab="quiz">Practice quiz (${this.ocriQuiz.length})</button>
+          <button type="button" class="bt-tab-btn ${this.ocriActiveTab === 'text' ? 'is-active' : ''}" data-ocri-tab="text">Extracted text</button>
         </nav>
 
         <section class="bt-ocri-content-card" id="ocriContentArea">
@@ -7467,6 +7472,10 @@ export class BrowserToolsWorkspace {
       this.ocriSyncPeerName = peerInput.value.slice(0, 22);
     });
 
+    this.stageEl.querySelector<HTMLDetailsElement>('.bt-practice-share')?.addEventListener('toggle',event=>{
+      const el=event.currentTarget as HTMLDetailsElement;
+      if(el.isConnected)this.practiceSharingOpen=el.open;
+    });
     this.stageEl.querySelector('#ocriWsConnectBtn')?.addEventListener('click', () => {
       this.connectOcriSyncRoom(roomInput?.value || this.ocriSyncRoomInput || syncSnap.roomCode);
     });
@@ -7536,8 +7545,7 @@ export class BrowserToolsWorkspace {
       this.ocriFlashcards.push(nextCard);
       this.ocriAddCardOpen = false;
       this.persistOcriDeckSnapshot();
-      this.pushOcriDeckToBattleRoom();
-      this.setStatus('Added flashcard and synced to battle room.', 'ok');
+      this.setStatus('Added flashcard. Use Push Deck to share it with the room.', 'ok');
       this.render();
     });
 

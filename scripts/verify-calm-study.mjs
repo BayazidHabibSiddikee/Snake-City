@@ -5,6 +5,8 @@ const endpoint=process.env.SPATIAL_CDP_URL||'http://127.0.0.1:9228';
 const base=process.env.SPATIAL_TEST_URL||'http://127.0.0.1:4197';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const fixture='/tmp/snake-calm-study-fixture.pdf';
+const notesFixture='/tmp/snake-calm-study-notes.md';
+await fs.writeFile(notesFixture,'# Mechanics\nForce equals mass times acceleration.\n\n## Example\nTwo kilograms at three meters per second squared gives six newtons.');
 const doc=await PDFDocument.create();
 const font=await doc.embedFont(StandardFonts.Helvetica);
 for(let i=1;i<=120;i++){const page=doc.addPage(i===100?[2400,3200]:[612,792]);page.drawRectangle({x:20,y:page.getHeight()-90,width:100,height:50,color:rgb(.1,.35,.65)});page.drawText('Classroom exercise page '+i,{x:40,y:page.getHeight()-125,size:22,font});if(i===100)page.drawText('uniquefixturetarget',{x:40,y:page.getHeight()-180,size:24,font});}
@@ -46,5 +48,19 @@ try{
  const shot=await page.call('Page.captureScreenshot',{format:'png'});await fs.writeFile('/tmp/snake-calm-study-phone.png',Buffer.from(shot.data,'base64'));
  await jump(100);await click('[data-tool-id="overview"]');await wait('document.querySelector(".bt-calm-home")!==null');assert.equal(await evaluate('document.querySelector(".bt-more-tools").open'),false);
  await click('[data-launch-tool="pdf-reader"]');await wait('document.querySelector("#btReaderPageInp")?.value==="100"');
- console.log(JSON.stringify({desktop,large,mobile,verified:'120-page local PDF, page 100 thumbnails, bounded zoom, document search, AI disclosure (no external call), navigation and state preservation'},null,2));
-}finally{page.close();await fs.rm(fixture,{force:true});}
+ await click('[data-tool-id="doc-reader"]');
+ let dom=await page.call('DOM.getDocument');
+ let file=await page.call('DOM.querySelector',{nodeId:dom.root.nodeId,selector:'#btGlobalFileInput'});
+ await page.call('DOM.setFileInputFiles',{nodeId:file.nodeId,files:[notesFixture]});
+ await wait('document.querySelector(".bt-doc-prose")?.innerText.includes("Force equals mass")');
+ assert.equal(await show('[data-doc-options="export"]'),false);
+ assert.equal(await show('[data-doc-options="ai"]'),false);
+ await click('[data-doc-panel="export"]');assert.equal(await show('#btDocExportPdfBtn'),true);
+ await click('[data-doc-panel="ai"]');assert.equal(await show('[data-ai-assistant="ChatGPT"]'),true);
+ assert.equal(await show('#btDocExportPdfBtn'),false);
+ await click('[data-tool-id="ocrianano"]');await wait('document.querySelector(".bt-ocri-title-box h2")?.textContent==="Practice & notes"');
+ assert.equal(await evaluate('document.querySelector(".bt-practice-share").open'),false);
+ assert.equal(await evaluate('document.querySelector("#ocriWsStatusBadge").textContent.trim()'),'WS Offline');
+ await click('.bt-practice-share summary');assert.equal(await evaluate('document.querySelector(".bt-practice-share").open'),true);
+ console.log(JSON.stringify({desktop,large,mobile,verified:'120-page local PDF, page 100 thumbnails, bounded zoom, document search, AI disclosure (no external call), navigation and state preservation, document AI/export disclosure and explicit study sharing'},null,2));
+}finally{page.close();await fs.rm(fixture,{force:true});await fs.rm(notesFixture,{force:true});}

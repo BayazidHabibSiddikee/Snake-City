@@ -118,28 +118,41 @@ export function mountArenaRuntime(
   stageWrap.appendChild(hudLayer);
 
   // --- THREE.JS SCENE & RENDERER ---
-  const renderer = new THREE.WebGLRenderer({
-    antialias: true,
-    powerPreference: 'high-performance',
-    preserveDrawingBuffer: false,
-  });
-  const isSoftwareGl = detectSoftwareGl(renderer);
-  const arenaPixelRatio = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-  renderer.setPixelRatio(arenaPixelRatio);
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
-  renderer.shadowMap.enabled = !isSoftwareGl;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  canvasHost.appendChild(renderer.domElement);
-
+  let renderer: THREE.WebGLRenderer | null = null;
+  let envTarget: THREE.WebGLRenderTarget | null = null;
+  let isSoftwareGl = false;
+  let arenaPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   const scene = new THREE.Scene();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const roomEnv = new RoomEnvironment();
-  const envTarget = pmrem.fromScene(roomEnv, 0.04);
-  scene.environment = envTarget.texture;
-  roomEnv.dispose();
-  pmrem.dispose();
+
+  const ensureBattleRenderer = (): boolean => {
+    if(renderer) return true;
+    let created: THREE.WebGLRenderer | null = null;
+    try {
+      created = new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance',preserveDrawingBuffer:false});
+      isSoftwareGl=detectSoftwareGl(created);
+      arenaPixelRatio=isSoftwareGl?1:Math.min(window.devicePixelRatio||1,2);
+      created.setPixelRatio(arenaPixelRatio);
+      created.setSize(window.innerWidth,window.innerHeight);
+      created.toneMapping=THREE.ACESFilmicToneMapping;
+      created.toneMappingExposure=1.08;
+      created.shadowMap.enabled=!isSoftwareGl;
+      created.shadowMap.type=THREE.PCFSoftShadowMap;
+      const pmrem=new THREE.PMREMGenerator(created);
+      const roomEnv=new RoomEnvironment();
+      try{envTarget=pmrem.fromScene(roomEnv,0.04);scene.environment=envTarget.texture;}
+      finally{roomEnv.dispose();pmrem.dispose();}
+      keyLight.castShadow=!isSoftwareGl;
+      arenaBursts.setPixelRatio(arenaPixelRatio);
+      canvasHost.appendChild(created.domElement);
+      renderer=created;
+      return true;
+    } catch {
+      envTarget?.dispose();envTarget=null;scene.environment=null;
+      created?.dispose();
+      created?.domElement.remove();
+      return false;
+    }
+  };
 
   const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.25, 360);
   camera.position.set(0, 14, 34);
@@ -177,11 +190,7 @@ export function mountArenaRuntime(
   const spawnedVfxBurstIds = new Set<number>();
   const spawnedProjCastIds = new Set<number>();
 
-  const fighterRigs: ArenaDuelistRig[] = [
-    createHumanDuelistRig(arenaPixelRatio),
-    createSoulHallDuelistRig(arenaPixelRatio),
-  ];
-  scene.add(fighterRigs[0].root, fighterRigs[1].root);
+  const fighterRigs: ArenaDuelistRig[] = [];
 
   const ensureFighterRigCount = (neededCount: number) => {
     const capped = Math.max(2, Math.min(MAX_ARENA_PLAYERS, neededCount));
@@ -226,6 +235,7 @@ export function mountArenaRuntime(
   }
 
   const loadArenaMapVisuals = (mapId: ArenaMapId) => {
+    if (!renderer || mode === 'lobby') return;
     if (loadedMapId === mapId && currentMapHandle) return;
     if (currentMapHandle) {
       scene.remove(currentMapHandle.group);
@@ -258,6 +268,12 @@ export function mountArenaRuntime(
   let mode: 'lobby' | 'online_match' | 'solo_practice' = 'lobby';
   let wsStatus: 'connecting' | 'connected' | 'offline' = 'connecting';
   let statusNotice = '';
+  let roomGame: 'ttt'|'rps'|'battle' = 'ttt';
+  const openLobbySections = new Set<string>();
+  let publicRoomDraft = false;
+  let serverAddressDraft = arenaServerOrigin;
+  let chatDraft = '';
+  let renderedRoomCode: string | null = null;
   let myClientId = '';
   let mySlot = 0;
   let activeRoom: ArenaRoomSnapshot | null = null;
@@ -623,6 +639,7 @@ export function mountArenaRuntime(
     }
     connectionEpoch += 1;
     arenaServerOrigin = normalized;
+    serverAddressDraft = normalized;
     if (reconnectTimer !== null) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -705,6 +722,7 @@ export function mountArenaRuntime(
         break;
       }
       case 'room_joined':
+        publicRoomDraft=false;
         rankedQueueStatus = null;
         mySlot = msg.yourSlot;
         activeRoom = msg.room;
@@ -729,6 +747,8 @@ export function mountArenaRuntime(
         renderHud();
         break;
       case 'room_state': {
+        // A room update already in flight must not undo a local Leave action.
+        if(activeRoom?.roomCode!==msg.room.roomCode || !msg.room.players.some(p=>p.id===myClientId))break;
         activeRoom = msg.room;
         selectedMapId = msg.room.mapId;
         selectedMatchMode = msg.room.matchMode;
@@ -756,16 +776,19 @@ export function mountArenaRuntime(
         break;
       }
       case 'room_chat':
+        if(!activeRoom)break;
         roomChatMessages = [...roomChatMessages, msg.message].slice(-80);
         if (activeRoom) saveRoomChatHistory(activeRoom.roomCode, roomChatMessages);
         if (activeRoom) activeRoom = { ...activeRoom, chatMessages: roomChatMessages };
         if (mode === 'lobby') renderHud();
         break;
       case 'room_ttt_state':
+        if(!activeRoom)break;
         ticTacToe = msg.state;
         if (mode === 'lobby') renderHud();
         break;
       case 'room_file_start':
+        if(!activeRoom)break;
         if (!msg.transfer.transferId || incomingFileTransfers.has(msg.transfer.transferId) || msg.transfer.totalChunks !== getArenaFileChunkCount(msg.transfer.size)) break;
         incomingFileTransfers.set(msg.transfer.transferId, {
           name: msg.transfer.name,
@@ -829,6 +852,7 @@ export function mountArenaRuntime(
         if (mode === 'lobby') renderHud();
         break;
       case 'match_snapshot':
+        if(!activeRoom||!msg.match.fighters.some(f=>f.id===myClientId))break;
         localMatch = msg.match;
         mode = 'online_match';
         if (msg.match.phase === 'finished' && msg.match.eloUpdates) {
@@ -955,13 +979,27 @@ export function mountArenaRuntime(
       return;
     }
 
+    canvasHost.hidden = false;
     renderBattleHudShell();
     renderCombatHudOnly();
   }
 
   function renderLobbyOverlay(): void {
+    canvasHost.hidden = true;
+    const priorRoom = renderedRoomCode;
+    renderedRoomCode = activeRoom?.roomCode ?? null;
+    if(priorRoom!==renderedRoomCode){chatDraft='';incomingFileTransfers.clear();outgoingFileTransfers.clear();acceptedFileTransfers.clear();completedFileTransfers.clear();roomGame=activeRoom?.queueType==='ranked'?'battle':'ttt';}
+    const focused = hudLayer.contains(document.activeElement) ? document.activeElement as HTMLInputElement : null;
+    const focusedId = focused?.id || '';
+    let selection: [number|null,number|null] | null = null;
+    if(focused?.tagName==='INPUT') selection=[focused.selectionStart,focused.selectionEnd];
+    const scrollTop=hudLayer.querySelector<HTMLElement>('.arena-lobby-card')?.scrollTop??0;
+    hudLayer.querySelectorAll<HTMLDetailsElement>('[data-lobby-section]').forEach(details=>{
+      const key=details.dataset.lobbySection;if(!key)return;if(details.open)openLobbySections.add(key);else openLobbySections.delete(key);
+    });
+    const lobbySection=(id:string)=>openLobbySections.has(id)?'open':'';
+
     const myFactionDef = ARENA_FACTIONS[selectedFaction];
-    const currentMap = ARENA_MAPS[selectedMapId];
     const inRoom = Boolean(activeRoom);
     const isHost = activeRoom?.hostId === myClientId;
     const roomPlayers = activeRoom?.players ?? [];
@@ -978,10 +1016,10 @@ export function mountArenaRuntime(
             <div>
               <p class="arena-kicker">SNAKE CITY · PLAY TOGETHER</p>
               <h1 class="arena-title">Games &amp; rooms</h1>
-              <p class="arena-subtitle">Join friends on the same Wi‑Fi for room games or an arena battle.</p>
+              <p class="arena-subtitle">Play alone or create a private room for friends on Wi‑Fi.</p>
             </div>
             <div class="arena-header-actions">
-              <div class="arena-elo-summary">
+              <details class="arena-lobby-disclosure arena-profile-detail" data-lobby-section="profile" ${lobbySection('profile')}><summary>Profile &amp; settings</summary><div class="arena-profile-actions"><div class="arena-elo-summary">
                 <strong style="color:${myTier.accentHex}">${rankedProfile.elo} Elo</strong>
                 <span> · ${escapeHtml(myTier.label)} · ${rankedProfile.wins}W-${rankedProfile.losses}L</span>
               </div>
@@ -1001,7 +1039,7 @@ export function mountArenaRuntime(
               }
               <button type="button" class="arena-btn-ghost" id="arenaViewLadderBtn">${ladderOpen ? 'Hide Ladder' : 'Ranked Ladder'}</button>
               <button type="button" class="arena-btn-secondary" id="arenaVfxEditorBtn">VFX Studio</button>
-              <button type="button" class="arena-btn-ghost" id="arenaExitMenuBtn">Main Menu</button>
+              </div></details><span class="arena-connection-pill">${wsStatus === 'connected' ? 'Connected' : wsStatus === 'connecting' ? 'Connecting…' : 'Offline'}</span><button type="button" class="arena-btn-ghost" id="arenaExitMenuBtn">Home</button>
             </div>
           </header>
 
@@ -1046,18 +1084,184 @@ export function mountArenaRuntime(
           }
 
           <div class="arena-lobby-grid">
-            <!-- LEFT: FACTION & DEFINITE SKILLS -->
-            <section class="arena-panel">
-              <div class="arena-panel-head">
-                <h2>1. Choose Your Faction</h2>
-                <input
+            <!-- RIGHT: RANKED MATCHMAKING, BALANCED LOBBY (UP TO 8 PLAYERS) & PRACTICE -->
+            <section class="arena-panel arena-friends-panel">
+              <h2>Play with friends</h2>
+              <p class="arena-empty-note">Create a private room, share its code, or enter a friend’s code.</p>
+              ${!inRoom?`<label class="arena-simple-name"><span>Your name</span>                <input
                   type="text"
                   id="arenaNameInput"
                   class="arena-input"
                   maxlength="22"
                   placeholder="Your Duelist Name"
                   value="${escapeHtml(playerName)}"
-                />
+                /></label>`:''}
+
+              ${
+                inRoom && activeRoom
+                  ? `
+                    <div class="arena-room-box">
+                      <div class="arena-room-code-row">
+                        <div>
+                          <span>${activeRoom.queueType === 'ranked' ? 'Ranked Arena Room' : 'Room Code'}</span>
+                          <div class="arena-room-submeta">${roomPlayers.length}/${activeRoom.maxPlayers} Warriors · ${activeRoom.matchMode === 'faction' ? 'Faction War' : 'Free-For-All'}</div>
+                        </div>
+                        <div class="arena-code-share"><strong class="arena-room-code">${escapeHtml(activeRoom.roomCode)}</strong><button type="button" class="arena-mini-btn" id="arenaCopyCodeBtn">Copy code</button></div>
+                      </div>
+                      <div class="arena-balance-bar" ${roomGame==='battle'?'':'hidden'}>
+                        <span class="arena-balance-text">${escapeHtml(activeRoom.balanceSummary.summaryText)}</span>
+                        ${
+                          isHost && roomPlayers.length >= 2
+                            ? `<button type="button" class="arena-mini-btn" id="arenaBalanceLobbyBtn">Auto-Balance</button>`
+                            : ''
+                        }
+                      </div>
+                      <div class="arena-roster-grid">
+                        ${roomPlayers.map((p) => {
+                          const f = ARENA_FACTIONS[p.faction];
+                          const isRoomHost = p.id === activeRoom?.hostId;
+                          return `
+                            <div class="arena-roster-slot">
+                              <div>
+                                <strong>${escapeHtml(p.name)}</strong>${p.id === myClientId ? ' (You)' : ''}${isRoomHost ? ' · Host' : ''}
+                                <div class="arena-roster-faction" style="color:${f.accentCssHex}">${escapeHtml(f.name)}</div>
+                              </div>
+                              <span class="arena-ready-text ${p.ready ? '' : 'is-waiting'}">${p.ready ? 'READY' : 'PREP'}</span>
+                            </div>
+                          `;
+                        }).join('')}
+                      </div>
+                      <div class="arena-game-tabs" role="group" aria-label="Choose a room game">
+                        ${([['ttt','Tic-Tac-Toe'],['rps','Rock Paper Scissors'],['battle','3D Battle']] as const).map(([id,label])=>`<button type="button" class="arena-game-tab ${roomGame===id?'is-active':''}" data-room-game="${id}" aria-pressed="${roomGame===id}">${label}</button>`).join('')}
+                      </div>
+                      ${roomGame==='battle'?`<section class="arena-game-play"><h3>3D Battle</h3><p>Choose your fighter and settings below, then ready up. 2–8 players.</p><div class="arena-room-actions">
+                        <button type="button" class="arena-btn-primary" id="arenaToggleReadyBtn">${meInRoom?.ready?'Cancel Ready':'Ready for battle'}</button>
+                        ${isHost?`<button type="button" class="arena-btn-secondary" id="arenaStartMatchBtn" ${canStartRoom?'':'disabled'}>Start battle</button>`:''}
+                      </div></section>`:buildRoomMiniGameMarkup()}
+                      <details class="arena-lobby-disclosure" data-lobby-section="chat" ${lobbySection('chat')}><summary>Room chat &amp; sharing · ${roomChatMessages.length} messages</summary>${buildRoomChatBoxMarkup()}</details>
+                      <details class="arena-lobby-disclosure" data-lobby-section="flashcards" ${lobbySection('flashcards')}><summary>Shared study cards</summary><div class="arena-anki-lobby-box" id="arenaLobbyAnkiBox">${buildRoomAnkiBoxMarkup()}</div></details>
+                      <button type="button" class="arena-btn-ghost" id="arenaLeaveRoomBtn">Leave room</button>
+                    </div>
+                  `
+                  : `
+                    <div class="arena-mp-actions">
+                      <details class="arena-lobby-disclosure arena-ranked-disclosure" data-lobby-section="ranked" ${rankedQueueStatus?.queued?'open':lobbySection('ranked')}><summary>Ranked matchmaking</summary><div class="arena-ranked-box">
+                        <div class="arena-ranked-head">
+                          <strong>Ranked Elo Matchmaking</strong>
+                          <span class="arena-ranked-meta">${rankedProfile.elo} Elo · ${escapeHtml(myTier.label)}</span>
+                        </div>
+                        ${
+                          rankedQueueStatus?.queued
+                            ? `
+                              <p class="arena-ranked-status">
+                                Queue #${rankedQueueStatus.queuePosition} · ${rankedQueueStatus.compatibleCount}/${rankedQueueStatus.targetPlayers} Ready · ±${rankedQueueStatus.currentTolerance} Elo Window · Avg ${rankedQueueStatus.averageQueueElo} Elo · ${rankedQueueStatus.waitSec}s
+                              </p>
+                              <button type="button" class="arena-btn-secondary" id="arenaLeaveRankedQueueBtn">
+                                Leave Ranked Queue
+                              </button>
+                            `
+                            : `
+                              <p class="arena-ranked-status">
+                                Dynamically matches &amp; balances up to ${selectedMaxPlayers} warriors by Elo (${selectedMatchMode === 'faction' ? 'Faction War' : 'Free-For-All'}).
+                              </p>
+                              <button type="button" class="arena-btn-primary" id="arenaJoinRankedQueueBtn" ${wsStatus !== 'connected' ? 'disabled' : ''}>
+                                Enter Ranked Queue (${selectedMaxPlayers}P)
+                              </button>
+                            `
+                        }
+                      </div></details>
+
+                      <label class="arena-public-choice"><input type="checkbox" id="arenaPublicRoom" ${publicRoomDraft?'checked':''} /> List my room publicly on this server</label>
+                      <button type="button" class="arena-btn-secondary" id="arenaCreateRoomBtn" ${wsStatus !== 'connected' || rankedQueueStatus?.queued ? 'disabled' : ''}>
+                        Create room
+                      </button>
+                      <div class="arena-join-row">
+                        <input type="text" id="arenaJoinCodeInput" class="arena-input" maxlength="8" placeholder="Enter room code" aria-label="Room code" value="${escapeHtml(joinCodeInput)}" />
+                        <button type="button" class="arena-btn-secondary" id="arenaJoinRoomBtn" ${wsStatus !== 'connected' || rankedQueueStatus?.queued ? 'disabled' : ''}>Join</button>
+                      </div>
+
+                      <details class="arena-lobby-disclosure" data-lobby-section="public" ${lobbySection('public')}><summary>Public rooms (${openRooms.length})</summary><div class="arena-open-rooms-head">
+                        <span>Live Open Rooms (${openRooms.length})</span>
+                        <button type="button" class="arena-mini-btn" id="arenaRefreshRoomsBtn" ${wsStatus !== 'connected' ? 'disabled' : ''}>Refresh</button>
+                      </div>
+                      <div class="arena-open-rooms-list">
+                        ${
+                          openRooms.length === 0
+                            ? '<p class="arena-empty-note">No public rooms right now. Create a private room or join by code.</p>'
+                            : openRooms
+                                .map(
+                                  (r) => `
+                                    <div class="arena-open-room-row">
+                                      <div>
+                                        <strong>${escapeHtml(r.hostName)}</strong> · ${escapeHtml(ARENA_MAPS[r.mapId].name)}
+                                        <div class="arena-open-room-meta">${r.matchMode === 'faction' ? 'Faction War' : 'Free-For-All'} · ~${r.averageElo ?? 1200} Elo · Code ${escapeHtml(r.roomCode)} · ${r.playerCount}/${r.maxPlayers}</div>
+                                      </div>
+                                      <button type="button" class="arena-mini-btn" data-join-code="${escapeHtml(r.roomCode)}" ${r.playerCount >= r.maxPlayers || r.phase === 'fighting' || r.phase === 'countdown' || rankedQueueStatus?.queued ? 'disabled' : ''}>
+                                        ${r.playerCount >= r.maxPlayers ? 'Full' : r.phase === 'fighting' || r.phase === 'countdown' ? 'In Battle' : 'Join'}
+                                      </button>
+                                    </div>
+                                  `,
+                                )
+                                .join('')
+                        }
+                      </div></details>
+
+                      <div class="arena-practice-divider">
+                        <div class="arena-practice-grid">
+                          <button type="button" class="arena-btn-practice" id="arenaSoloPracticeBtn">
+                            Solo practice · 1v1
+                          </button>
+                          <button type="button" class="arena-btn-practice" id="arenaEightPracticeBtn">
+                            Solo practice · 8 fighters
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  `
+              }
+              <details class="arena-lobby-disclosure" data-lobby-section="connection" ${lobbySection('connection')}><summary>Connection &amp; Wi-Fi server</summary><div class="arena-server-connect">
+                <div class="arena-control-label">Battle server</div>
+                <div class="arena-join-row">
+                  <input type="url" id="arenaServerUrlInput" class="arena-input" value="${escapeHtml(serverAddressDraft)}" placeholder="http://192.168.1.20:3000" aria-label="Battle server address" />
+                  <button type="button" class="arena-btn-secondary" id="arenaApplyServerBtn">Connect</button>
+                </div>
+                <small class="arena-empty-note">Use your host computer's LAN address for Wi‑Fi or hotspot play. The host must run SnakeCity with its WebSocket origin allowlist configured.</small>
+              </div></details>
+
+              <details class="arena-lobby-disclosure" data-lobby-section="rules" ${lobbySection('rules')}><summary>Battle settings · ${displayedMaxPlayers} players</summary><div class="arena-mode-controls">
+                <div class="arena-control-group">
+                  <span class="arena-control-label">Battle Rule</span>
+                  <div class="arena-seg-row">
+                    <button type="button" class="arena-seg-btn ${displayedMode === 'ffa' ? 'is-active' : ''}" data-mode-pick="ffa" ${(inRoom && !isHost) || rankedQueueStatus?.queued ? 'disabled' : ''}>
+                      Free-For-All
+                    </button>
+                    <button type="button" class="arena-seg-btn ${displayedMode === 'faction' ? 'is-active' : ''}" data-mode-pick="faction" ${(inRoom && !isHost) || rankedQueueStatus?.queued ? 'disabled' : ''}>
+                      Faction War
+                    </button>
+                  </div>
+                </div>
+                <div class="arena-control-group">
+                  <span class="arena-control-label">Lobby Size</span>
+                  <div class="arena-seg-row">
+                    ${([2, 4, 6, 8] as const)
+                      .map(
+                        (cap) => `
+                          <button type="button" class="arena-seg-btn ${displayedMaxPlayers === cap ? 'is-active' : ''}" data-cap-pick="${cap}" ${(inRoom && (!isHost || cap < roomPlayers.length)) || rankedQueueStatus?.queued ? 'disabled' : ''}>
+                            ${cap}P
+                          </button>
+                        `,
+                      )
+                      .join('')}
+                  </div>
+                </div>
+              </div></details>
+
+            </section>
+            <details class="arena-lobby-disclosure arena-fighter-disclosure" data-lobby-section="fighters" ${lobbySection('fighters')}><summary>Customize fighter &amp; arena</summary><div class="arena-advanced-grid">            <!-- LEFT: FACTION & DEFINITE SKILLS -->
+            <section class="arena-panel">
+              <div class="arena-panel-head">
+                <h2>Choose your fighter</h2>
+
               </div>
 
               <div class="arena-faction-tabs">
@@ -1105,7 +1309,7 @@ export function mountArenaRuntime(
 
             <!-- CENTER: SELECTABLE BATTLE MAPS -->
             <section class="arena-panel">
-              <h2>2. Select Battleground Map</h2>
+              <h2>Choose an arena</h2>
               <div class="arena-map-list">
                 ${ARENA_MAP_ORDER.map((mid) => {
                   const m = ARENA_MAPS[mid];
@@ -1122,185 +1326,37 @@ export function mountArenaRuntime(
               </div>
             </section>
 
-            <!-- RIGHT: RANKED MATCHMAKING, BALANCED LOBBY (UP TO 8 PLAYERS) & PRACTICE -->
-            <section class="arena-panel arena-friends-panel">
-              <h2>Play with friends</h2>
-              <p class="arena-empty-note">1. Connect to your host’s server. 2. Create a room or enter its code. 3. Choose a room game together.</p>
-
-              <div class="arena-server-connect">
-                <div class="arena-control-label">Battle server</div>
-                <div class="arena-join-row">
-                  <input type="url" id="arenaServerUrlInput" class="arena-input" value="${escapeHtml(arenaServerOrigin)}" placeholder="http://192.168.1.20:3000" aria-label="Battle server address" />
-                  <button type="button" class="arena-btn-secondary" id="arenaApplyServerBtn">Connect</button>
-                </div>
-                <small class="arena-empty-note">Use your host computer's LAN address for Wi‑Fi or hotspot play. The host must run SnakeCity with its WebSocket origin allowlist configured.</small>
-              </div>
-
-              <div class="arena-mode-controls">
-                <div class="arena-control-group">
-                  <span class="arena-control-label">Battle Rule</span>
-                  <div class="arena-seg-row">
-                    <button type="button" class="arena-seg-btn ${displayedMode === 'ffa' ? 'is-active' : ''}" data-mode-pick="ffa" ${(inRoom && !isHost) || rankedQueueStatus?.queued ? 'disabled' : ''}>
-                      Free-For-All
-                    </button>
-                    <button type="button" class="arena-seg-btn ${displayedMode === 'faction' ? 'is-active' : ''}" data-mode-pick="faction" ${(inRoom && !isHost) || rankedQueueStatus?.queued ? 'disabled' : ''}>
-                      Faction War
-                    </button>
-                  </div>
-                </div>
-                <div class="arena-control-group">
-                  <span class="arena-control-label">Lobby Size</span>
-                  <div class="arena-seg-row">
-                    ${([2, 4, 6, 8] as const)
-                      .map(
-                        (cap) => `
-                          <button type="button" class="arena-seg-btn ${displayedMaxPlayers === cap ? 'is-active' : ''}" data-cap-pick="${cap}" ${(inRoom && (!isHost || cap < roomPlayers.length)) || rankedQueueStatus?.queued ? 'disabled' : ''}>
-                            ${cap}P
-                          </button>
-                        `,
-                      )
-                      .join('')}
-                  </div>
-                </div>
-              </div>
-
-              ${
-                inRoom && activeRoom
-                  ? `
-                    <div class="arena-room-box">
-                      <div class="arena-room-code-row">
-                        <div>
-                          <span>${activeRoom.queueType === 'ranked' ? 'Ranked Arena Room' : 'Room Code'}</span>
-                          <div class="arena-room-submeta">${roomPlayers.length}/${activeRoom.maxPlayers} Warriors · ${activeRoom.matchMode === 'faction' ? 'Faction War' : 'Free-For-All'}</div>
-                        </div>
-                        <strong class="arena-room-code">${escapeHtml(activeRoom.roomCode)}</strong>
-                      </div>
-                      <div class="arena-balance-bar">
-                        <span class="arena-balance-text">${escapeHtml(activeRoom.balanceSummary.summaryText)}</span>
-                        ${
-                          isHost && roomPlayers.length >= 2
-                            ? `<button type="button" class="arena-mini-btn" id="arenaBalanceLobbyBtn">Auto-Balance</button>`
-                            : ''
-                        }
-                      </div>
-                      <div class="arena-roster-grid">
-                        ${Array.from({ length: activeRoom.maxPlayers }, (_, s) => {
-                          const p = roomPlayers.find((item) => item.slot === s);
-                          if (!p) {
-                            return `<div class="arena-roster-slot is-empty">Slot ${s + 1} · Open</div>`;
-                          }
-                          const f = ARENA_FACTIONS[p.faction];
-                          const isRoomHost = p.id === activeRoom?.hostId;
-                          return `
-                            <div class="arena-roster-slot">
-                              <div>
-                                <strong>${escapeHtml(p.name)}</strong>${p.id === myClientId ? ' (You)' : ''}${isRoomHost ? ' · Host' : ''}
-                                <div class="arena-roster-faction" style="color:${f.accentCssHex}">${escapeHtml(f.name)} · ${p.elo ?? 1200} Elo</div>
-                              </div>
-                              <span class="arena-ready-text ${p.ready ? '' : 'is-waiting'}">${p.ready ? 'READY' : 'PREP'}</span>
-                            </div>
-                          `;
-                        }).join('')}
-                      </div>
-                      <div class="arena-room-actions">
-                        <button type="button" class="arena-btn-primary" id="arenaToggleReadyBtn">
-                          ${meInRoom?.ready ? 'Cancel Ready' : 'Ready for Battle'}
-                        </button>
-                        ${
-                          isHost
-                            ? `<button type="button" class="arena-btn-secondary" id="arenaStartMatchBtn" ${canStartRoom ? '' : 'disabled'}>Start Battle (${roomPlayers.length}/${activeRoom.maxPlayers})</button>`
-                            : ''
-                        }
-                        <button type="button" class="arena-btn-ghost" id="arenaLeaveRoomBtn">Leave Room</button>
-                      </div>
-                      <div class="arena-anki-lobby-box" id="arenaLobbyAnkiBox">
-                        ${buildRoomAnkiBoxMarkup()}
-                      </div>
-                      ${buildRoomMiniGameMarkup()}
-                      ${buildRoomChatBoxMarkup()}
-                    </div>
-                  `
-                  : `
-                    <div class="arena-mp-actions">
-                      <div class="arena-ranked-box">
-                        <div class="arena-ranked-head">
-                          <strong>Ranked Elo Matchmaking</strong>
-                          <span class="arena-ranked-meta">${rankedProfile.elo} Elo · ${escapeHtml(myTier.label)}</span>
-                        </div>
-                        ${
-                          rankedQueueStatus?.queued
-                            ? `
-                              <p class="arena-ranked-status">
-                                Queue #${rankedQueueStatus.queuePosition} · ${rankedQueueStatus.compatibleCount}/${rankedQueueStatus.targetPlayers} Ready · ±${rankedQueueStatus.currentTolerance} Elo Window · Avg ${rankedQueueStatus.averageQueueElo} Elo · ${rankedQueueStatus.waitSec}s
-                              </p>
-                              <button type="button" class="arena-btn-secondary" id="arenaLeaveRankedQueueBtn">
-                                Leave Ranked Queue
-                              </button>
-                            `
-                            : `
-                              <p class="arena-ranked-status">
-                                Dynamically matches &amp; balances up to ${selectedMaxPlayers} warriors by Elo (${selectedMatchMode === 'faction' ? 'Faction War' : 'Free-For-All'}).
-                              </p>
-                              <button type="button" class="arena-btn-primary" id="arenaJoinRankedQueueBtn" ${wsStatus !== 'connected' ? 'disabled' : ''}>
-                                Enter Ranked Queue (${selectedMaxPlayers}P)
-                              </button>
-                            `
-                        }
-                      </div>
-
-                      <label class="arena-public-choice"><input type="checkbox" id="arenaPublicRoom" /> List my room publicly on this server</label>
-                      <button type="button" class="arena-btn-secondary" id="arenaCreateRoomBtn" ${wsStatus !== 'connected' || rankedQueueStatus?.queued ? 'disabled' : ''}>
-                        Create room · up to ${selectedMaxPlayers} players
-                      </button>
-                      <div class="arena-join-row">
-                        <input type="text" id="arenaJoinCodeInput" class="arena-input" maxlength="8" placeholder="Enter room code" aria-label="Room code" value="${escapeHtml(joinCodeInput)}" />
-                        <button type="button" class="arena-btn-secondary" id="arenaJoinRoomBtn" ${wsStatus !== 'connected' || rankedQueueStatus?.queued ? 'disabled' : ''}>Join</button>
-                      </div>
-
-                      <div class="arena-open-rooms-head">
-                        <span>Live Open Rooms (${openRooms.length})</span>
-                        <button type="button" class="arena-mini-btn" id="arenaRefreshRoomsBtn" ${wsStatus !== 'connected' ? 'disabled' : ''}>Refresh</button>
-                      </div>
-                      <div class="arena-open-rooms-list">
-                        ${
-                          openRooms.length === 0
-                            ? '<p class="arena-empty-note">No custom rooms open. Enter Ranked Queue above or practice below.</p>'
-                            : openRooms
-                                .map(
-                                  (r) => `
-                                    <div class="arena-open-room-row">
-                                      <div>
-                                        <strong>${escapeHtml(r.hostName)}</strong> · ${escapeHtml(ARENA_MAPS[r.mapId].name)}
-                                        <div class="arena-open-room-meta">${r.matchMode === 'faction' ? 'Faction War' : 'Free-For-All'} · ~${r.averageElo ?? 1200} Elo · Code ${escapeHtml(r.roomCode)} · ${r.playerCount}/${r.maxPlayers}</div>
-                                      </div>
-                                      <button type="button" class="arena-mini-btn" data-join-code="${escapeHtml(r.roomCode)}" ${r.playerCount >= r.maxPlayers || r.phase === 'fighting' || r.phase === 'countdown' || rankedQueueStatus?.queued ? 'disabled' : ''}>
-                                        ${r.playerCount >= r.maxPlayers ? 'Full' : r.phase === 'fighting' || r.phase === 'countdown' ? 'In Battle' : 'Join'}
-                                      </button>
-                                    </div>
-                                  `,
-                                )
-                                .join('')
-                        }
-                      </div>
-
-                      <div class="arena-practice-divider">
-                        <div class="arena-practice-grid">
-                          <button type="button" class="arena-btn-practice" id="arenaSoloPracticeBtn">
-                            Solo Sparring (1v1 AI)
-                          </button>
-                          <button type="button" class="arena-btn-practice" id="arenaEightPracticeBtn">
-                            8-Fighter Brawl (vs 7 AI)
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  `
-              }
-            </section>
+</div></details>
           </div>
         </div>
       </div>
     `;
+
+    hudLayer.querySelectorAll<HTMLDetailsElement>('[data-lobby-section]').forEach(details=>{
+      details.addEventListener('toggle',()=>{if(!details.isConnected)return;const key=details.dataset.lobbySection;if(!key)return;if(details.open)openLobbySections.add(key);else openLobbySections.delete(key);});
+    });
+    hudLayer.querySelectorAll<HTMLButtonElement>('[data-room-game]').forEach(button=>button.addEventListener('click',()=>{
+      const game=button.dataset.roomGame;
+      if(game==='ttt'||game==='rps'||game==='battle'){roomGame=game;renderHud();}
+    }));
+    hudLayer.querySelector<HTMLInputElement>('#arenaPublicRoom')?.addEventListener('change',event=>{publicRoomDraft=(event.currentTarget as HTMLInputElement).checked;});
+    hudLayer.querySelector<HTMLInputElement>('#arenaServerUrlInput')?.addEventListener('input',event=>{serverAddressDraft=(event.currentTarget as HTMLInputElement).value;});
+    hudLayer.querySelector<HTMLInputElement>('#arenaRoomChatInput')?.addEventListener('input',event=>{chatDraft=(event.currentTarget as HTMLInputElement).value;});
+    hudLayer.querySelector('#arenaCopyCodeBtn')?.addEventListener('click',async()=>{
+      if(!activeRoom)return;
+      try{await navigator.clipboard.writeText(activeRoom.roomCode);statusNotice='Room code copied. Share it with your friend.';}
+      catch{statusNotice='Copy the room code shown above.';}
+      renderHud();
+    });
+    const card=hudLayer.querySelector<HTMLElement>('.arena-lobby-card');
+    if(card&&priorRoom===renderedRoomCode)card.scrollTop=scrollTop;
+    if(focusedId&&priorRoom===renderedRoomCode){
+      const replacement=Array.from(hudLayer.querySelectorAll<HTMLInputElement>('input')).find(e=>e.id===focusedId);
+      if(replacement&&replacement.getClientRects().length){
+        replacement.focus({preventScroll:true});
+        if(selection&&selection[0]!==null&&selection[1]!==null){try{replacement.setSelectionRange(selection[0],selection[1]);}catch{}}
+      }
+    }
 
     hudLayer.querySelector('#arenaVfxEditorBtn')?.addEventListener('click', () => {
       void openArenaVfxStudio();
@@ -1528,6 +1584,7 @@ export function mountArenaRuntime(
       const text = input?.value.trim() ?? '';
       if (!text) return;
       sendWs({ type: 'room_chat', text });
+      chatDraft='';
       if (input) input.value = '';
     });
     hudLayer.querySelector('#arenaRoomPokeBtn')?.addEventListener('click', () => {
@@ -1567,7 +1624,8 @@ export function mountArenaRuntime(
     const transferId = `${myClientId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const admissionRequired = serverFileAdmission;
     const transferSocket = ws;
-    const stillActive = () => outgoingFileTransfers.has(transferId) && !disposed && ws === transferSocket && ws?.readyState === WebSocket.OPEN;
+    const transferRoom = activeRoom.roomCode;
+    const stillActive = () => activeRoom?.roomCode===transferRoom&&outgoingFileTransfers.has(transferId) && !disposed && ws === transferSocket && ws?.readyState === WebSocket.OPEN;
     const waitForTransfer = async (set: Set<string>, timeoutMs: number): Promise<boolean> => {
       const deadline = performance.now() + timeoutMs;
       while (stillActive() && !set.has(transferId) && performance.now() < deadline) {
@@ -1668,7 +1726,7 @@ export function mountArenaRuntime(
       <div class="arena-room-chat-box">
         <div class="arena-anki-head"><span class="arena-anki-title">Room Chat &amp; Sharing</span><span class="arena-anki-badge">${activeRoom?.players.length ?? 0} nearby</span></div>
         <div class="arena-room-chat-log">${messages.length === 0 ? '<p class="arena-empty-note">Say hello, poke a mate, or share a large file offer.</p>' : messages.map((m) => `<div class="arena-room-chat-message"><strong>${escapeHtml(m.senderName)}</strong><span>${escapeHtml(m.text)}</span></div>`).join('')}</div>
-        <form id="arenaRoomChatForm" class="arena-room-chat-form"><input id="arenaRoomChatInput" class="arena-input" maxlength="600" placeholder="Message the room…"/><button type="submit" class="arena-mini-btn">Send</button><button type="button" class="arena-mini-btn" id="arenaRoomPokeBtn">Poke</button><button type="button" class="arena-mini-btn" id="arenaRoomFileBtn">Share File</button></form>
+        <form id="arenaRoomChatForm" class="arena-room-chat-form"><input id="arenaRoomChatInput" class="arena-input" maxlength="600" placeholder="Message the room…" value="${escapeHtml(chatDraft)}"/><button type="submit" class="arena-mini-btn">Send</button><button type="button" class="arena-mini-btn" id="arenaRoomPokeBtn">Poke</button><button type="button" class="arena-mini-btn" id="arenaRoomFileBtn">Share File</button></form>
       </div>
     `;
   }
@@ -1682,7 +1740,7 @@ export function mountArenaRuntime(
     const result = rps?.revealed ? (rps.draw ? 'Draw' : rps.winnerId === myClientId ? 'You win' : 'Round complete') : rps?.submittedPlayerIds.includes(myClientId) ? 'Choice locked · waiting for a friend' : 'Choose secretly · first two players';
     const reveal = rps?.revealed?.map((entry) => `${entry.playerId === myClientId ? 'You' : escapeHtml(activeRoom?.players.find((player) => player.id === entry.playerId)?.name ?? 'Friend')}: ${entry.choice}`).join(' · ') ?? '';
     const disabled = Boolean(rps?.revealed || rps?.submittedPlayerIds.includes(myClientId) || (rps?.submittedPlayerIds.length ?? 0) >= 2);
-    return `<section class="arena-games-hub" aria-label="Room games"><h3>Games with friends</h3><p class="arena-empty-note">Play in this room over your connected server. Two players per game.</p><div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Tic-Tac-Toe</span><span class="arena-anki-badge">${status}</span></div><div class="arena-ttt-board">${board}</div><button type="button" class="arena-mini-btn" id="arenaTttResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>Reset game</button></div><div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Rock Paper Scissors</span><span class="arena-anki-badge">${result}</span></div><p class="arena-empty-note">${reveal}</p><div class="arena-anki-controls">${(['rock', 'paper', 'scissors'] as const).map((choice) => `<button type="button" class="arena-mini-btn" data-rps-choice="${choice}" ${disabled ? 'disabled' : ''}>${choice}</button>`).join('')}</div><button type="button" class="arena-mini-btn" id="arenaRpsResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>New round</button></div></section>`;
+    return `<section class="arena-games-hub" aria-label="Room games"><h3>Games with friends</h3><p class="arena-empty-note">Play in this room over your connected server. Two players per game.</p>${roomGame==='ttt'?`<div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Tic-Tac-Toe</span><span class="arena-anki-badge">${status}</span></div><div class="arena-ttt-board">${board}</div><button type="button" class="arena-mini-btn" id="arenaTttResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>Reset game</button></div>`:`<div class="arena-ttt"><div class="arena-anki-head"><span class="arena-anki-title">Rock Paper Scissors</span><span class="arena-anki-badge">${result}</span></div><p class="arena-empty-note">${reveal}</p><div class="arena-anki-controls">${(['rock', 'paper', 'scissors'] as const).map((choice) => `<button type="button" class="arena-mini-btn" data-rps-choice="${choice}" ${disabled ? 'disabled' : ''}>${choice}</button>`).join('')}</div><button type="button" class="arena-mini-btn" id="arenaRpsResetBtn" ${activeRoom?.hostId === myClientId ? '' : 'disabled'}>New round</button></div>`}</section>`;
   }
 
   function bindRoomMiniGameEvents(container: Element | null): void {
@@ -2209,7 +2267,7 @@ export function mountArenaRuntime(
   };
 
   const onPointerMove = (e: PointerEvent) => {
-    if (mode === 'lobby' || !localMatch) return;
+    if (mode === 'lobby' || !localMatch || !renderer) return;
     const rect = renderer.domElement.getBoundingClientRect();
     pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -2238,9 +2296,10 @@ export function mountArenaRuntime(
     if (disposed) return;
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer?.setSize(window.innerWidth, window.innerHeight);
     const nextDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-    renderer.setPixelRatio(nextDpr);
+    renderer?.setPixelRatio(nextDpr);
+    arenaPixelRatio=nextDpr;
     arenaBursts.setPixelRatio(nextDpr);
     for (const rig of fighterRigs) {
       rig.qiAura.setPixelRatio(nextDpr);
@@ -2393,7 +2452,6 @@ export function mountArenaRuntime(
   }
 
   // --- MAIN RENDER & INPUT LOOP ---
-  loadArenaMapVisuals(selectedMapId);
   renderHud();
   connectWebSocket();
 
@@ -2450,6 +2508,14 @@ export function mountArenaRuntime(
 
     const frameDelta = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
+    if(mode==='lobby')return;
+    if(!ensureBattleRenderer()||!renderer){
+      if(activeRoom)sendWs({type:'leave_room'});
+      activeRoom=null;localMatch=null;mode='lobby';writeStoredActiveArenaRoom(null);
+      statusNotice='3D graphics are unavailable on this device. You can still play room games.';
+      renderHud();
+      return;
+    }
     const timeSec = nowMs / 1000;
 
     if (isSoftwareGl && nowMs - lastRenderMs < 48) {
@@ -2467,25 +2533,7 @@ export function mountArenaRuntime(
       }
     }
 
-    if (mode === 'lobby') {
-      // Showcase chosen map + Human vs Hall of Soul standoff in live 3D!
-      ensureFighterRigCount(2);
-      syncFighterRigType(0, selectedFaction);
-      syncFighterRigType(1, selectedFaction === 'human' ? 'soul_hall' : 'human');
-      const mapDef = ARENA_MAPS[selectedMapId];
-      const preview0 = createArenaMatchState(
-        selectedMapId,
-        { id: 'p0', name: 'P1', faction: selectedFaction },
-        { id: 'p1', name: 'P2', faction: selectedFaction === 'human' ? 'soul_hall' : 'human' },
-      );
-      updateDuelistRigFromState(fighterRigs[0], preview0.fighters[0], frameDelta, timeSec);
-      updateDuelistRigFromState(fighterRigs[1], preview0.fighters[1], frameDelta, timeSec);
-
-      const orbitA = timeSec * 0.16;
-      const orbitR = mapDef.arenaRadius * 0.62;
-      camera.position.set(Math.sin(orbitA) * orbitR, 18, Math.cos(orbitA) * orbitR);
-      camera.lookAt(0, 2.5, 0);
-    } else if (localMatch) {
+    if (localMatch) {
       const myIdx = resolveMyFighterIndex(localMatch);
       const mine = localMatch.fighters[myIdx];
       const nearestOpp = findNearestHostile(localMatch, mine);
@@ -2555,7 +2603,7 @@ export function mountArenaRuntime(
 
   return {
     captureViewportSnapshot: () => {
-      if (disposed) return null;
+      if (disposed || !renderer || mode==='lobby') return null;
       try {
         renderer.render(scene, camera);
         const src = renderer.domElement;
@@ -2601,8 +2649,9 @@ export function mountArenaRuntime(
       for (const m of vfxMeshes.values()) (m.material as THREE.Material).dispose();
       sharedOrbGeo.dispose();
       sharedRingGeo.dispose();
-      envTarget.dispose();
-      renderer.dispose();
+      envTarget?.dispose();
+      renderer?.dispose();
+      renderer?.forceContextLoss();
       root.innerHTML = '';
     },
   };
