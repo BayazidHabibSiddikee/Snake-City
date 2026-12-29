@@ -1,7 +1,7 @@
 import { ASSISTANT_URLS, requestAssistantHandoff } from './assistantHandoff';
 import { readerRasterScale, readerThumbnailPages, ReaderTextCache, PDF_THUMB_MAX_PIXELS, PDF_THUMB_MAX_EDGE } from './pdfReaderBudget';
 import { buildPdfAssistantExcerpt } from './pdfAssistantText';
-import {PdfOcrSessionCache,pdfOcrLanguage,pdfOcrRasterScale,recognizePdfPage,type PdfOcrLanguage} from './pdfOcr';
+import {PdfOcrSessionCache,pdfOcrLanguage,pdfOcrRasterScale,pdfOcrPageRange,PDF_OCR_MAX_BATCH_PAGES,createPdfOcrSession,type PdfOcrWorkerSession,type PdfOcrLanguage} from './pdfOcr';
 import {emptyPdfStudyRecord,pdfStudyStorageKey,parsePdfStudyRecord,updatePdfStudyNote,togglePdfStudyBookmark,exportPdfStudyNotes,pdfPassagePageRange,rankPdfPagePassages,passageQueryTerms,MAX_NOTE_LENGTH,type PdfStudyRecord,type PdfPassage} from './pdfStudyNotes';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -292,7 +292,13 @@ export class BrowserToolsWorkspace {
   private readerStudyStatus='Notes stay on this device.';
   private readerOcrCache=new PdfOcrSessionCache();
   private readerOcrLanguage:PdfOcrLanguage='eng';
-  private readerOcrJob:{controller:AbortController;page:number;doc:PDFDocumentProxy}|null=null;
+  private readerOcrJob:{controller:AbortController;page:number;doc:PDFDocumentProxy;batch:boolean;completed:number;total:number;recognized:number;skipped:number;empty:number;engineStarts:number}|null=null;
+  private readerOcrBatchOpen=false;
+  private readerOcrBatchStart=0;
+  private readerOcrBatchEnd=0;
+  private readerOcrSkipNative=true;
+  private readerOcrBatchStatus='Select up to 10 pages to recognize in one run.';
+  private readerOcrBatchEngineStarts=0;
   private readerOcrStatus='';
   private readerOcrStatusPage=0;
   private readerOcrRenderTask:RenderTask|null=null;
@@ -4833,6 +4839,8 @@ export class BrowserToolsWorkspace {
     this.cancelReaderOcr();
     this.readerOcrCache.clear();
     this.readerOcrStatus='';this.readerOcrStatusPage=0;
+    this.readerOcrBatchStart=0;this.readerOcrBatchEnd=0;this.readerOcrBatchOpen=false;
+    this.readerOcrBatchStatus='Select up to 10 pages to recognize in one run.';this.readerOcrBatchEngineStarts=0;
     this.readerStudy=emptyPdfStudyRecord();
     this.readerStudyKey=null;
     this.readerStudyStatus='Notes stay in this session.';
@@ -4987,7 +4995,7 @@ export class BrowserToolsWorkspace {
           ? '0 matches'
           : '';
 
-    if(this.readerOcrJob&&this.readerOcrJob.page!==this.readerPageNum)this.cancelReaderOcr();
+    if(this.readerOcrJob&&!this.readerOcrJob.batch&&this.readerOcrJob.page!==this.readerPageNum)this.cancelReaderOcr();
     if(this.readerStudy.lastPage!==this.readerPageNum){
       this.readerStudy.lastPage=this.readerPageNum;
       this.readerStudyDirty=true;
@@ -5168,7 +5176,11 @@ export class BrowserToolsWorkspace {
     if(!this.readerAllowCopy)return '<strong>Scanned page OCR</strong><p>Text extraction is restricted by this PDF.</p>';
     const result=this.readerOcrCache.get(this.readerPageNum);
     const busy=this.readerOcrJob!==null;
-    const status=this.readerOcrStatusPage===this.readerPageNum?this.readerOcrStatus:'Recognize printed text from this page on your device.';
+    const batch=this.readerOcrJob?.batch===true;
+    const status=this.readerOcrStatusPage===this.readerPageNum?this.readerOcrStatus:result?'Recognized text is available. Review it before use.':'Recognize printed text from this page on your device.';
+    const start=this.readerOcrBatchStart||this.readerPageNum;
+    const end=this.readerOcrBatchEnd||Math.min(this.readerTotalPages,start+4);
+    const pages=this.readerOcrCache.pages();
     return `<strong>Scanned page OCR</strong><p>Printed English / বাংলা · runs on your device. Review results; handwriting and formula OCR are not supported.</p>
       <div class="bt-row-btns"><select id="btOcrLanguage" aria-label="OCR language" ${busy?'disabled':''}>
       <option value="eng" ${this.readerOcrLanguage==='eng'?'selected':''}>English</option>
@@ -5176,13 +5188,28 @@ export class BrowserToolsWorkspace {
       <option value="eng+ben" ${this.readerOcrLanguage==='eng+ben'?'selected':''}>English + বাংলা</option></select>
       <button type="button" class="bt-mini-btn" data-ocr-action="recognize" ${busy?'disabled':''}>Recognize page</button>
       ${busy?'<button type="button" class="bt-mini-btn" data-ocr-action="cancel">Cancel</button>':''}</div>
-      <small id="btOcrStatus" role="status">${this.escapeHtml(status)}</small>
-      ${result?`<label for="btOcrText">Recognized text · engine confidence ${Math.round(result.confidence)}%</label><textarea id="btOcrText" maxlength="100000" aria-label="Review recognized text">${this.escapeHtml(result.text)}</textarea><button type="button" class="bt-mini-btn" data-ocr-action="apply" ${busy?'disabled':''}>Use reviewed text</button>`:''}`;
+      <small id="btOcrStatus" role="status">${this.escapeHtml(batch?'Page range recognition is running.':status)}</small>
+      <details id="btOcrBatchDetails" ${this.readerOcrBatchOpen||batch?'open':''}>
+        <summary>Recognize page range</summary>
+        <div class="bt-ocr-range"><label>From <input id="btOcrBatchStart" type="number" min="1" max="${this.readerTotalPages}" value="${start}" ${busy?'disabled':''}></label><label>To <input id="btOcrBatchEnd" type="number" min="1" max="${this.readerTotalPages}" value="${end}" ${busy?'disabled':''}></label></div>
+        <label class="bt-ocr-skip"><input type="checkbox" id="btOcrSkipNative" ${this.readerOcrSkipNative?'checked':''} ${busy?'disabled':''}> Skip pages with embedded text</label>
+        <button type="button" class="bt-mini-btn" data-ocr-action="batch" ${busy?'disabled':''}>Recognize range (max ${PDF_OCR_MAX_BATCH_PAGES})</button>
+        <small id="btOcrBatchStatus" data-engine-starts="${this.readerOcrBatchEngineStarts}" role="status">${this.escapeHtml(this.readerOcrBatchStatus)}</small>
+        <p>Already recognized pages are kept. Cancel preserves finished pages. OCR text is session-only (up to 12 recent pages / 500,000 characters); export before closing.</p>
+      </details>
+      ${pages.length?`<div class="bt-study-bookmarks" aria-label="Recognized pages">${pages.map(p=>`<button type="button" class="bt-mini-btn" data-study-page="${p}">OCR p.${p}</button>`).join('')}</div><button type="button" class="bt-mini-btn" data-ocr-action="export" ${busy?'disabled':''}>Export recognized pages</button>`:''}
+      ${result?`<label for="btOcrText">Recognized text · engine confidence ${Math.round(result.confidence)}%</label><textarea id="btOcrText" maxlength="100000" aria-label="Review recognized text" ${busy?'readonly':''}>${this.escapeHtml(result.text)}</textarea><button type="button" class="bt-mini-btn" data-ocr-action="apply" ${busy?'disabled':''}>Use reviewed text</button>`:''}`;
   }
 
   private refreshReaderOcr():void{
     const region=this.stageEl.querySelector('#btStudyOcr');
-    if(region)region.innerHTML=this.renderPdfOcrMarkup();
+    if(region){
+      region.innerHTML=this.renderPdfOcrMarkup();
+      region.querySelector<HTMLDetailsElement>('#btOcrBatchDetails')?.addEventListener('toggle',e=>{
+        const details=e.currentTarget as HTMLDetailsElement;
+        if(details.isConnected)this.readerOcrBatchOpen=details.open;
+      });
+    }
   }
 
   private cancelReaderOcr():void{
@@ -5190,23 +5217,16 @@ export class BrowserToolsWorkspace {
     if(!job)return;
     this.readerOcrJob=null;job.controller.abort();
     this.readerOcrRenderTask?.cancel();this.readerOcrRenderTask=null;
+    if(job.batch)this.readerOcrBatchStatus=`Canceled · ${job.completed}/${job.total} pages completed. ${job.recognized} recognized, ${job.skipped} skipped, ${job.empty} without readable text. Finished pages kept.`;
     this.readerOcrStatusPage=job.page;this.readerOcrStatus='Recognition canceled.';
     if(!this.destroyed)this.refreshReaderOcr();
   }
 
-  private async runReaderOcr():Promise<void>{
-    const doc=this.readerPdfDoc;
-    if(!doc||!this.readerAllowCopy||this.readerOcrJob)return;
-    const pageNum=this.readerPageNum,rotation=this.readerRotation,language=this.readerOcrLanguage;
-    const controller=new AbortController();
-    const job={doc,page:pageNum,controller};
-    this.readerOcrJob=job;
-    this.readerOcrStatusPage=pageNum;this.readerOcrStatus='Preparing page image…';this.refreshReaderOcr();
-    const valid=()=>!this.destroyed&&this.readerOcrJob===job&&this.readerPdfDoc===doc&&this.readerPageNum===pageNum&&!controller.signal.aborted&&this.readerAllowCopy;
+  private async rasterReaderOcrPage(doc:PDFDocumentProxy,pageNum:number,rotation:number,valid:()=>boolean):Promise<ArrayBuffer|null>{
     let canvas:HTMLCanvasElement|null=null;
     try{
       const page=await doc.getPage(pageNum);
-      if(!valid())return;
+      if(!valid())return null;
       const rotate=(page.rotate+rotation)%360;
       const base=page.getViewport({scale:1,rotation:rotate});
       const vp=page.getViewport({scale:pdfOcrRasterScale(base.width,base.height),rotation:rotate});
@@ -5215,28 +5235,82 @@ export class BrowserToolsWorkspace {
       const task=page.render({canvas,canvasContext:ctx,viewport:vp,background:'#ffffff'});
       this.readerOcrRenderTask=task;
       try{await task.promise;}finally{if(this.readerOcrRenderTask===task)this.readerOcrRenderTask=null;}
-      if(!valid())return;
+      if(!valid())return null;
       const blob=await new Promise<Blob|null>(resolve=>canvas!.toBlob(resolve,'image/png'));
-      if(!valid())return;
+      if(!valid())return null;
       if(!blob)throw Error('Could not prepare page image');
-      canvas.width=canvas.height=1;canvas=null;
-      const bytes=await blob.arrayBuffer();
+      return await blob.arrayBuffer();
+    }finally{if(canvas)canvas.width=canvas.height=1;}
+  }
+
+  private async runReaderOcr(range?:number[]):Promise<void>{
+    const doc=this.readerPdfDoc;
+    if(!doc||!this.readerAllowCopy||this.readerOcrJob)return;
+    const pages=range??[this.readerPageNum],batch=range!==undefined;
+    if(!pages.length||pages.length>PDF_OCR_MAX_BATCH_PAGES)return;
+    const rotation=this.readerRotation,language=this.readerOcrLanguage,skipNative=this.readerOcrSkipNative;
+    const controller=new AbortController();
+    const job={doc,page:pages[0],controller,batch,completed:0,total:pages.length,recognized:0,skipped:0,empty:0,engineStarts:0};
+    this.readerOcrJob=job;
+    if(batch){this.readerOcrBatchOpen=true;this.readerOcrBatchStatus=`Preparing ${pages.length} pages…`;this.readerOcrBatchEngineStarts=0;}
+    this.readerOcrStatusPage=job.page;this.readerOcrStatus='Preparing page image…';this.refreshReaderOcr();
+    const valid=()=>!this.destroyed&&this.readerOcrJob===job&&this.readerPdfDoc===doc&&(batch||this.readerPageNum===job.page)&&!controller.signal.aborted&&this.readerAllowCopy;
+    let session:PdfOcrWorkerSession|null=null;
+    const progress=(status:string)=>{
       if(!valid())return;
-      const result=await recognizePdfPage(bytes,language,controller.signal,(status,progress)=>{
+      if(batch){
+        this.readerOcrBatchStatus=`${job.completed}/${job.total} complete · page ${job.page}: ${status}`;
+        const el=this.stageEl.querySelector<HTMLElement>('#btOcrBatchStatus');if(el){el.textContent=this.readerOcrBatchStatus;el.dataset.engineStarts=String(job.engineStarts);}
+      }else{
+        this.readerOcrStatus=status;
+        const el=this.stageEl.querySelector('#btOcrStatus');if(el)el.textContent=status;
+      }
+    };
+    try{
+      for(const pageNum of pages){
         if(!valid())return;
-        const value=Number.isFinite(progress)?` ${Math.round(Math.max(0,Math.min(1,progress))*100)}%`:'';
-        this.readerOcrStatus=`${status}${value}`;
-        const el=this.stageEl.querySelector('#btOcrStatus');if(el)el.textContent=this.readerOcrStatus;
-      });
-      if(!valid())return;
-      if(result.text.trim()){
-        this.readerOcrCache.set(pageNum,{...result,text:result.text.trim()});
-        this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Recognized page is ready. Find relevant passages now.';
-        this.readerOcrStatus='Recognition complete. Review the text before using it.';
-      }else this.readerOcrStatus='No readable printed text recognized. Try the correct language or a clearer scan.';
-    }catch(error){if(valid())this.readerOcrStatus=error instanceof Error?error.message:'Local recognition failed.';}
-    finally{
-      if(canvas)canvas.width=canvas.height=1;
+        job.page=pageNum;progress('Checking page…');
+        if(batch){
+          const cached=this.readerOcrCache.get(pageNum);
+          const native=skipNative&&!cached?await this.extractNativePageTextCached(pageNum):'';
+          if(!valid())return;
+          if(cached||native.trim()){job.skipped++;job.completed++;progress(cached?'Already recognized':'Embedded text available');continue;}
+        }
+        progress('Preparing page image…');
+        const bytes=await this.rasterReaderOcrPage(doc,pageNum,rotation,valid);
+        if(!bytes||!valid())return;
+        if(!session)session=createPdfOcrSession(language,controller.signal,(status,value)=>{
+          if(!valid())return;
+          if(status==='engine ready'){job.engineStarts++;if(batch)this.readerOcrBatchEngineStarts=job.engineStarts;}
+          const percent=Number.isFinite(value)?` ${Math.round(Math.max(0,Math.min(1,value))*100)}%`:'';
+          progress(status+percent);
+        });
+        const result=await session.recognize(bytes);
+        if(!valid())return;
+        job.completed++;
+        if(result.text.trim()){
+          job.recognized++;
+          this.readerOcrCache.set(pageNum,{...result,text:result.text.trim()});
+          this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Recognized pages are ready. Find relevant passages now.';
+          if(!batch)this.readerOcrStatus='Recognition complete. Review the text before using it.';
+        }else{
+          job.empty++;
+          if(!batch)this.readerOcrStatus='No readable printed text recognized. Try the correct language or a clearer scan.';
+        }
+        if(batch){progress('Done');this.refreshReaderOcr();this.refreshPdfStudyResults();}
+      }
+      if(batch){
+        this.readerOcrBatchStatus=`Complete · ${job.completed}/${job.total} pages. ${job.recognized} recognized, ${job.skipped} skipped, ${job.empty} without readable text. Review or export OCR pages.`;
+        this.readerOcrStatus='Range complete. Review recognized text before use.';this.readerOcrStatusPage=this.readerPageNum;
+      }
+    }catch(error){
+      if(valid()){
+        const message=error instanceof Error?error.message:'Local recognition failed.';
+        if(batch)this.readerOcrBatchStatus=`Stopped at page ${job.page}: ${message} · ${job.completed}/${job.total} completed. Finished pages kept.`;
+        else this.readerOcrStatus=message;
+      }
+    }finally{
+      session?.close();
       if(this.readerOcrJob===job){this.readerOcrJob=null;this.refreshReaderOcr();this.refreshPdfStudyResults();}
     }
   }
@@ -5307,6 +5381,16 @@ export class BrowserToolsWorkspace {
     this.stageEl.querySelector('.bt-reader-study')?.addEventListener('click',e=>{
       const action=(e.target as HTMLElement).closest<HTMLElement>('[data-ocr-action]')?.dataset.ocrAction;
       if(action==='recognize'){void this.runReaderOcr();return;}
+      if(action==='batch'){
+        const start=Number(this.stageEl.querySelector<HTMLInputElement>('#btOcrBatchStart')?.value);
+        const end=Number(this.stageEl.querySelector<HTMLInputElement>('#btOcrBatchEnd')?.value);
+        const pages=pdfOcrPageRange(start,end,this.readerTotalPages);
+        if(!pages){this.readerOcrBatchStatus=`Enter a valid range of 1–${PDF_OCR_MAX_BATCH_PAGES} pages.`;this.refreshReaderOcr();return;}
+        this.readerOcrBatchStart=start;this.readerOcrBatchEnd=end;void this.runReaderOcr(pages);return;
+      }
+      if(action==='export'){
+        this.triggerDownload(`${stripFileExtension(this.readerPdfName)}-recognized-pages.txt`,new TextEncoder().encode(this.readerOcrCache.exportText()),'text/plain;charset=utf-8');return;
+      }
       if(action==='cancel'){this.cancelReaderOcr();return;}
       if(action==='apply'){
         const text=this.stageEl.querySelector<HTMLTextAreaElement>('#btOcrText')?.value??'';
@@ -5320,7 +5404,11 @@ export class BrowserToolsWorkspace {
       if(Number.isSafeInteger(page)&&page>=1&&page<=this.readerTotalPages){this.readerPageNum=page;this.render();}
     });
     this.stageEl.querySelector('.bt-reader-study')?.addEventListener('change',e=>{
-      if((e.target as HTMLElement)?.id==='btOcrLanguage')this.readerOcrLanguage=pdfOcrLanguage((e.target as HTMLSelectElement).value);
+      const target=e.target as HTMLInputElement;
+      if(target.id==='btOcrLanguage')this.readerOcrLanguage=pdfOcrLanguage(target.value);
+      if(target.id==='btOcrBatchStart')this.readerOcrBatchStart=Number(target.value)||0;
+      if(target.id==='btOcrBatchEnd')this.readerOcrBatchEnd=Number(target.value)||0;
+      if(target.id==='btOcrSkipNative')this.readerOcrSkipNative=target.checked;
     });
     const query=this.stageEl.querySelector<HTMLInputElement>('#btStudyQuery');
     query?.addEventListener('input',()=>{this.readerPassageQuery=query.value;this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Press Find to search for passages.';this.refreshPdfStudyResults();});
@@ -5373,6 +5461,7 @@ export class BrowserToolsWorkspace {
       });
     });
     this.bindPdfStudyEvents();
+    this.stageEl.querySelector<HTMLDetailsElement>('#btOcrBatchDetails')?.addEventListener('toggle',e=>{const details=e.currentTarget as HTMLDetailsElement;if(details.isConnected)this.readerOcrBatchOpen=details.open;});
     this.stageEl.querySelector('#btReaderThumbToggle')?.addEventListener('click', () => {
       this.readerShowThumbs = !this.readerShowThumbs;
       this.render();
@@ -5612,6 +5701,11 @@ export class BrowserToolsWorkspace {
     if (!this.readerPdfDoc) return '';
     const ocr=this.readerAllowCopy?this.readerOcrCache.get(pageNum):undefined;
     if(ocr)return ocr.text;
+    return this.extractNativePageTextCached(pageNum);
+  }
+
+  private async extractNativePageTextCached(pageNum:number):Promise<string>{
+    if(!this.readerPdfDoc)return '';
     const cached = this.readerPageTexts.get(pageNum);
     if (cached !== undefined) return cached;
     const document=this.readerPdfDoc;

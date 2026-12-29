@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {PdfOcrSessionCache,pdfOcrRasterScale,pdfOcrLanguage} from '../src/browser/pdfOcr.ts';
+import {PdfOcrSessionCache,pdfOcrRasterScale,pdfOcrLanguage,pdfOcrPageRange} from '../src/browser/pdfOcr.ts';
 
 test('OCR raster is independently bounded and language choices cannot inject model paths',()=>{
   for(const [w,h] of [[612,792],[2400,3200],[50,40000],[8000,8000]]){
@@ -19,4 +19,14 @@ test('OCR session text is bounded, replaceable, and cleared between documents',(
   c.set(20,{text:'reviewed',confidence:90,language:'eng'});
   assert.equal(c.get(20)?.text,'reviewed');
   c.clear();assert.equal(c.get(20),undefined);
+});
+
+test('OCR batch range is explicit, inclusive and capped at ten pages',()=>{
+  assert.deepEqual(pdfOcrPageRange(3,5,100),[3,4,5]);
+  assert.deepEqual(pdfOcrPageRange(90,99,100),[90,91,92,93,94,95,96,97,98,99]);
+  for(const [first,last,total] of [[0,5,10],[8,2,10],[1,11,30],[1,12,10],[1.5,4,10],[NaN,3,10]])assert.equal(pdfOcrPageRange(first,last,total),null);
+});
+test('recognized-page export uses sorted OCR page labels, never pretending to contain the full book',()=>{
+  const c=new PdfOcrSessionCache();c.set(8,{text:'eight',confidence:85,language:'eng'});c.set(3,{text:'three',confidence:90,language:'eng'});
+  assert.deepEqual(c.pages(),[3,8]);assert.match(c.exportText(),/Page 3 \(OCR; review against original\) ---\nthree[\s\S]*Page 8/);
 });
