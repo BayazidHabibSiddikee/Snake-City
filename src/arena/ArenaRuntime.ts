@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { advanceArenaClock, arenaInputDue, ARENA_SIM_STEP_MS } from './arenaFramePacing';
 import './roomChat.css';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ElementalSpellBurstSystem, type ElementalBurstStyle } from '../avatarQiParticles';
@@ -297,8 +298,23 @@ export function mountArenaRuntime(
   let cloudUserSignedIn = Boolean(auth?.currentUser?.emailVerified);
   let pendingCastSlot: SkillSlotIndex | null = null;
   let pendingGuard = false;
+  let practicePreparing = false;
+  let practicePrepareAt = 0;
   let pointerWorldHeading = Math.PI;
   let hasPointerAim = false;
+  let touchPointer: number | null = null;
+  let touchMoveX = 0;
+  let touchMoveZ = 0;
+  const clearMovement = () => {
+    keysHeld.clear();
+    pendingCastSlot = null;
+    pendingGuard = false;
+    touchPointer = null;
+    touchMoveX = 0;
+    touchMoveZ = 0;
+    hudLayer.querySelector<HTMLElement>('.arena-touch-stick')?.style.removeProperty('--stick-x');
+    hudLayer.querySelector<HTMLElement>('.arena-touch-stick')?.style.removeProperty('--stick-y');
+  };
   let vfxEditorModal: ParticleVfxEditorModal | null = null;
   let vfxEditorLoading = false;
   let roomAnkiDeck: SyncedAnkiDeckState | null = null;
@@ -968,6 +984,8 @@ export function mountArenaRuntime(
       });
     }
 
+    clearMovement();
+    hasPointerAim = false;
     mySlot = 0;
     activeRoom = null;
     localMatch = createArenaMatchState(selectedMapId, participants, {
@@ -975,6 +993,8 @@ export function mountArenaRuntime(
       matchMode: selectedMatchMode,
     });
     mode = 'solo_practice';
+    practicePreparing = true;
+    practicePrepareAt = performance.now();
     loadArenaMapVisuals(selectedMapId);
     renderHud();
   };
@@ -984,6 +1004,8 @@ export function mountArenaRuntime(
     if (disposed) return;
 
     if (mode === 'lobby') {
+      clearMovement();
+      hasPointerAim = false;
       renderLobbyOverlay();
       return;
     }
@@ -1892,7 +1914,10 @@ export function mountArenaRuntime(
         <div class="arena-killfeed" id="arenaKillFeed"></div>
 
         <div class="arena-bottom-hud">
-          <canvas id="arenaRadarCanvas" width="132" height="132" class="arena-radar"></canvas>
+          <div class="arena-movement-panel">
+            <canvas id="arenaRadarCanvas" width="132" height="132" class="arena-radar"></canvas>
+            <div class="arena-touch-stick" id="arenaTouchStick" role="group" aria-label="Drag to move"><span></span><small>MOVE</small></div>
+          </div>
           <div class="arena-skill-dock">
             ${profile.skills
               .map(
@@ -1958,6 +1983,41 @@ export function mountArenaRuntime(
       mode = 'lobby';
       renderHud();
     });
+
+    const stick = hudLayer.querySelector<HTMLElement>('#arenaTouchStick');
+    if (stick) {
+      const updateStick = (e: PointerEvent) => {
+        const rect = stick.getBoundingClientRect();
+        const dx = (e.clientX - rect.left - rect.width / 2) / (rect.width / 2);
+        const dz = (e.clientY - rect.top - rect.height / 2) / (rect.height / 2);
+        const magnitude = Math.hypot(dx, dz);
+        const scale = magnitude < 0.15 ? 0 : 1 / Math.max(1, magnitude);
+        touchMoveX = dx * scale;
+        touchMoveZ = dz * scale;
+        hasPointerAim = false;
+        stick.style.setProperty('--stick-x', `${touchMoveX * 28}px`);
+        stick.style.setProperty('--stick-y', `${touchMoveZ * 28}px`);
+      };
+      stick.addEventListener('pointerdown', e => {
+        if (touchPointer !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        touchPointer = e.pointerId;
+        stick.setPointerCapture(e.pointerId);
+        updateStick(e);
+      });
+      stick.addEventListener('pointermove', e => {
+        if (touchPointer === e.pointerId) { e.stopPropagation(); updateStick(e); }
+      });
+      const release = (e: PointerEvent) => {
+        if (touchPointer !== e.pointerId) return;
+        touchPointer = null;
+        touchMoveX = touchMoveZ = 0;
+        stick.style.removeProperty('--stick-x');
+        stick.style.removeProperty('--stick-y');
+      };
+      for (const event of ['pointerup','pointercancel','lostpointercapture'] as const) stick.addEventListener(event, release);
+    }
 
     hudLayer.querySelectorAll<HTMLButtonElement>('[data-cast-slot]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2078,7 +2138,7 @@ export function mountArenaRuntime(
     if (bannerEl) {
       if (match.phase === 'countdown') {
         bannerEl.classList.remove('hidden');
-        bannerEl.textContent = `BATTLE IN ${Math.max(1, Math.ceil(match.countdownSec))}`;
+        bannerEl.textContent = mode === 'solo_practice' && practicePreparing ? 'Preparing arena…' : `BATTLE IN ${Math.max(1, Math.ceil(match.countdownSec))}`;
       } else if (!mine.alive && match.phase === 'fighting') {
         bannerEl.classList.remove('hidden');
         bannerEl.textContent = 'ELIMINATED · SPECTATING';
@@ -2233,8 +2293,9 @@ export function mountArenaRuntime(
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
-    keysHeld.add(e.code);
     if (mode === 'lobby') return;
+    keysHeld.add(e.code);
+    if (e.repeat) return;
 
     if (e.code === 'Digit1' || e.code === 'KeyF') {
       e.preventDefault();
@@ -2276,7 +2337,7 @@ export function mountArenaRuntime(
   };
 
   const onPointerMove = (e: PointerEvent) => {
-    if (mode === 'lobby' || !localMatch || !renderer) return;
+    if (mode === 'lobby' || !localMatch || !renderer || e.pointerType !== 'mouse' || (e.target as HTMLElement)?.closest('button, .arena-touch-stick, .arena-anki-drawer, .arena-result-overlay')) return;
     const rect = renderer.domElement.getBoundingClientRect();
     pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -2292,7 +2353,7 @@ export function mountArenaRuntime(
 
   const onPointerDown = (e: PointerEvent) => {
     if (mode === 'lobby' || !localMatch) return;
-    if ((e.target as HTMLElement)?.closest('button, .arena-anki-drawer, .arena-result-overlay')) return;
+    if (e.pointerType !== 'mouse' || (e.target as HTMLElement)?.closest('button, .arena-touch-stick, .arena-anki-drawer, .arena-result-overlay')) return;
     if (e.button === 0) pendingCastSlot = 0;
     else if (e.button === 2) pendingGuard = true;
   };
@@ -2315,6 +2376,9 @@ export function mountArenaRuntime(
     }
   };
 
+  const onVisibility = () => { if (document.hidden) clearMovement(); };
+  window.addEventListener('blur', clearMovement);
+  document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('pointermove', onPointerMove);
@@ -2466,7 +2530,10 @@ export function mountArenaRuntime(
 
   let lastFrameMs = performance.now();
   let lastRenderMs = 0;
-  let lastInputSentMs = 0;
+  let lastInputSentMs = -Infinity;
+  let practiceClockMatch: ArenaMatchState | null = null;
+  let practiceRemainder = 0;
+  let practiceCountdownDeadline = 0;
   let rafId = 0;
   const camTargetVec = new THREE.Vector3();
   const camPosVec = new THREE.Vector3();
@@ -2515,9 +2582,9 @@ export function mountArenaRuntime(
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
 
-    const frameDelta = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+    const elapsedMs = Math.max(0, nowMs - lastFrameMs);
     lastFrameMs = nowMs;
-    if(mode==='lobby')return;
+    if(mode==='lobby') { practiceClockMatch=null; return; }
     if(!ensureBattleRenderer()||!renderer){
       if(activeRoom)sendWs({type:'leave_room'});
       activeRoom=null;localMatch=null;mode='lobby';writeStoredActiveArenaRoom(null);
@@ -2527,12 +2594,77 @@ export function mountArenaRuntime(
     }
     const timeSec = nowMs / 1000;
 
-    if (isSoftwareGl && nowMs - lastRenderMs < 48) {
+    // Input and offline simulation run even on frames skipped by the GPU budget.
+    if (localMatch) {
+      const myIdx = resolveMyFighterIndex(localMatch);
+      const mine = localMatch.fighters[myIdx];
+      const nearestOpp = findNearestHostile(localMatch, mine);
+      let moveX = touchMoveX;
+      let moveZ = touchMoveZ;
+      if (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) moveX -= 1;
+      if (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) moveX += 1;
+      if (keysHeld.has('KeyW') || keysHeld.has('ArrowUp')) moveZ -= 1;
+      if (keysHeld.has('KeyS') || keysHeld.has('ArrowDown')) moveZ += 1;
+      const aimHeading = hasPointerAim ? pointerWorldHeading : nearestOpp
+        ? Math.atan2(nearestOpp.x - mine.x, nearestOpp.z - mine.z) : mine.heading;
+      const frameInput: ArenaInputFrame = {
+        moveX: Math.max(-1, Math.min(1, moveX)), moveZ: Math.max(-1, Math.min(1, moveZ)), aimHeading,
+        castSlot: pendingCastSlot, guardPressed: pendingGuard,
+      };
+      if (mode === 'solo_practice') {
+        if (practiceClockMatch !== localMatch) {
+          practiceClockMatch = localMatch;
+          practiceRemainder = 0;
+          practiceCountdownDeadline = 0;
+          delete canvasHost.dataset.practiceCountdownStartedMs;
+          delete canvasHost.dataset.practiceCountdownFinishedMs;
+        }
+        if (localMatch.phase === 'countdown') {
+          const countdownNow = performance.now();
+          if (!practicePreparing) {
+            stepArenaMatch(localMatch, ARENA_SIM_STEP_MS / 1000, [], Math.max(0, (practiceCountdownDeadline - countdownNow) / 1000));
+            if (localMatch.countdownSec === 0) canvasHost.dataset.practiceCountdownFinishedMs = String(countdownNow);
+          }
+          practiceRemainder = 0;
+          pendingCastSlot = null;
+          pendingGuard = false;
+        } else {
+          const budget = advanceArenaClock(practiceRemainder, elapsedMs);
+          practiceRemainder = budget.remainderMs;
+          for (let i = 0; i < budget.steps; i++) {
+            const inputs: ArenaInputFrame[] = [{...frameInput, castSlot: i === 0 ? frameInput.castSlot : null, guardPressed: i === 0 && frameInput.guardPressed}];
+            for (let j = 1; j < localMatch.fighters.length; j++) inputs.push(computeSparringAiInput(localMatch, j));
+            stepArenaMatch(localMatch, ARENA_SIM_STEP_MS / 1000, inputs);
+            pendingCastSlot = null;
+            pendingGuard = false;
+          }
+        }
+      } else if (mode === 'online_match') {
+        practiceClockMatch = null;
+        if (localMatch.phase !== 'fighting') {
+          pendingCastSlot = null;
+          pendingGuard = false;
+        } else if (arenaInputDue(nowMs, lastInputSentMs)) {
+          sendWs({ type: 'input', frame: frameInput });
+          lastInputSentMs = nowMs;
+          pendingCastSlot = null;
+          pendingGuard = false;
+        }
+      }
+    }
+    // Wait briefly for local PBR textures before the first expensive shader draw.
+    // Fall back to solid materials if they fail or take too long.
+    if (mode === 'solo_practice' && practicePreparing && canvasHost.dataset.pbrStatus === 'loading' && performance.now() - practicePrepareAt < 5000) return;
+    // On software GL, keep the prepared scene still during the countdown.
+    // Updating the DOM clock must not queue more expensive GPU work.
+    if (isSoftwareGl && mode === 'solo_practice' && !practicePreparing && localMatch?.phase === 'countdown') {
+      renderCombatHudOnly();
       return;
     }
+    if (isSoftwareGl && nowMs - lastRenderMs < 48) return;
+    const frameDelta = Math.min(0.1, Math.max(0.001, (nowMs - lastRenderMs) / 1000));
     lastRenderMs = nowMs;
 
-    // Animate flames & drifting crimson wisps
     if (currentMapHandle) {
       currentMapHandle.particles.rotation.y = timeSec * 0.03;
       for (let i = 0; i < currentMapHandle.brazierFlames.length; i += 1) {
@@ -2541,51 +2673,9 @@ export function mountArenaRuntime(
         fl.scale.y = 1.25 + Math.sin(timeSec * 6.5 + i * 1.3) * 0.25;
       }
     }
-
     if (localMatch) {
-      const myIdx = resolveMyFighterIndex(localMatch);
-      const mine = localMatch.fighters[myIdx];
-      const nearestOpp = findNearestHostile(localMatch, mine);
-
-      let moveX = 0;
-      let moveZ = 0;
-      if (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) moveX -= 1;
-      if (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) moveX += 1;
-      if (keysHeld.has('KeyW') || keysHeld.has('ArrowUp')) moveZ -= 1;
-      if (keysHeld.has('KeyS') || keysHeld.has('ArrowDown')) moveZ += 1;
-
-      const aimHeading = hasPointerAim
-        ? pointerWorldHeading
-        : nearestOpp
-          ? Math.atan2(nearestOpp.x - mine.x, nearestOpp.z - mine.z)
-          : mine.heading;
-
-      const frameInput: ArenaInputFrame = {
-        moveX,
-        moveZ,
-        aimHeading,
-        castSlot: pendingCastSlot,
-        guardPressed: pendingGuard,
-      };
-
-      if (mode === 'solo_practice') {
-        const inputs: ArenaInputFrame[] = [frameInput];
-        for (let i = 1; i < localMatch.fighters.length; i += 1) {
-          inputs.push(computeSparringAiInput(localMatch, i));
-        }
-        stepArenaMatch(localMatch, frameDelta, inputs);
-        pendingCastSlot = null;
-        pendingGuard = false;
-        renderCombatHudOnly();
-      } else if (mode === 'online_match') {
-        if (pendingCastSlot !== null || pendingGuard || nowMs - lastInputSentMs >= 40) {
-          sendWs({ type: 'input', frame: frameInput });
-          lastInputSentMs = nowMs;
-          pendingCastSlot = null;
-          pendingGuard = false;
-        }
-      }
-
+      const mine = localMatch.fighters[resolveMyFighterIndex(localMatch)];
+      if (mode === 'solo_practice') renderCombatHudOnly();
       syncMatchVisuals(localMatch, frameDelta, timeSec);
 
       // Responsive 3rd-person arena camera (follows player or spectates leading alive fighter on KO)
@@ -2606,6 +2696,16 @@ export function mountArenaRuntime(
 
     arenaBursts.update(frameDelta);
     renderer.render(scene, camera);
+    if (mode === 'solo_practice' && practicePreparing && localMatch) {
+      // Drain queued initialization work on software GL once, before starting
+      // the countdown. Avoid synchronous GPU fences during actual combat.
+      if (isSoftwareGl) renderer.getContext().finish();
+      practicePreparing = false;
+      const countdownStart = performance.now();
+      practiceCountdownDeadline = countdownStart + localMatch.countdownSec * 1000;
+      canvasHost.dataset.practiceCountdownStartedMs = String(countdownStart);
+      renderCombatHudOnly();
+    }
     // Record lightweight visual diagnostics only after a newly loaded map has rendered.
     if(canvasHost.dataset.pbrStatus==='ready'&&canvasHost.dataset.renderedPbrMap!==loadedMapId){
       canvasHost.dataset.renderedPbrMap=loadedMapId??'';
@@ -2646,6 +2746,8 @@ export function mountArenaRuntime(
           // ignore
         }
       }
+      window.removeEventListener('blur', clearMovement);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('pointermove', onPointerMove);

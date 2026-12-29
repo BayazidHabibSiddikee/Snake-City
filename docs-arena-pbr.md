@@ -48,3 +48,10 @@ from complete post-change scenes, not a before/after FPS comparison.
 - Release preflight now checks exact origins, bounded resource configuration
   and no public relay. See RELEASE.md for physical device, signing, hosting
   and legal/operator checks still required. Source-only; no deployment.
+
+### Follow-up: combat pacing and mobile HUD
+
+- Offline combat uses fixed 40 ms simulation steps independent of render skipping, matching the server's 25 Hz simulation interval. A stall may catch up at most 240 ms rather than running a huge batch of simulation steps. Practice shows a Preparing arena state and starts its monotonic countdown after the first draw; software GL drains its initial draw before the countdown and holds that static scene until combat; first graphics setup itself can still be slow.
+- Online input packets share a 100 ms minimum interval, even for cast/guard clicks, leaving headroom below the server's 180-messages-per-10s cap. The server expires input after 600 ms, coasts to a stop using existing physics, and resets movement at rematch. This is not server prediction or a guarantee of 100 ms real-world latency.
+- Touch movement uses a dedicated pointer-captured pad, releases on pointer cancellation/lost capture, and clears keyboard/touch state on blur or visibility changes. The mobile HUD leaves the middle clear with separate movement and skill controls; desktop radar and keyboard controls remain.
+- Regression: fixed-step tests cover 60/30/20 Hz and capped catch-up; input pacing covers 60/120/240 Hz with continuous action requests. The server WebSocket test verifies that stale input decays to rest. The browser verification script uses an actual local production server plus two Chromium clients, simulated landscape dimensions and CDP touch, then holds an active online match while repeatedly casting. Software WebGL is significantly slower than a physical GPU; no device FPS or physical touch claim.

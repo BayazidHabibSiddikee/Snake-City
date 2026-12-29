@@ -494,8 +494,8 @@ export function stepArenaMatch(
   }
 
   if (match.phase === 'countdown') {
-    // The online server supplies a monotonic deadline; local practice keeps its
-    // elapsed simulation countdown. Only the countdown uses elapsed wall time.
+    // Server and browser practice can supply monotonic countdown deadlines;
+    // callers without a deadline retain simulation-time countdown.
     // A late server tick never advances combat physics or consumes a cast here.
     const supplied = authoritativeCountdownRemainingSec;
     match.countdownSec = typeof supplied === 'number' && Number.isFinite(supplied)

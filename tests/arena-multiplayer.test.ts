@@ -514,6 +514,18 @@ describe('Multiplayer Battle Arena — WebSocket Server (/ws/arena, up to 8 Play
       assert.ok(after.match.elapsedSec>0);
       assert.equal(after.match.projectiles.length,0);
       assert.deepEqual(after.match.fighters.map(f=>({x:f.x,z:f.z})),fighting.match.fighters.map(f=>({x:f.x,z:f.z})));
+      // A suspended/disconnected input loop must not leave movement held forever.
+      const movementAt=Date.now();
+      sockets[0].send(JSON.stringify({type:'input',frame:{moveX:1,moveZ:0,aimHeading:0,castSlot:null,guardPressed:false}}));
+      const moved=await queues[0].nextWhere(m=>m.type==='match_snapshot' && m.serverTimeMs>=movementAt+280);
+      assert.equal(moved.type,'match_snapshot');
+      assert.notEqual(moved.match.fighters[0].x,after.match.fighters[0].x);
+      const stopped=await queues[0].nextWhere(m=>m.type==='match_snapshot' && m.serverTimeMs>=movementAt+850);
+      assert.equal(stopped.type,'match_snapshot');
+      const still=await queues[0].nextWhere(m=>m.type==='match_snapshot' && m.serverTimeMs>=movementAt+1150);
+      assert.equal(still.type,'match_snapshot');
+      assert.ok(Math.abs(still.match.fighters[0].vx) < Math.abs(moved.match.fighters[0].vx) * 0.02,'expired input decays to rest');
+      assert.ok(Math.abs(still.match.fighters[0].x-stopped.match.fighters[0].x)<0.15,'stale movement must coast to a stop');
       // A legitimately finished match must still allow a fresh rematch deadline.
       sockets[1].send(JSON.stringify({type:'leave_room'}));
       await queues[0].nextWhere(m=>m.type==='room_state' && m.room.match?.phase==='finished');

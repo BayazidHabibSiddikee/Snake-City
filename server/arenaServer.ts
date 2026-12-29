@@ -1,3 +1,4 @@
+import { ARENA_INPUT_STALE_MS } from '../src/arena/arenaFramePacing.ts';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -98,6 +99,7 @@ interface RoomPlayer {
   ready: boolean;
   connected: boolean;
   latestInput: ArenaInputFrame;
+  lastInputMs: number;
   queuedCastSlot: SkillSlotIndex | null;
   queuedGuard: boolean;
 }
@@ -841,6 +843,8 @@ export function attachArenaWebSocketServer(
     }
     const balancedActive = getActivePlayers(room);
     for (const p of balancedActive) {
+      p.latestInput = neutralInput();
+      p.lastInputMs = -Infinity;
       p.queuedCastSlot = null;
       p.queuedGuard = false;
     }
@@ -1008,6 +1012,7 @@ export function attachArenaWebSocketServer(
           ready: true,
           connected: true,
           latestInput: neutralInput(),
+          lastInputMs: -Infinity,
           queuedCastSlot: null,
           queuedGuard: false,
         };
@@ -1175,6 +1180,7 @@ export function attachArenaWebSocketServer(
           ready: false,
           connected: true,
           latestInput: neutralInput(),
+          lastInputMs: -Infinity,
           queuedCastSlot: null,
           queuedGuard: false,
         };
@@ -1264,6 +1270,7 @@ export function attachArenaWebSocketServer(
           ready: false,
           connected: true,
           latestInput: neutralInput(),
+          lastInputMs: -Infinity,
           queuedCastSlot: null,
           queuedGuard: false,
         };
@@ -1554,6 +1561,7 @@ export function attachArenaWebSocketServer(
         if (!player) return;
         const frame = sanitizeInputFrame(msg.frame);
         player.latestInput = frame;
+        player.lastInputMs = performance.now();
         if (frame.castSlot !== null && player.queuedCastSlot === null) {
           player.queuedCastSlot = frame.castSlot;
         }
@@ -1784,6 +1792,11 @@ export function attachArenaWebSocketServer(
       const inputs: ArenaInputFrame[] = room.match.fighters.map((f) => {
         const p = playerById.get(f.id);
         if (!p) return neutralInput();
+        if (performance.now() - p.lastInputMs > ARENA_INPUT_STALE_MS) {
+          p.queuedCastSlot = null;
+          p.queuedGuard = false;
+          return { ...neutralInput(), aimHeading: p.latestInput.aimHeading };
+        }
         const frame: ArenaInputFrame = {
           ...p.latestInput,
           castSlot: p.queuedCastSlot,
