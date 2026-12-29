@@ -481,6 +481,7 @@ export function stepArenaMatch(
   match: ArenaMatchState,
   dt: number,
   inputs: readonly ArenaInputFrame[],
+  authoritativeCountdownRemainingSec?: number,
 ): void {
   const safeDt = clamp(dt, 0.001, 0.1);
 
@@ -493,7 +494,13 @@ export function stepArenaMatch(
   }
 
   if (match.phase === 'countdown') {
-    match.countdownSec = Math.max(0, match.countdownSec - safeDt);
+    // The online server supplies a monotonic deadline; local practice keeps its
+    // elapsed simulation countdown. Only the countdown uses elapsed wall time.
+    // A late server tick never advances combat physics or consumes a cast here.
+    const supplied = authoritativeCountdownRemainingSec;
+    match.countdownSec = typeof supplied === 'number' && Number.isFinite(supplied)
+      ? clamp(supplied, 0, match.countdownSec)
+      : Math.max(0, match.countdownSec - safeDt);
     for (const f of match.fighters) {
       f.y = arenaTerrainHeightAt(match.mapId, f.x, f.z);
     }

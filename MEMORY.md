@@ -91,3 +91,7 @@ Persistent project state & roadmap for **Serpent Peaks** (`Snake-City`).
 
 ## Spatial Browser stage 4
 - `feature/spatial-browser-safe-sleep` adds honest reload cues and optional per-selected-screen Keep awake / Allow sleep protection; no additional live guests, form scraping, or site-state claims. Actual native local fixture preserved guest/unsaved answer/scroll when locked; after sleep URL/hash and site-saved answer returned, ephemeral text and scroll reset as expected. Back/forward and rapid switching passed.
+
+## Arena timing hardening
+- `fix/arena-monotonic-countdown` reproduces the previous 2.6-second countdown stretching under a controlled 2.8-second local event-loop stall (old test timed out). Online countdown uses per-match monotonic deadlines; fixed-step combat/local practice unchanged. Pre-fight input dropped and active start/rematch idempotent; fresh rematch after finish verified. 12 targeted arena checks passed; no public deployment or physical-network claims.
+- Final: 295/295 ordinary tests passed twice, lint/build passed, production server readiness/health and browser shell responded. The original countdown stall was demonstrated, not inferred; actual network/device load testing remains.

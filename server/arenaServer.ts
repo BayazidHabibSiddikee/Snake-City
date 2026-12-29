@@ -1,4 +1,5 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
+import { performance } from 'node:perf_hooks';
 import { WebSocket, WebSocketServer } from 'ws';
 import { SlidingWindowRateLimiter } from './security.ts';
 import {
@@ -269,6 +270,9 @@ export function attachArenaWebSocketServer(
 
   const clients = new Map<string, ConnectedClient>();
   const rooms = new Map<string, ArenaRoom>();
+  // Key by match identity so resets/disconnects cannot inherit a stale deadline.
+  // performance.now() is monotonic and independent of wall-clock changes.
+  const countdownDeadlines = new WeakMap<ArenaMatchState, number>();
   const fileTransfers = new Map<string, RoomFileTransferState>();
   const ankiChannels = new Map<string, AnkiRoomChannel>();
   const rankedQueue = new Map<string, RankedQueueEntry>();
@@ -781,6 +785,9 @@ export function attachArenaWebSocketServer(
   };
 
   const tryStartRoomMatch = (room: ArenaRoom, broadcast = true) => {
+    // Repeated host starts, ready packets or rematch requests cannot restart an
+    // active countdown or a fight, including on congested connections.
+    if (room.match?.phase === 'countdown' || room.match?.phase === 'fighting') return;
     const active = getActivePlayers(room);
     if (active.length < 2) return;
     if (room.queueType === 'ranked') {
@@ -806,6 +813,7 @@ export function attachArenaWebSocketServer(
         queueType: room.queueType,
       },
     );
+    countdownDeadlines.set(room.match, performance.now() + room.match.countdownSec * 1000);
     if (broadcast) {
       broadcastRoomState(room);
     }
@@ -1459,7 +1467,7 @@ export function attachArenaWebSocketServer(
 
       case 'rematch': {
         const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
-        if (!room) return;
+        if (!room || room.match?.phase === 'countdown' || room.match?.phase === 'fighting') return;
         const active = getActivePlayers(room);
         if (active.length < 2) {
           room.match = null;
@@ -1473,7 +1481,8 @@ export function attachArenaWebSocketServer(
 
       case 'input': {
         const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
-        if (!room || !room.match) return;
+        // A pre-fight packet is not input for a later round.
+        if (!room || room.match?.phase !== 'fighting') return;
         const player = room.players.find((p) => p?.clientId === client.id);
         if (!player) return;
         const frame = sanitizeInputFrame(msg.frame);
@@ -1685,7 +1694,18 @@ export function attachArenaWebSocketServer(
         return frame;
       });
 
-      stepArenaMatch(room.match, TICK_MS / 1000, inputs);
+      let countdownRemaining: number | undefined;
+      if (room.match.phase === 'countdown') {
+        const monotonicNow = performance.now();
+        let deadline = countdownDeadlines.get(room.match);
+        if (deadline === undefined) {
+          deadline = monotonicNow + room.match.countdownSec * 1000;
+          countdownDeadlines.set(room.match, deadline);
+        }
+        countdownRemaining = Math.max(0, (deadline - monotonicNow) / 1000);
+      }
+      stepArenaMatch(room.match, TICK_MS / 1000, inputs, countdownRemaining);
+      if (room.match.phase !== 'countdown') countdownDeadlines.delete(room.match);
 
       const postStepPhase = room.match.phase as ArenaMatchState['phase'];
       if (postStepPhase === 'finished') {

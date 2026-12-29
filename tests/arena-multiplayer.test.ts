@@ -25,50 +25,62 @@ function idleInput(aimHeading = 0): ArenaInputFrame {
 
 function createMessageQueue(ws: WebSocket) {
   const queue: ArenaServerMessage[] = [];
-  const waiters: Array<(msg: ArenaServerMessage) => void> = [];
+  const waiters: Array<{
+    predicate: (msg: ArenaServerMessage) => boolean;
+    resolve: (msg: ArenaServerMessage) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
 
-  ws.on('message', (raw) => {
+  ws.on('message', raw => {
     const msg = JSON.parse(raw.toString('utf8')) as ArenaServerMessage;
-    const waiter = waiters.shift();
-    if (waiter) {
-      waiter(msg);
+    const index = waiters.findIndex(waiter => waiter.predicate(msg));
+    if (index >= 0) {
+      const [waiter] = waiters.splice(index, 1);
+      clearTimeout(waiter.timer);
+      waiter.resolve(msg);
     } else {
+      // Do not silently drop other messages while waiting for a particular kind.
       queue.push(msg);
     }
   });
 
-  async function nextWhere(
-    predicate: (msg: ArenaServerMessage) => boolean,
-    timeoutMs = 3000,
-  ): Promise<ArenaServerMessage> {
-    for (let i = 0; i < queue.length; i += 1) {
-      if (predicate(queue[i])) {
-        return queue.splice(i, 1)[0];
-      }
-    }
-
+  async function nextWhere(predicate: (msg: ArenaServerMessage) => boolean, timeoutMs = 3000): Promise<ArenaServerMessage> {
+    const index = queue.findIndex(predicate);
+    if (index >= 0) return queue.splice(index, 1)[0];
     return await new Promise<ArenaServerMessage>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error('Timed out waiting for ArenaServerMessage'));
-      }, timeoutMs);
-
-      const pump = (msg: ArenaServerMessage) => {
-        if (predicate(msg)) {
-          clearTimeout(timer);
-          resolve(msg);
-        } else {
-          waiters.push(pump);
-        }
-      };
-
-      waiters.push(pump);
+      const waiter = {predicate, resolve, timer: setTimeout(() => {
+        const index = waiters.indexOf(waiter);
+        if (index >= 0) waiters.splice(index, 1);
+        reject(new Error(`Timed out waiting for ${predicate.toString()}; buffered messages: ${queue.slice(-12).map(m => m.type).join(', ')}`));
+      }, timeoutMs)};
+      waiters.push(waiter);
     });
   }
-
   return { nextWhere };
 }
 
 describe('Multiplayer Battle Arena — Maps, Factions & Combat (2–8 Players)', () => {
+  it('keeps authoritative countdown independent of combat simulation time and never increases it', () => {
+    const roster = [{id:'a',name:'A',faction:'human' as const},{id:'b',name:'B',faction:'soul_hall' as const}];
+    const online = createArenaMatchState('crimson_graveyard',roster,{startImmediately:false});
+    const before = online.fighters.map(f=>({x:f.x,z:f.z}));
+    const active = [{...idleInput(),moveX:1,castSlot:0 as const,guardPressed:true},idleInput()];
+    stepArenaMatch(online,0.04,active,2.1);
+    assert.equal(online.countdownSec,2.1);
+    stepArenaMatch(online,0.04,active,2.4);
+    assert.equal(online.countdownSec,2.1,'authoritative countdown cannot move backward');
+    stepArenaMatch(online,0.04,active,0);
+    assert.equal(online.phase,'fighting');
+    assert.equal(online.elapsedSec,0);
+    assert.equal(online.projectiles.length,0);
+    assert.deepEqual(online.fighters.map(f=>({x:f.x,z:f.z})),before);
+    stepArenaMatch(online,0.04,active);
+    assert.equal(online.elapsedSec,0.04);
+    const offline=createArenaMatchState('crimson_graveyard',roster,{startImmediately:false});
+    stepArenaMatch(offline,0.04,active);
+    assert.ok(Math.abs(offline.countdownSec-2.56)<1e-9,'local practice retains simulation clock');
+  });
+
   it('exposes 4 selectable battle maps with 8 obstacle-free spawn points each and a Crimson Buried Graveyard flanked by 100+ skeletons', () => {
     assert.equal(ARENA_MAP_ORDER.length, 4);
     assert.equal(MAX_ARENA_PLAYERS, 8);
@@ -462,6 +474,60 @@ describe('Multiplayer Battle Arena — WebSocket Server (/ws/arena, up to 8 Play
       for (const ws of sockets) ws.close();
       arenaHandle.close();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+
+  it('keeps the server countdown on elapsed time after an event-loop stall and rejects duplicate starts', async () => {
+    const httpServer = http.createServer();
+    const arenaHandle = attachArenaWebSocketServer(httpServer);
+    await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+    const addr = httpServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const sockets = [new WebSocket(`ws://127.0.0.1:${addr.port}/ws/arena`), new WebSocket(`ws://127.0.0.1:${addr.port}/ws/arena`)];
+    const queues = sockets.map(createMessageQueue);
+    try {
+      await Promise.all(queues.map(q => q.nextWhere(m => m.type === 'welcome')));
+      sockets[0].send(JSON.stringify({type:'create_room',name:'Host',faction:'human',mapId:'crimson_graveyard'}));
+      const joined = await queues[0].nextWhere(m => m.type === 'room_joined');
+      assert.equal(joined.type,'room_joined');
+      sockets[1].send(JSON.stringify({type:'join_room',roomCode:joined.room.roomCode,name:'Guest',faction:'soul_hall'}));
+      await queues[1].nextWhere(m => m.type === 'room_joined');
+      sockets[0].send(JSON.stringify({type:'start_match'}));
+      const first = await queues[0].nextWhere(m => m.type === 'match_snapshot');
+      assert.equal(first.type,'match_snapshot');
+      assert.equal(first.match.phase,'countdown');
+      sockets[0].send(JSON.stringify({type:'input',frame:{moveX:1,moveZ:0,aimHeading:0,castSlot:0,guardPressed:true}}));
+      await new Promise(resolve => setTimeout(resolve,70));
+      // Real scheduler stall in this isolated local test process, not a mocked tick counter.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2800);
+      const fighting = await queues[0].nextWhere(m => m.type === 'match_snapshot' && m.match.phase === 'fighting',1500);
+      assert.equal(fighting.type,'match_snapshot');
+      assert.equal(fighting.match.countdownSec,0);
+      assert.equal(fighting.match.elapsedSec,0);
+      assert.equal(fighting.match.projectiles.length,0,'pre-start cast must not survive the countdown');
+      const sentAt=Date.now();
+      sockets[0].send(JSON.stringify({type:'start_match'}));
+      sockets[1].send(JSON.stringify({type:'rematch'}));
+      const after = await queues[0].nextWhere(m => m.type === 'match_snapshot' && m.serverTimeMs >= sentAt+120,1500);
+      assert.equal(after.type,'match_snapshot');
+      assert.equal(after.match.phase,'fighting','duplicate requests may not restart an active round');
+      assert.ok(after.match.elapsedSec>0);
+      assert.equal(after.match.projectiles.length,0);
+      assert.deepEqual(after.match.fighters.map(f=>({x:f.x,z:f.z})),fighting.match.fighters.map(f=>({x:f.x,z:f.z})));
+      // A legitimately finished match must still allow a fresh rematch deadline.
+      sockets[1].send(JSON.stringify({type:'leave_room'}));
+      await queues[0].nextWhere(m=>m.type==='room_state' && m.room.match?.phase==='finished');
+      sockets[1].send(JSON.stringify({type:'join_room',roomCode:joined.room.roomCode,name:'Guest',faction:'soul_hall'}));
+      await queues[1].nextWhere(m=>m.type==='room_joined');
+      sockets[0].send(JSON.stringify({type:'rematch'}));
+      const fresh = await queues[0].nextWhere(m=>m.type==='match_snapshot' && m.match.phase==='countdown');
+      assert.equal(fresh.type,'match_snapshot');
+      assert.ok(fresh.match.countdownSec>2,'new match starts with a fresh deadline');
+      assert.equal(fresh.match.elapsedSec,0);
+    } finally {
+      for(const ws of sockets) ws.close();
+      arenaHandle.close();
+      await new Promise<void>(resolve => httpServer.close(() => resolve()));
     }
   });
 
