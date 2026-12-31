@@ -4,7 +4,7 @@ import { buildPdfAssistantExcerpt } from './pdfAssistantText';
 import {PdfOcrSessionCache,pdfOcrLanguage,pdfOcrRasterScale,pdfOcrPageRange,PDF_OCR_MAX_BATCH_PAGES,createPdfOcrSession,type PdfOcrWorkerSession,type PdfOcrLanguage} from './pdfOcr';
 import {emptyPdfStudyRecord,pdfStudyStorageKey,parsePdfStudyRecord,updatePdfStudyNote,togglePdfStudyBookmark,exportPdfStudyNotes,pdfPassagePageRange,rankPdfPagePassages,passageQueryTerms,MAX_NOTE_LENGTH,type PdfStudyRecord,type PdfPassage} from './pdfStudyNotes';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import {
   type BrowserToolId,
   CONVERTER_FORMAT_PRESETS,
@@ -95,7 +95,9 @@ let pdfJsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 let pdfLibPromise: Promise<typeof import('pdf-lib')> | null = null;
 
 async function loadPdfJs(): Promise<typeof import('pdfjs-dist')> {
-  pdfJsPromise ??= import('pdfjs-dist').then((pdfjs) => {
+  // PDF.js's modern build requires newer browser primitives (e.g. Uint8Array.toHex).
+  // The matched legacy main/worker pair supports older Chromium/WebViews and stays lazy.
+  pdfJsPromise ??= import('pdfjs-dist/legacy/build/pdf.mjs').then((pdfjs) => {
     pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
     return pdfjs;
   });
@@ -5186,7 +5188,7 @@ export class BrowserToolsWorkspace {
       <option value="eng" ${this.readerOcrLanguage==='eng'?'selected':''}>English</option>
       <option value="ben" ${this.readerOcrLanguage==='ben'?'selected':''}>বাংলা</option>
       <option value="eng+ben" ${this.readerOcrLanguage==='eng+ben'?'selected':''}>English + বাংলা</option></select>
-      <button type="button" class="bt-mini-btn" data-ocr-action="recognize" ${busy?'disabled':''}>Recognize page</button>
+      <button type="button" class="bt-mini-btn" data-ocr-action="recognize" ${busy?'disabled':''}>${result?'Recognize again':'Recognize page'}</button>
       ${busy?'<button type="button" class="bt-mini-btn" data-ocr-action="cancel">Cancel</button>':''}</div>
       <small id="btOcrStatus" role="status">${this.escapeHtml(batch?'Page range recognition is running.':status)}</small>
       <details id="btOcrBatchDetails" ${this.readerOcrBatchOpen||batch?'open':''}>
@@ -5198,7 +5200,7 @@ export class BrowserToolsWorkspace {
         <p>Already recognized pages are kept. Cancel preserves finished pages. OCR text is session-only (up to 12 recent pages / 500,000 characters); export before closing.</p>
       </details>
       ${pages.length?`<div class="bt-study-bookmarks" aria-label="Recognized pages">${pages.map(p=>`<button type="button" class="bt-mini-btn" data-study-page="${p}">OCR p.${p}</button>`).join('')}</div><button type="button" class="bt-mini-btn" data-ocr-action="export" ${busy?'disabled':''}>Export recognized pages</button>`:''}
-      ${result?`<label for="btOcrText">Recognized text · engine confidence ${Math.round(result.confidence)}%</label><textarea id="btOcrText" maxlength="100000" aria-label="Review recognized text" ${busy?'readonly':''}>${this.escapeHtml(result.text)}</textarea><button type="button" class="bt-mini-btn" data-ocr-action="apply" ${busy?'disabled':''}>Use reviewed text</button>`:''}`;
+      ${result?`<label for="btOcrText">Recognized text · original engine confidence ${Math.round(result.confidence)}%</label><textarea id="btOcrText" maxlength="100000" aria-label="Review recognized text" ${busy?'readonly':''}>${this.escapeHtml(result.text)}</textarea><button type="button" class="bt-mini-btn" data-ocr-action="apply" ${busy?'disabled':''}>Use reviewed text</button><small>Edits are kept automatically in this session. Export before closing.</small>`:''}`;
   }
 
   private refreshReaderOcr():void{
@@ -5349,6 +5351,15 @@ export class BrowserToolsWorkspace {
     if(p)p.innerHTML=this.renderPdfPassages();
   }
 
+  private keepReaderOcrEdit(text:string,reviewed:boolean):void{
+    if(!this.readerAllowCopy||this.readerOcrJob||!this.readerOcrCache.updateText(this.readerPageNum,text))return;
+    this.readerOcrStatus=reviewed?'Reviewed text is ready for local search and copy.':'Edits kept in this session. Review against the original page before use.';
+    this.readerOcrStatusPage=this.readerPageNum;
+    const status=this.stageEl.querySelector('#btOcrStatus');if(status)status.textContent=this.readerOcrStatus;
+    this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Press Find to search updated text.';
+    this.refreshPdfStudyResults();
+  }
+
   private bindPdfStudyEvents():void{
     const note=this.stageEl.querySelector<HTMLTextAreaElement>('#btStudyNote');
     note?.addEventListener('input',()=>{
@@ -5378,9 +5389,17 @@ export class BrowserToolsWorkspace {
       this.flushPdfStudy();
       this.triggerDownload(`${stripFileExtension(this.readerPdfName)}-notes.txt`,new TextEncoder().encode(exportPdfStudyNotes(this.readerPdfName,this.readerStudy)),'text/plain;charset=utf-8');
     });
+    // Delegate input: OCR markup gets rebuilt after recognition or navigation.
+    this.stageEl.querySelector('.bt-reader-study')?.addEventListener('input',e=>{
+      const target=e.target;
+      if(target instanceof HTMLTextAreaElement&&target.id==='btOcrText')this.keepReaderOcrEdit(target.value,false);
+    });
     this.stageEl.querySelector('.bt-reader-study')?.addEventListener('click',e=>{
       const action=(e.target as HTMLElement).closest<HTMLElement>('[data-ocr-action]')?.dataset.ocrAction;
-      if(action==='recognize'){void this.runReaderOcr();return;}
+      if(action==='recognize'){
+        if(this.readerOcrCache.get(this.readerPageNum)&&!window.confirm('Replace the recognized text and any edits for this page? Export your text first if you want to keep it.'))return;
+        void this.runReaderOcr();return;
+      }
       if(action==='batch'){
         const start=Number(this.stageEl.querySelector<HTMLInputElement>('#btOcrBatchStart')?.value);
         const end=Number(this.stageEl.querySelector<HTMLInputElement>('#btOcrBatchEnd')?.value);
@@ -5394,8 +5413,7 @@ export class BrowserToolsWorkspace {
       if(action==='cancel'){this.cancelReaderOcr();return;}
       if(action==='apply'){
         const text=this.stageEl.querySelector<HTMLTextAreaElement>('#btOcrText')?.value??'';
-        const result=this.readerOcrCache.get(this.readerPageNum);
-        if(result){this.readerOcrCache.set(this.readerPageNum,{...result,text});this.readerOcrStatus='Reviewed text is ready for local search and copy.';this.readerOcrStatusPage=this.readerPageNum;this.readerPassageSeq++;this.readerPassageResults=[];this.readerPassageStatus='Press Find to search updated text.';this.refreshPdfStudyResults();this.refreshReaderOcr();}
+        this.keepReaderOcrEdit(text,true);
         return;
       }
       const target=(e.target as HTMLElement).closest<HTMLButtonElement>('[data-study-page]');

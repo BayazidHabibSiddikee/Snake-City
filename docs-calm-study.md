@@ -60,3 +60,9 @@ The reader shows completed/total pages and current per-page progress; users may 
 `scripts/verify-pdf-ocr-batch.mjs` exercises an actual raster/native mixed chapter, checks one engine initialization, native and previously reviewed text skips, blank-page handling, navigation, cancellation and page-labelled text export. The standalone single-page English/Bengali/mixed recognition tests continue to use the same underlying engine. All page source text and generated test images remain local.
 
 Local software-browser fixture result: a five-page range containing three printed raster pages, one native-text page and one blank page completed in approximately 5 seconds with one engine initialization. This is a synthetic test, not a performance guarantee for real textbooks or physical phones.
+
+### Review text without losing edits
+
+Typing in a recognized page now updates the bounded session cache immediately, so page navigation and reader re-rendering no longer discard edits before the optional **Use reviewed text** action. Local search and export use the current editable text; engine confidence still describes the original recognition, not the student's corrections. Recognizing an already recognized page asks before replacing it. No new persistent OCR storage is introduced: export retained text before closing or processing further ranges.
+
+Browser compatibility: the default PDF.js 6 engine failed to open the synthetic chapter in Chromium 131 (`toHex is not a function`). The matching legacy PDF.js main and worker builds remain lazy-loaded and fix that failure; the same browser completed the five-page mixed OCR range, retained edits after navigation without Apply, canceled a replacement, exported retained text and completed partial-range cancellation. The landscape viewport remained within the 2.5M canvas pixel budget. This is a controlled browser test, not physical Android WebView validation.

@@ -23,6 +23,14 @@ export class PdfOcrSessionCache {
       this.chars-=this.entries.get(k)!.text.length;this.entries.delete(k);
     }
   }
+  /** Keep a student's correction in the same bounded session entry, without
+   * creating a second unbounded draft or changing the engine confidence. */
+  updateText(page:number,text:string):boolean{
+    const result=this.get(page);
+    if(!result||text.length>100_000)return false;
+    this.set(page,{...result,text});
+    return true;
+  }
   pages():number[]{return [...this.entries.keys()].sort((a,b)=>a-b);}
   exportText():string{return this.pages().map(p=>`--- Page ${p} (OCR; review against original) ---\n${this.entries.get(p)!.text}`).join('\n\n');}
   clear():void{this.entries.clear();this.chars=0;}

@@ -53,7 +53,13 @@ try{
  assert.deepEqual(await pages(),[1,3,4]);
  const ms=Date.now()-started;
  await click('.bt-study-ocr [data-study-page="3"]');await wait('document.querySelector("#btOcrText")?.value.includes("Photosynthesis")');
- await evaluate(`{document.querySelector('#btOcrText').value+=' Reviewed by student.';document.querySelector('[data-ocr-action="apply"]').click();}`);
+ // A normal edit is retained without pressing Use reviewed text first.
+ await evaluate(`{const t=document.querySelector('#btOcrText');t.focus();t.value+=' Reviewed by student.';t.setSelectionRange(t.value.length,t.value.length);t.dispatchEvent(new Event('input',{bubbles:true}));}`);
+ assert.equal(await evaluate('document.activeElement?.id'),'btOcrText');
+ assert.match(await evaluate('document.querySelector("#btOcrStatus").textContent'),/Edits kept/);
+ await jump(2);await wait('document.querySelector("#btReaderPageInp")?.value==="2"');
+ await jump(3);await wait('document.querySelector("#btOcrText")?.value.includes("Reviewed by student")');
+ assert.equal(await evaluate(`(()=>{const original=window.confirm;let called=false;window.confirm=()=>{called=true;return false};try{document.querySelector('[data-ocr-action="recognize"]').click();return called&&!document.querySelector('[data-ocr-action="cancel"]')&&document.querySelector('#btOcrText').value.includes('Reviewed by student')}finally{window.confirm=original}})()`),true);
  await range(2,3);await wait('document.querySelector("#btOcrBatchStatus")?.textContent.startsWith("Complete · 2/2")');
  assert.match(await status(),/0 recognized, 2 skipped/);assert.equal(await evaluate('Number(document.querySelector("#btOcrBatchStatus").dataset.engineStarts)'),0);
  assert.match(await evaluate('document.querySelector("#btOcrText").value'),/Reviewed by student/);
@@ -68,5 +74,5 @@ try{
  await evaluate('document.querySelector("#btOcrBatchDetails").scrollIntoView({block:"start"})');
  const shot=await page.call('Page.captureScreenshot',{format:'png'});await fs.writeFile('/tmp/snake-ocr-batch-landscape.png',Buffer.from(shot.data,'base64'));
  const layout=await measure();assert.ok(layout.docWidth<=layout.windowWidth+1&&layout.pixels<=2500000&&layout.viewport>=180);
- console.log(JSON.stringify({first,engineStarts:engines,ms,afterCancel:await status(),layout,verified:'Actual five-page mixed PDF range, one warm engine, native-text skip, blank result, reviewed-page skip, export, same-book navigation, cancellation preserving finished pages'},null,2));
+ console.log(JSON.stringify({first,engineStarts:engines,ms,afterCancel:await status(),layout,verified:'Actual five-page mixed PDF range, one warm engine, native-text skip, blank result, reviewed-page skip, autosaved edits after navigation, canceled replacement, export, same-book navigation, cancellation preserving finished pages'},null,2));
 }finally{page.close();await fs.rm(dir,{recursive:true,force:true});}

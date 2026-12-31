@@ -30,3 +30,17 @@ test('recognized-page export uses sorted OCR page labels, never pretending to co
   const c=new PdfOcrSessionCache();c.set(8,{text:'eight',confidence:85,language:'eng'});c.set(3,{text:'three',confidence:90,language:'eng'});
   assert.deepEqual(c.pages(),[3,8]);assert.match(c.exportText(),/Page 3 \(OCR; review against original\) ---\nthree[\s\S]*Page 8/);
 });
+
+
+test('OCR edits replace a retained page in-place, preserve engine metadata and export immediately',()=>{
+  const c=new PdfOcrSessionCache();c.set(3,{text:'original',confidence:87,language:'ben'});
+  assert.equal(c.updateText(6,'not recognized'),false);
+  assert.equal(c.updateText(3,'corrected বাংলা'),true);
+  assert.deepEqual(c.get(3),{text:'corrected বাংলা',confidence:87,language:'ben'});
+  assert.match(c.exportText(),/corrected বাংলা/);
+  assert.equal(c.updateText(3,'a'.repeat(100_001)),false);
+  assert.equal(c.get(3)?.text,'corrected বাংলা');
+  assert.equal(c.updateText(3,''),true);
+  assert.equal(c.get(3)?.text,'');
+  c.clear();assert.equal(c.updateText(3,'not from this document'),false);
+});
